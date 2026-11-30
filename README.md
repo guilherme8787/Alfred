@@ -36,7 +36,8 @@ seu programa ──POST /v1/chat/completions──▶ alfred ──┬─ claude
 - **Ou a sua chave de API**, se preferir: Anthropic, OpenAI e OpenRouter, direto
   na API de cada um ([Chaves de API](#chaves-de-api)).
 - **Vários provedores, uma API**: o campo `model` decide quem responde
-  (`sonnet`, `GPT-6.2-Sol`, `ollama:qwen3-coder:30b`, `openrouter:meta/llama-4`…).
+  (`sonnet`, `GPT-6.2-Sol`, `ollama:qwen3-coder:30b`, `openrouter:meta/llama-4`…),
+  e `"api": true` troca o CLI pela API com a chave.
 - **Memória local**: toda pergunta e resposta fica num SQLite do dono, com
   conversas que continuam de onde pararam. Nada sai da máquina; exportar é um comando.
 - **Seguro por padrão**: a IA responde **sem ferramenta nenhuma** (não lê disco,
@@ -56,7 +57,7 @@ seu programa ──POST /v1/chat/completions──▶ alfred ──┬─ claude
 | **Claude Code** (`claude`) com login feito | modelos `opus`, `sonnet`, `haiku`, `fable` | ao menos um provedor |
 | **Codex** (`codex`) com login feito | modelos `GPT-…` | opcional |
 | **Ollama** rodando, com algum modelo baixado | modelos `ollama:<nome>`, 100% locais | opcional |
-| **Chave de API** da Anthropic, da OpenAI ou do OpenRouter | modelos `anthropic:…`, `openai-api:…`, `openrouter:…`, sem CLI nenhum | opcional |
+| **Chave de API** da Anthropic, da OpenAI ou do OpenRouter | Claude e GPT com `"api": true`, e os modelos `openrouter:…`, sem CLI nenhum | opcional |
 | **ffmpeg** | vídeo e fotos grandes ou em HEIC | opcional |
 | `curl` | o `./iniciar.sh status` e os exemplos | recomendado |
 
@@ -152,8 +153,9 @@ argumentos extras vão direto ao `alfred.py` (`./iniciar.sh -e high`).
 | `ALFRED_CLAUDE` | `claude` do PATH | caminho do CLI do Claude Code. |
 | `ALFRED_CODEX` | `codex` do PATH | caminho do CLI do Codex. |
 | `ALFRED_OLLAMA` | `http://127.0.0.1:11434` | endereço da API do Ollama. |
-| `ALFRED_ANTHROPIC_KEY` | vazio | chave de API da Anthropic, para os modelos `anthropic:<nome>`. **Só pelo `alfred.conf` ou pelo ambiente** — não existe flag. |
-| `ALFRED_OPENAI_KEY` | vazio | chave de API da OpenAI, para os modelos `openai-api:<nome>`. |
+| `ALFRED_ANTHROPIC_KEY` | vazio | chave de API da Anthropic, usada quando um modelo do Claude vem com `"api": true`. **Só pelo `alfred.conf` ou pelo ambiente** — não existe flag. |
+| `ALFRED_OPENAI_KEY` | vazio | chave de API da OpenAI, usada quando um modelo GPT vem com `"api": true`. |
+| `ALFRED_API` | `0` | `1` = Claude e GPT vão pela API quando o pedido não traz o campo `api` (o padrão é o CLI). |
 | `ALFRED_OPENROUTER_KEY` | vazio | chave do OpenRouter, para os modelos `openrouter:<nome>`. |
 | `ALFRED_ANTHROPIC_URL`, `ALFRED_OPENAI_URL`, `ALFRED_OPENROUTER_URL` | o endereço oficial de cada um | para apontar a um proxy ou a um serviço compatível. |
 | `ALFRED_MAX_TOKENS` | `16000` | teto de tokens da resposta na API da Anthropic, quando o pedido não traz `max_tokens`. |
@@ -183,8 +185,7 @@ O provedor sai do campo `model`, por chamada:
 | `opus`, `sonnet`, `haiku`, `fable`, `claude-…`, `claude-code` ou vazio | Claude Code (`claude -p`) |
 | `GPT-6.2-Sol`, `gpt-6.1-terra`, `GPT-6 Luna`… (qualquer caixa), `codex:<slug>`, `openai:<slug>` | Codex (`codex exec`) |
 | `ollama:<nome>`, ex. `ollama:qwen3-coder:30b` | Ollama, direto pela API HTTP |
-| `anthropic:<nome>` (ou `claude-api:<nome>`), ex. `anthropic:claude-opus-5-5` | API da Anthropic, com a `ALFRED_ANTHROPIC_KEY` |
-| `openai-api:<nome>`, ex. `openai-api:gpt-6.2-sol` | API da OpenAI, com a `ALFRED_OPENAI_KEY` |
+| os mesmos modelos de Claude e GPT, com `"api": true` no pedido | API da Anthropic ou da OpenAI, com a chave ([Chaves de API](#chaves-de-api)) |
 | `openrouter:<nome>`, ex. `openrouter:anthropic/claude-sonnet-5.5` | OpenRouter, com a `ALFRED_OPENROUTER_KEY` |
 
 `GET /v1/models` lista o que os CLIs e o Ollama desta máquina têm disponível
@@ -202,20 +203,41 @@ ALFRED_OPENAI_KEY=sk-…
 ALFRED_OPENROUTER_KEY=sk-or-…
 ```
 
-Reinicie (`./iniciar.sh parar && ./iniciar.sh fundo`) e peça o modelo com o
-prefixo do provedor — o nome depois do prefixo é o que a API dele espera:
+Reinicie (`./iniciar.sh parar && ./iniciar.sh fundo`). Para **Claude e GPT o
+modelo é o mesmo nos dois caminhos**, e quem escolhe é o campo opcional `api`
+do pedido:
+
+| `api` | Claude (`sonnet`, `claude-…`) | GPT (`GPT-6.2-Sol`, `gpt-…`) |
+|---|---|---|
+| ausente ou `false` (o padrão) | Claude Code (`claude -p`), com o login | Codex (`codex exec`), com o login |
+| `true` | API da Anthropic, com a `ALFRED_ANTHROPIC_KEY` | API da OpenAI, com a `ALFRED_OPENAI_KEY` |
 
 ```bash
-curl -s localhost:8765/v1/chat/completions -d '{"model":"anthropic:claude-opus-5-5",
+# pelo CLI (como sempre)
+curl -s localhost:8765/v1/chat/completions -d '{"model":"claude-opus-5-5",
   "messages":[{"role":"user","content":"oi"}]}'
-curl -s localhost:8765/v1/chat/completions -d '{"model":"openai-api:gpt-6.2-sol", …}'
+
+# pela API, com a chave
+curl -s localhost:8765/v1/chat/completions -d '{"model":"claude-opus-5-5","api":true,
+  "messages":[{"role":"user","content":"oi"}]}'
+curl -s localhost:8765/v1/chat/completions -d '{"model":"GPT-6.2-Sol","api":true, …}'
+
+# OpenRouter: só existe por chave, basta o prefixo
 curl -s localhost:8765/v1/chat/completions -d '{"model":"openrouter:anthropic/claude-sonnet-5.5", …}'
 ```
 
-O prefixo também vale no `ALFRED_MODELO`, para ser o padrão do servidor.
-**`openai:` continua sendo o Codex** (o CLI, com o login dele); a API da OpenAI
-por chave é `openai-api:`. Do mesmo jeito, `sonnet` e `claude-…` sem prefixo
-continuam no Claude Code.
+- O campo vale no `/run` também. Com o SDK da OpenAI, vai em `extra_body={"api": True}`.
+- `api: true` sem a chave do provedor falha dizendo qual variável falta — a
+  chamada **não cai para o CLI** sozinha (nem o contrário).
+- Os apelidos do Claude Code (`opus`, `sonnet`, `haiku`, `fable`) não existem na
+  API: com `api: true` viram o nome completo do modelo atual da família
+  (`sonnet` → `claude-sonnet-5-5`). Para fixar uma versão, mande o nome inteiro.
+- `ollama:…` e `openrouter:…` ignoram o campo: o primeiro é sempre local, o
+  segundo é sempre por chave.
+- Para inverter o padrão do servidor (Claude e GPT pela API quando o pedido não
+  diz nada), use `ALFRED_API=1`; um pedido com `"api": false` volta ao CLI.
+- A resposta diz por onde foi em `alfred.provedor`: `claude`/`codex` (CLI) ou
+  `anthropic`/`openai`/`openrouter` (API).
 
 O que vale nesses três caminhos:
 
@@ -508,6 +530,7 @@ resposta decide o próximo passo, não em tudo.
 --anthropic-url URL     API da Anthropic (a chave: ALFRED_ANTHROPIC_KEY, só pelo ambiente)
 --openai-url URL        API da OpenAI (a chave: ALFRED_OPENAI_KEY)
 --openrouter-url URL    API do OpenRouter (a chave: ALFRED_OPENROUTER_KEY)
+--api                   Claude e GPT pela API quando o pedido não traz o campo api
 --max-tokens 16000      teto da resposta na API da Anthropic sem max_tokens no pedido
 --db ARQUIVO            o SQLite do histórico (padrão: ~/.local/share/alfred/alfred.db)
 --sem-historico         não grava nada no histórico

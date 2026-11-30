@@ -152,30 +152,39 @@ def modelo_ollama(modelo):
 
 
 # Provedores por CHAVE DE API: em vez do login de um CLI, a chamada vai direto à
-# API HTTP do provedor, com a chave que o operador pôs no alfred.conf. O prefixo
-# do modelo escolhe o provedor — `openai:` já era do Codex (o CLI), por isso a
-# API da OpenAI atende por `openai-api:`.
+# API HTTP do provedor, com a chave que o operador pôs no alfred.conf.
+#
+# Para Claude e GPT o MODELO é o mesmo nos dois caminhos, e quem escolhe é o
+# campo `api` do pedido: ausente ou false (o padrão) = o CLI, com o login dele;
+# `"api": true` = a API, com a chave. O OpenRouter só existe por chave, então
+# basta o prefixo `openrouter:`.
 #
 # A chave só entra pelo ambiente (o alfred.conf, que o iniciar.sh carrega):
 # nunca por flag, porque argv é público na máquina inteira (`ps`), e nunca pelo
 # pedido HTTP. O endereço também é só do operador: o pedido não escolhe o host
 # para onde a chave viaja.
 PROVEDORES_API = {
-    "anthropic": {"nome": "Anthropic", "prefixos": ("anthropic:", "claude-api:"),
+    "anthropic": {"nome": "Anthropic", "prefixos": (),
                   "env": "ALFRED_ANTHROPIC_KEY", "url": "https://api.anthropic.com"},
-    "openai": {"nome": "OpenAI", "prefixos": ("openai-api:",),
+    "openai": {"nome": "OpenAI", "prefixos": (),
                "env": "ALFRED_OPENAI_KEY", "url": "https://api.openai.com/v1"},
     "openrouter": {"nome": "OpenRouter", "prefixos": ("openrouter:",),
                    "env": "ALFRED_OPENROUTER_KEY", "url": "https://openrouter.ai/api/v1"},
 }
 # A versão da API da Anthropic que este arquivo fala (cabeçalho anthropic-version)
 VERSAO_API_ANTHROPIC = "2026-10-21"
+# Os apelidos do Claude Code não existem na API: com `api: true` viram o nome
+# completo do modelo atual de cada família. Para fixar uma versão, mande o nome
+# inteiro (claude-opus-5-5), que vale igual nos dois caminhos.
+APELIDOS_ANTHROPIC = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5",
+                      "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
 
 
 def modelo_api(modelo):
-    """(provedor, nome) se `modelo` pedir um provedor por chave de API
-    ("openrouter:meta/llama-4" → ("openrouter", "meta/llama-4")); ("", "") se
-    não for daqui; (provedor, "") se o prefixo é daqui mas o nome é inválido."""
+    """(provedor, nome) se `modelo` pedir, pelo prefixo, um provedor que só
+    existe por chave de API ("openrouter:meta/llama-4" → ("openrouter",
+    "meta/llama-4")); ("", "") se não for daqui; (provedor, "") se o prefixo é
+    daqui mas o nome é inválido."""
     bruto = (modelo or "").strip()
     for provedor, p in PROVEDORES_API.items():
         for prefixo in p["prefixos"]:
@@ -183,6 +192,19 @@ def modelo_api(modelo):
                 nome = bruto[len(prefixo):].strip()
                 return provedor, (nome if RE_MODELO_OLLAMA.match(nome) else "")
     return "", ""
+
+
+def modelo_pela_api(modelo):
+    """(provedor, nome) de um modelo de Claude ou GPT pedido com `api: true`:
+    o que iria ao Codex vai à API da OpenAI ("GPT-6.2-Sol" → ("openai",
+    "gpt-6.2-sol")), o resto à da Anthropic ("sonnet" → ("anthropic",
+    "claude-sonnet-5-5")). Nome vazio ou inválido devolve (provedor, "")."""
+    slug = modelo_codex(modelo)
+    if slug:
+        return "openai", slug
+    nome = (modelo or "").strip()
+    nome = APELIDOS_ANTHROPIC.get(nome.lower(), nome)
+    return "anthropic", (nome if RE_MODELO_OLLAMA.match(nome) else "")
 
 
 def chaves_do_ambiente():
@@ -925,7 +947,7 @@ class Ponte:
 
     def chamar(self, sistema, prompt, *, modelo="", permissao="", turnos=0,
                negadas=None, ferramentas="", timeout=0, esforco="", vivo=None, blocos=None, progresso=None,
-               max_tokens=0):
+               max_tokens=0, api=None):
         cfg = self.cfg
         permissao = permissao or cfg.permissao
         turnos = turnos or cfg.turnos
@@ -935,13 +957,18 @@ class Ponte:
         timeout = min(timeout or cfg.timeout, max(cfg.timeout_max, cfg.job_teto))
         if modelo.strip().lower() in MODELOS_GENERICOS:
             modelo = cfg.modelo
-        # anthropic:/openai-api:/openrouter: vão à API do provedor, com a chave do
-        # operador; ollama:… vai ao Ollama; GPT-… vai para o Codex; o resto fica
-        # no Claude Code
+        # openrouter:… vai ao OpenRouter e ollama:… ao Ollama. Claude e GPT têm
+        # dois caminhos: o CLI (o padrão) ou, com `api: true`, a API do provedor
+        # com a chave do operador.
+        pela_api = getattr(cfg, "api", False) if api is None else bool(api)
         api, modelo_da_api = modelo_api(modelo)
+        if not api and pela_api and not modelo.strip().lower().startswith(PREFIXO_OLLAMA):
+            api, modelo_da_api = modelo_pela_api(modelo)
         if api and not modelo_da_api:
             r = Resultado()
-            r.erro = f"nome de modelo inválido para a API da {PROVEDORES_API[api]['nome']}: {modelo!r}"
+            r.erro = (f"nome de modelo inválido para a API da {PROVEDORES_API[api]['nome']}: {modelo!r}"
+                      if modelo.strip() else
+                      "com api: true é preciso dizer o modelo (no campo model ou no ALFRED_MODELO)")
             return r
         ollama = "" if api else modelo_ollama(modelo)
         if not api and modelo.strip().lower().startswith(PREFIXO_OLLAMA) and not ollama:
@@ -1626,6 +1653,7 @@ class Handler(BaseHTTPRequestHandler):
                     # só SE há chave — a chave em si nunca sai daqui
                     "chaves_api": {a: bool((getattr(self.cfg, "chaves", None) or {}).get(a))
                                    for a in PROVEDORES_API},
+                    "api_por_padrao": bool(getattr(self.cfg, "api", False)),
                     "historico": historico, "modelo": self.cfg.modelo or "(padrão do CLI)",
                     "esforco": self.cfg.esforco or "(padrão do CLI)",
                     "em_voo": p.em_voo, "paralelas": self.cfg.paralelas,
@@ -1725,6 +1753,7 @@ class Handler(BaseHTTPRequestHandler):
                        ferramentas=ferramentas_de(req),
                        permissao=str(req.get("permission_mode") or ""),
                        esforco=esforco_de(req), blocos=blocos, max_tokens=max_tokens_de(req),
+                       api=api_de(req),
                        progresso_rotulo=str(req.get("progresso_rotulo") or "")[:40],
                        registro=self.registro(
                            "/v1/chat/completions", req, cid, separar(msgs)[0],
@@ -1769,6 +1798,7 @@ class Handler(BaseHTTPRequestHandler):
                        negadas=lista(req.get("disallowed_tools")),
                        timeout=int(req.get("timeout_seconds") or 0),
                        esforco=esforco_de(req), blocos=blocos, max_tokens=max_tokens_de(req),
+                       api=api_de(req),
                        registro=self.registro("/run", req, cid, sistema, novo, [("user", novo)], info))
 
     # ------------------------------------------------------------- memória
@@ -2110,6 +2140,18 @@ def esforco_de(req):
     return ""
 
 
+def api_de(req):
+    """O campo `api` do pedido: true = Claude e GPT pela API, com a chave;
+    false = pelo CLI. Ausente devolve None (vale o padrão do servidor, que de
+    fábrica é o CLI)."""
+    v = req.get("api")
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "sim", "yes", "on")
+    return bool(v)
+
+
 def max_tokens_de(req):
     """O teto de tokens da resposta, quando o cliente pede um. Só vale nos
     provedores por chave de API; os CLIs e o Ollama não têm esse botão."""
@@ -2215,8 +2257,12 @@ http://127.0.0.1:8765/v1/chat/completions.""")
                    help="endereço da API do Ollama, para os modelos ollama:<nome> (padrão: http://127.0.0.1:11434)")
     for api, prov in PROVEDORES_API.items():
         p.add_argument(f"--{api}-url", default=os.getenv(f"ALFRED_{api.upper()}_URL") or prov["url"],
-                       help=f"endereço da API da {prov['nome']}, para os modelos {prov['prefixos'][0]}<nome> "
-                            f"(padrão: {prov['url']}); a chave vem de {prov['env']}, só pelo ambiente")
+                       help=f"endereço da API da {prov['nome']} (padrão: {prov['url']}); "
+                            f"a chave vem de {prov['env']}, só pelo ambiente")
+    p.add_argument("--api", action="store_true",
+                   default=os.getenv("ALFRED_API", "").strip().lower() in ("1", "sim", "true", "on"),
+                   help="Claude e GPT vão pela API (com a chave) quando o pedido não diz; o padrão é "
+                        "o CLI, e o pedido escolhe por chamada com o campo api (true/false)")
     p.add_argument("--max-tokens", type=int, default=int(os.getenv("ALFRED_MAX_TOKENS") or 16000),
                    help="teto de tokens da resposta nas chamadas pela API da Anthropic, quando o "
                         "pedido não traz max_tokens (padrão: 16000)")
@@ -2335,7 +2381,8 @@ def main(argv=None, parar=None):
         f"histórico={'desligado' if ponte.memoria is None else cfg.db}")
 
     com_chave = [a for a in PROVEDORES_API if cfg.chaves.get(a)]
-    log(f"     chaves de API: {', '.join(com_chave) or 'nenhuma'}")
+    log(f"     chaves de API: {', '.join(com_chave) or 'nenhuma'}  "
+        f"(Claude e GPT sem `api` no pedido: {'API' if cfg.api else 'CLI'})")
     for a in com_chave:
         u = urllib.parse.urlsplit(getattr(cfg, f"{a}_url"))
         if u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost", "::1"):

@@ -33,7 +33,8 @@ os.environ.pop("ALFRED_HISTORICO", None)
 # Nem nas chaves de API de quem roda os testes: cada teste põe a sua, falsa, e a
 # API é um servidor local.
 for _v in ("ALFRED_ANTHROPIC_KEY", "ALFRED_OPENAI_KEY", "ALFRED_OPENROUTER_KEY",
-           "ALFRED_ANTHROPIC_URL", "ALFRED_OPENAI_URL", "ALFRED_OPENROUTER_URL", "ALFRED_MAX_TOKENS"):
+           "ALFRED_ANTHROPIC_URL", "ALFRED_OPENAI_URL", "ALFRED_OPENROUTER_URL", "ALFRED_MAX_TOKENS",
+           "ALFRED_API"):
     os.environ.pop(_v, None)
 
 FALSO = r'''#!/usr/bin/env python3
@@ -1191,7 +1192,9 @@ class FalsaAPI(BaseHTTPRequestHandler):
 
 
 class ChavesDeAPI(Base):
-    """Anthropic, OpenAI e OpenRouter pela chave do operador. A chave entra só
+    """Anthropic, OpenAI e OpenRouter pela chave do operador. Claude e GPT só
+    vão pela API quando o pedido traz `api: true`; sem o campo, é o CLI de
+    sempre. A chave entra só
     pelo ambiente, vai só para o endereço configurado e não aparece em lugar
     nenhum que um cliente (ou outro processo) consiga ler."""
 
@@ -1215,7 +1218,7 @@ class ChavesDeAPI(Base):
 
     def test_anthropic_vai_pela_api_com_a_chave_no_cabecalho(self):
         self.sobe_api()
-        codigo, doc = self.oi("anthropic:claude-opus-5-5", reasoning_effort="high")
+        codigo, doc = self.oi("claude-opus-5-5", api=True, reasoning_effort="high")
         self.assertEqual(codigo, 200, doc)
         self.assertEqual(doc["choices"][0]["message"]["content"], "ANTHROPIC claude-opus-5-5 IMAGENS=0: oi")
         self.assertEqual(doc["alfred"]["provedor"], "anthropic")
@@ -1231,9 +1234,49 @@ class ChavesDeAPI(Base):
         self.assertFalse(os.path.exists(self.log), "o claude não podia ter sido chamado")
         self.assertFalse(os.path.exists(self.log_codex), "o codex não podia ter sido chamado")
 
-    def test_openai_api_nao_e_o_codex(self):
+    def test_sem_api_true_claude_e_gpt_continuam_no_cli(self):
         self.sobe_api()
-        codigo, doc = self.oi("openai-api:gpt-6.2-sol", reasoning_effort="max", max_tokens=300)
+        for extra in ({}, {"api": False}):
+            codigo, doc = self.oi("claude-opus-5-5", **extra)
+            self.assertEqual(codigo, 200, doc)
+            self.assertEqual(doc["alfred"]["provedor"], "claude")
+            codigo, doc = self.oi("GPT-6.2-Sol", **extra)
+            self.assertEqual(codigo, 200, doc)
+            self.assertEqual(doc["alfred"]["provedor"], "codex")
+        self.assertEqual(FalsaAPI.pedidos, [])
+
+    def test_apelido_do_claude_vira_nome_completo_na_api(self):
+        self.sobe_api()
+        codigo, doc = self.oi("Sonnet", api=True)
+        self.assertEqual(codigo, 200, doc)
+        self.assertEqual(FalsaAPI.pedidos[-1]["corpo"]["model"], "claude-sonnet-5-5")
+        self.assertEqual(doc["model"], "claude-sonnet-5-5")
+
+    def test_api_do_servidor_e_o_pedido_que_vence(self):
+        self.sobe_api("--api", "-m", "sonnet")
+        codigo, doc = self.post("/run", {"prompt": "diga x"})
+        self.assertEqual(codigo, 200, doc)
+        self.assertEqual(doc["result"], "ANTHROPIC claude-sonnet-5-5 IMAGENS=0: diga x")
+        codigo, doc = self.oi("sonnet", api=False)
+        self.assertEqual(codigo, 200, doc)
+        self.assertEqual(doc["alfred"]["provedor"], "claude")
+        _, saude = self.get("/healthz")
+        self.assertTrue(saude["api_por_padrao"])
+
+    def test_api_true_sem_modelo_e_com_ollama(self):
+        self.sobe_api()
+        codigo, doc = self.post("/v1/chat/completions", {"api": True,
+                                                         "messages": [{"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 502)
+        self.assertIn("dizer o modelo", doc["error"]["message"])
+        # ollama: é local; api: true não o manda para API nenhuma
+        codigo, doc = self.oi("ollama:x", api=True)
+        self.assertIn("Ollama", doc["error"]["message"])
+        self.assertEqual(FalsaAPI.pedidos, [])
+
+    def test_gpt_com_api_true_nao_e_o_codex(self):
+        self.sobe_api()
+        codigo, doc = self.oi("GPT-6.2-Sol", api=True, reasoning_effort="max", max_tokens=300)
         self.assertEqual(codigo, 200, doc)
         self.assertEqual(doc["choices"][0]["message"]["content"], "CHAT gpt-6.2-sol IMAGENS=0: oi")
         self.assertEqual(doc["alfred"]["provedor"], "openai")
@@ -1244,14 +1287,7 @@ class ChavesDeAPI(Base):
                                       "reasoning_effort": "xhigh", "messages": [
                                           {"role": "system", "content": "seja breve"},
                                           {"role": "user", "content": "oi"}]})
-        self.assertFalse(os.path.exists(self.log_codex), "openai-api: é a API, não o CLI do Codex")
-
-    def test_openai_dois_pontos_continua_no_codex(self):
-        self.sobe_api()
-        codigo, doc = self.oi("openai:gpt-6.2-sol")
-        self.assertEqual(codigo, 200, doc)
-        self.assertEqual(doc["alfred"]["provedor"], "codex")
-        self.assertEqual(FalsaAPI.pedidos, [])
+        self.assertFalse(os.path.exists(self.log_codex), "com api: true é a API, não o CLI do Codex")
 
     def test_openrouter_traz_o_custo(self):
         self.sobe_api()
@@ -1277,12 +1313,12 @@ class ChavesDeAPI(Base):
         msgs = [{"role": "user", "content": [
             {"type": "text", "text": "que é isso?"},
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG}}]}]
-        codigo, doc = self.post("/v1/chat/completions", {"model": "anthropic:claude-opus-5-5", "messages": msgs})
+        codigo, doc = self.post("/v1/chat/completions", {"model": "claude-opus-5-5", "api": True, "messages": msgs})
         self.assertEqual(codigo, 200, doc)
         self.assertIn("IMAGENS=1", doc["choices"][0]["message"]["content"])
         self.assertEqual(FalsaAPI.pedidos[-1]["corpo"]["messages"][0]["content"][1],
                          {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}})
-        codigo, doc = self.post("/v1/chat/completions", {"model": "openai-api:gpt-6.2-sol", "messages": msgs})
+        codigo, doc = self.post("/v1/chat/completions", {"model": "gpt-6.2-sol", "api": "true", "messages": msgs})
         self.assertEqual(codigo, 200, doc)
         self.assertIn("IMAGENS=1", doc["choices"][0]["message"]["content"])
         self.assertEqual(FalsaAPI.pedidos[-1]["corpo"]["messages"][0]["content"][1],
@@ -1290,7 +1326,7 @@ class ChavesDeAPI(Base):
 
     def test_sem_chave_recusa_sem_sair_da_maquina(self):
         self.sobe_api(chaves={"ALFRED_OPENAI_KEY": "sk-falsa-456"})
-        codigo, doc = self.oi("anthropic:claude-opus-5-5")
+        codigo, doc = self.oi("claude-opus-5-5", api=True)
         self.assertEqual(codigo, 502)
         self.assertIn("ALFRED_ANTHROPIC_KEY", doc["error"]["message"])
         self.assertEqual(FalsaAPI.pedidos, [])
@@ -1308,7 +1344,7 @@ class ChavesDeAPI(Base):
         for chave in self.CHAVES.values():
             self.assertNotIn(chave, json.dumps(saude))
         # nem num erro em que a API devolve o que recebeu, nem no histórico
-        codigo, doc = self.oi("anthropic:sem-credito")
+        codigo, doc = self.oi("sem-credito", api=True)
         self.assertEqual(codigo, 502)
         self.assertIn("authentication_error", doc["error"]["message"])
         self.assertIn("***", doc["error"]["message"])
@@ -1326,15 +1362,15 @@ class ChavesDeAPI(Base):
 
     def test_erros_da_api_viram_erro_legivel(self):
         self.sobe_api()
-        codigo, doc = self.oi("openai-api:sumido")
+        codigo, doc = self.oi("codex:sumido", api=True)
         self.assertEqual(codigo, 502)
         self.assertIn("OpenAI (404 invalid_request_error)", doc["error"]["message"])
         self.assertIn("does not exist", doc["error"]["message"])
-        codigo, doc = self.oi("anthropic:recusa")
+        codigo, doc = self.oi("recusa", api=True)
         self.assertEqual(codigo, 502)
         self.assertIn("recusou", doc["error"]["message"])
         self.assertIn("cyber", doc["error"]["message"])
-        codigo, doc = self.oi("anthropic:cortado", max_tokens=9)
+        codigo, doc = self.oi("cortado", api=True, max_tokens=9)
         self.assertEqual(codigo, 502)
         self.assertIn("teto de tokens", doc["error"]["message"])
         self.assertEqual(FalsaAPI.pedidos[-1]["corpo"]["max_tokens"], 9)
@@ -1344,7 +1380,7 @@ class ChavesDeAPI(Base):
         codigo, doc = self.oi("openrouter:--x")
         self.assertEqual(codigo, 502)
         self.assertIn("inválido", doc["error"]["message"])
-        codigo, doc = self.oi("anthropic:claude-opus-5-5", effort="ultra")
+        codigo, doc = self.oi("claude-opus-5-5", api=True, effort="ultra")
         self.assertEqual(codigo, 502)
         self.assertIn("não existe", doc["error"]["message"])
         self.assertEqual(FalsaAPI.pedidos, [])
@@ -1358,9 +1394,13 @@ class ChavesDeAPI(Base):
         self.assertLess(time.time() - t0, 15)
 
     def test_modelo_api(self):
-        self.assertEqual(alfred.modelo_api("anthropic:claude-opus-5-5"), ("anthropic", "claude-opus-5-5"))
-        self.assertEqual(alfred.modelo_api("Claude-API: claude-haiku-5-5 "), ("anthropic", "claude-haiku-5-5"))
-        self.assertEqual(alfred.modelo_api("openai-api:gpt-6.2-sol"), ("openai", "gpt-6.2-sol"))
+        self.assertEqual(alfred.modelo_api("claude-opus-5-5"), ("", ""))
+        self.assertEqual(alfred.modelo_pela_api("claude-opus-5-5"), ("anthropic", "claude-opus-5-5"))
+        self.assertEqual(alfred.modelo_pela_api(" Haiku "), ("anthropic", "claude-haiku-5-5"))
+        self.assertEqual(alfred.modelo_pela_api("GPT-6.2 Sol"), ("openai", "gpt-6.2-sol"))
+        self.assertEqual(alfred.modelo_pela_api("openai:novo-modelo"), ("openai", "novo-modelo"))
+        self.assertEqual(alfred.modelo_pela_api("--x"), ("anthropic", ""))
+        self.assertEqual(alfred.modelo_pela_api(""), ("anthropic", ""))
         self.assertEqual(alfred.modelo_api("openrouter:anthropic/claude-sonnet-5.5"),
                          ("openrouter", "anthropic/claude-sonnet-5.5"))
         self.assertEqual(alfred.modelo_api("openrouter:-rf"), ("openrouter", ""))
