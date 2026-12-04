@@ -2,7 +2,7 @@
 
 Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o integrador altera marcas. Caminhos relativos à raiz do clone GWOP/Alfred.
 
-- [ ] [FND-01] Criar estrutura de projeto e empacotamento Python — ler backlog/harness-implementation/epics/01-foundation/FND-01.md
+- [x] [FND-01] Criar estrutura de projeto e empacotamento Python — ler backlog/harness-implementation/epics/01-foundation/FND-01.md
       arquivos: harness/.gitignore, harness/pyproject.toml, harness/src/harness/__init__.py, harness/tests/__init__.py, harness/tests/unit/__init__.py, harness/tests/contracts/__init__.py, harness/tests/integration/__init__.py, harness/tests/e2e/__init__.py, harness/tests/unit/test_fnd_01.py
 - [ ] [FND-05] Definir enums, estados e taxonomia de erros — ler backlog/harness-implementation/epics/01-foundation/FND-05.md (depende: FND-01)
       arquivos: harness/src/harness/contracts/errors.py, harness/tests/unit/test_fnd_05.py
