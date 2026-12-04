@@ -40,7 +40,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/validators/bash.py, harness/tests/unit/test_val_03.py
 - [x] [VAL-04] Implementar registro de validadores customizados — ler backlog/harness-implementation/epics/06-validation/VAL-04.md (depende: FND-04)
       arquivos: harness/src/harness/validators/registry.py, harness/tests/unit/test_val_04.py
-- [ ] [ORC-01] Implementar máquina de estados — ler backlog/harness-implementation/epics/07-orchestration/ORC-01.md (depende: FND-04)
+- [x] [ORC-01] Implementar máquina de estados — ler backlog/harness-implementation/epics/07-orchestration/ORC-01.md (depende: FND-04)
       arquivos: harness/src/harness/orchestration/state_machine.py, harness/tests/unit/test_orc_01.py
 - [ ] [ORC-02] Implementar política de retries e orçamento de execução — ler backlog/harness-implementation/epics/07-orchestration/ORC-02.md (depende: FND-04)
       arquivos: harness/src/harness/orchestration/retry.py, harness/tests/unit/test_orc_02.py
