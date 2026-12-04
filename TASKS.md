@@ -24,7 +24,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/hardware/unified.py, harness/tests/unit/test_hwd_03.py
 - [x] [RTM-01] Implementar adapter Ollama — ler backlog/harness-implementation/epics/04-runtimes/RTM-01.md (depende: FND-04)
       arquivos: harness/src/harness/runtimes/ollama.py, harness/tests/unit/test_rtm_01.py
-- [ ] [RTM-02] Implementar adapter LM Studio — ler backlog/harness-implementation/epics/04-runtimes/RTM-02.md (depende: FND-04)
+- [x] [RTM-02] Implementar adapter LM Studio — ler backlog/harness-implementation/epics/04-runtimes/RTM-02.md (depende: FND-04)
       arquivos: harness/src/harness/runtimes/lmstudio.py, harness/tests/unit/test_rtm_02.py
 - [ ] [RTM-03] Implementar adapter vLLM — ler backlog/harness-implementation/epics/04-runtimes/RTM-03.md (depende: FND-04)
       arquivos: harness/src/harness/runtimes/vllm.py, harness/tests/unit/test_rtm_03.py
