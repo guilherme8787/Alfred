@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "cli": "claude",
+  "tier": "auto",
+  "max_retries": 2,
+  "timeout_s": 120,
+  "total_budget_s": 300,
+  "max_calls": 5,
+  "max_output_bytes": 1048576,
+  "max_cost_usd": null,
+  "validator_mode": "json",
+  "validator_id": null,
+  "runtime_endpoints": [
+    {"endpoint_id": "ollama-local", "runtime": "ollama", "base_url": "http://127.0.0.1:11434", "api_key_env": null, "models": []}
+  ],
+  "model_requirements": {"context_tokens": 8192, "capabilities": [], "quantization": null, "estimated_memory_mib": 6000},
+  "constraints": ["Responder em português", "Não incluir dados pessoais"],
+  "permissions": {"generation": true, "tools": false, "code_execution": false, "network": false},
+  "refusal_detector": {"model_id": null, "endpoint_id": null, "timeout_s": 15, "confidence_threshold": 0.8,
+                       "max_input_chars": 8000, "max_output_tokens": 128, "soft_window_chars": 300,
+                       "semantic_scope": "always"},
+  "choice_ttl_s": 900,
+  "choice_targets": [
+    {"target_id": "codex", "kind": "frontier_cli", "label": "Codex CLI (OpenAI)", "external_send": true,
+     "cli": "codex", "endpoint_id": null, "model_id": null, "cost_per_call_usd": null},
+    {"target_id": "ollama-qwen", "kind": "local_runtime", "label": "Qwen local (Ollama)", "external_send": false,
+     "cli": null, "endpoint_id": "ollama-local", "model_id": "qwen2.5:7b", "cost_per_call_usd": 0.0}
+  ],
+  "resources": {"memory_margin_mib": 1024, "kv_cache_mib_per_1k_tokens": 128.0, "reservation_ttl_s": 600,
+                "inventory_ttl_s": 30, "allow_cpu": true}
+}
