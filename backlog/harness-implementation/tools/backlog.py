@@ -44,7 +44,7 @@ def main():
  if s['active']!=a.id:raise ValueError('Primeiro executar claim desta tarefa.')
  if a.action=='prompt':
   print(f'Implemente somente {a.id} no clone {repo}, módulo harness/. Não implemente outras tarefas. Teste e crie commit antes de concluir. Leia as instruções locais aplicáveis. Estado e controle pertencem ao executor externo.\n')
-  for f in ['ALFRED.md','CONTRACTS.md','ARCHITECTURE.md','DEFINITION_OF_DONE.md',t['task_file']]:print('\n--- '+f+' ---\n'+(ROOT/f).read_text())
+  for f in ['ALFRED.md','CONTRACTS.md','ARCHITECTURE.md','REFUSAL_USER_CHOICE.md','DEFINITION_OF_DONE.md',t['task_file']]:print('\n--- '+f+' ---\n'+(ROOT/f).read_text())
   return
  if run(['git','status','--porcelain'],repo):raise ValueError('Commitar mudanças e limpar arquivos temporários primeiro.')
  base=s['tasks'][a.id]['base'];head=run(['git','rev-parse','HEAD'],repo)

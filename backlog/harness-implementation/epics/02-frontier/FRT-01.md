@@ -1,6 +1,6 @@
 # FRT-01 — Criar executor genérico de subprocessos
 
-Épico: 02-frontier. Estado inicial: pending. Contrato: 1.0.
+Épico: 02-frontier. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 Executor com argv separado e stdin, shell=False, cwd autorizado, captura limitada e relógio monotônico; usar interface de processo injetável.
@@ -24,7 +24,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - Metacaracteres tratados como dados

@@ -1,6 +1,6 @@
 # FND-03 — Implementar HarnessResult e contratos internos
 
-Épico: 01-foundation. Estado inicial: pending. Contrato: 1.0.
+Épico: 01-foundation. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 Criar os records versionados descritos em CONTRACTS.md, incluindo inventário, modelo, artefato, validação e erro; enforce invariantes de resultado.
@@ -24,7 +24,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - Round-trip
@@ -49,3 +49,10 @@ Branch `esteira/<execucao>/FND-03` a partir da ponta integrada; commit `feat(fnd
 
 ## Definition of Done
 Implementação e testes específicos completos; suite passa; diff revisado; contrato preservado; commit existente; integração verificada. Somente executor/integrador marca `[x]`. Bloqueio operacional fica em espera com condição de retomada; não declarar teste real aprovado se foi pulado.
+
+## Revisão 1.1 — escolha após recusa
+Ler ../../REFUSAL_USER_CHOICE.md.
+
+Records de RefusalAssessment, UserChoiceRequest e UserChoice, status awaiting_user_choice e schema_version=2; round-trip e rejeição de v1 sem migração.
+
+O teste específico desta tarefa deve cobrir estes cenários; decisão explícita não remove bloqueios aplicáveis do produto.

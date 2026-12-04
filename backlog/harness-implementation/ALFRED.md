@@ -16,4 +16,7 @@ Mandato sugerido: editar somente módulo harness/ em clone dedicado; testes loca
 ## Saídas e checkpoint
 Mapear validated a verificação real; technical_decision/experiment_required/resume_later mantêm pendente com checkpoint; client_decision_required/approval_wait/operational_wait deixam em espera. Essas são convenções da proposta, não funções disponíveis na ponte. O auxiliar serial oferece claim, prompt, complete e retry; esperas são mantidas no checkpoint externo e a tarefa ativa não é marcada concluída.
 
-Checkpoint por tarefa: objetivo, base SHA, fatos/fontes, arquivos, testes/códigos de saída, decisão, alteração material desde última tentativa e condição de retomada; sem raciocínio interno ou segredos. A recusa de política não autoriza trocar de modelo nem encaminhar ao decisor para obter o mesmo resultado vedado.
+Checkpoint por tarefa: objetivo, base SHA, fatos/fontes, arquivos, testes/códigos de saída, decisão, alteração material desde última tentativa e condição de retomada; sem raciocínio interno ou segredos. A recusa do provedor não autoriza troca automática. A escolha explícita permite nova consulta conforme REFUSAL_USER_CHOICE.md, sem apagar bloqueios aplicáveis ou delegar consentimento ao decisor técnico.
+
+
+Revisão vigente: REFUSAL_USER_CHOICE.md, contrato 1.1. Recusa do provedor pode abrir escolha explícita para nova consulta; bloqueio aplicável do produto continua distinto e não é removido por consentimento.

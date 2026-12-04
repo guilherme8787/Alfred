@@ -1,6 +1,6 @@
 # QLT-04 — Implementar CI, documentação e empacotamento final
 
-Épico: 08-quality. Estado inicial: pending. Contrato: 1.0.
+Épico: 08-quality. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 CI offline obrigatória, build wheel/sdist, documentação de integração, limitações e matriz de evidências; concluir todos os 40 IDs com SHA/testes.
@@ -27,7 +27,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - Instalar wheel em venv temporário
@@ -53,3 +53,10 @@ Branch `esteira/<execucao>/QLT-04` a partir da ponta integrada; commit `feat(qlt
 
 ## Definition of Done
 Implementação e testes específicos completos; suite passa; diff revisado; contrato preservado; commit existente; integração verificada. Somente executor/integrador marca `[x]`. Bloqueio operacional fica em espera com condição de retomada; não declarar teste real aprovado se foi pulado.
+
+## Revisão 1.1 — escolha após recusa
+Ler ../../REFUSAL_USER_CHOICE.md.
+
+Documentar schema v2 e fluxo de escolha para qualquer chamador; não alegar UI Wails implementada; publicar evidências da matriz de consentimento.
+
+O teste específico desta tarefa deve cobrir estes cenários; decisão explícita não remove bloqueios aplicáveis do produto.

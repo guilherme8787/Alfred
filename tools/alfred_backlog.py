@@ -16,7 +16,7 @@ PACKAGE = 'backlog/harness-implementation'
 ROLE = {'FND':'foundation','FRT':'frontier','HWD':'hardware','RTM':'runtimes','EXC':'execution','VAL':'validation','ORC':'orchestration','QLT':'quality'}
 COPY = ['AGENTS.md','START.md','TASKS.md','executar-backlog.sh','tools/alfred_backlog.py',
         'tools/test_alfred_backlog.py','.agents',PACKAGE,'docs/BACKLOG-INTEGRATION.md',
-        'docs/ARQUITETURA-HARNESS.md']
+        'docs/ARQUITETURA-HARNESS.md','docs/REFUSAL-USER-CHOICE.md']
 def command(args, cwd, capture=True):
     r = subprocess.run(args, cwd=cwd, text=True, stdout=subprocess.PIPE if capture else None,
                        stderr=subprocess.PIPE if capture else None, timeout=600)

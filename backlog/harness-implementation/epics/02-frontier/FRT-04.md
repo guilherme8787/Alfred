@@ -1,6 +1,6 @@
 # FRT-04 — Normalizar stdout, stderr, exit code e duração
 
-Épico: 02-frontier. Estado inicial: pending. Contrato: 1.0.
+Épico: 02-frontier. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 Converter resultados brutos para FrontierResponse; distinguir texto de protocolo, limites de captura e perda de dados, preservar decisão de política.
@@ -24,7 +24,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - UTF-8 inválido, saída vazia, duração monotônica e stderr com erro sem classificação automática como política.

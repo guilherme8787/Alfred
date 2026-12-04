@@ -1,6 +1,6 @@
 # VAL-05 — Implementar validação por schemas e testes isolados
 
-Épico: 06-validation. Estado inicial: pending. Contrato: 1.0.
+Épico: 06-validation. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 Schema versionado selecionado por operador e testes funcionais via sandbox; reportar syntax/schema/functional sem confundi-los.
@@ -24,7 +24,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - Schema incompatível, teste que falha, timeout e sandbox ausente

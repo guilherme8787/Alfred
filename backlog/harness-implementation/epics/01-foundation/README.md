@@ -7,3 +7,6 @@
 - [FND-05 — Definir enums, estados e taxonomia de erros](FND-05.md)
 
 Aceite do épico: entregas e testes de todas as tarefas integrados; contratos compatíveis; nenhum bypass de política.
+
+
+Revisão vigente: REFUSAL_USER_CHOICE.md, contrato 1.1. Recusa do provedor pode abrir escolha explícita para nova consulta; bloqueio aplicável do produto continua distinto e não é removido por consentimento.

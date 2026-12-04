@@ -10,3 +10,5 @@
 - `docs/DECISOR-TECNICO.md` citado pela proposta não estava presente. Não se presume acesso ao documento nem se inventa sua implementação.
 
 Adaptações: dependências explícitas de foundation, reserva concorrente dentro de RTM-05, minimização de dados sem apagar restrições em EXC-02, política terminal em FRT-05/ORC-01, composição real em ORC-05. Não foram executados modelos, serviços, instalações ou mudanças no repositório.
+
+Revisão 1.1: usuário aprovou detectar recusa hard/soft/semântica e oferecer consulta alternativa por escolha explícita nesta conversa. Recusa editorial não equivale a bloqueio do produto. Arquivo de arquitetura local evoluiu após o snapshot references/; snapshot histórico permanece inalterado. Schema de transporte atualizado para 2; pacote de planejamento conserva schema_version 1 do manifesto.

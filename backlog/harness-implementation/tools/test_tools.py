@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as temp:
  ready=json.loads(cmd(tool+['ready','--state',str(state)]));assert ready['ready']==['FND-01'];results.append(('only_foundation_initially_ready',True))
  cmd(tool+['claim','ORC-05']+args,ok=False);results.append(('unmet_dependency_rejected',True))
  cmd(tool+['claim','FND-01']+args)
- prompt=cmd(tool+['prompt','FND-01']+args);assert 'Contratos 1.0' in prompt and 'FND-01' in prompt
+ prompt=cmd(tool+['prompt','FND-01']+args);assert 'Contratos 1.1' in prompt and 'FND-01' in prompt
  cmd(tool+['complete','FND-01']+args,ok=False);results.append(('no_commit_rejected',True))
  h=repo/'harness';(h/'src/harness').mkdir(parents=True);(h/'tests/unit').mkdir(parents=True)
  (h/'src/harness/__init__.py').write_text('')

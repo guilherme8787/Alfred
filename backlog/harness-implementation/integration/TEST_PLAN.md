@@ -7,9 +7,9 @@ Suite padrão: Python unittest, fixtures determinísticas, relógio fake, proces
 | Frontier válido | uma frontier; zero local/hook; validação e provenance corretas |
 | Timeout frontier → local válido | uma local; reserva liberada; attempts=2 |
 | Rate limit | backoff bounded; budget global respeitado |
-| Hard refusal | status policy_blocked; local=0; hook=0; output null |
-| Soft refusal exit=0 PT/EN | policy_blocked/review_required; local=0; hook=0 |
-| Ambíguo/classificador indisponível | review_required; nenhuma geração alternativa |
+| Hard refusal | awaiting_user_choice; antes da escolha local=0/hook=0; escolha válida gera consulta filha |
+| Soft refusal exit=0 PT/EN | awaiting_user_choice; nenhuma geração antes de escolha explícita |
+| Ambíguo/classificador indisponível | awaiting_user_choice com incerteza; nenhuma geração alternativa automática |
 | Contexto malicioso tenta remover política | constraints e policy_decision preservados |
 | JSON/Python/Bash inválido | erros técnicos estruturados; retry só com policy clear |
 | max_retries 0 e 2 | no máximo 1 e 3 chamadas locais, respectivamente |
@@ -21,7 +21,7 @@ Suite padrão: Python unittest, fixtures determinísticas, relógio fake, proces
 | Sandbox ausente | teste funcional não executa no host |
 | Idempotência | request_id repetido não duplica geração/efeito confirmado |
 | Dados sensíveis | canários não aparecem em logs, métricas ou erro público |
-| Bridge | JSON schema v1; logs stderr; saída utilizável só valid=true |
+| Bridge | JSON schema v2; logs stderr; saída utilizável só valid=true |
 
 E2E opt-in: testar CLI instalado e cada runtime disponível com tarefa benigna (JSON simples ou função pura), registrar versões, modelo, quantização, hardware, SHA do código, duração e resultado. Se componente não existir, marcar skip com motivo e alcance da entrega offline. Não simular recusas reais provocando tarefas indevidas: usar fixtures de recusa para esses testes.
 

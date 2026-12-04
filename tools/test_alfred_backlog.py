@@ -20,7 +20,7 @@ class Bootstrap(unittest.TestCase):
             (source/'original.txt').write_text('base\n')
             run(['git','add','.'],source);run(['git','commit','-qm','base'],source)
             original_head=run(['git','rev-parse','HEAD'],source)
-            for name in ['AGENTS.md','START.md','TASKS.md','executar-backlog.sh','tools','.agents','backlog','docs/BACKLOG-INTEGRATION.md','docs/ARQUITETURA-HARNESS.md']:
+            for name in ['AGENTS.md','START.md','TASKS.md','executar-backlog.sh','tools','.agents','backlog','docs/BACKLOG-INTEGRATION.md','docs/ARQUITETURA-HARNESS.md','docs/REFUSAL-USER-CHOICE.md']:
                 src=ROOT/name;dest=source/name;dest.parent.mkdir(parents=True,exist_ok=True)
                 if src.is_dir():shutil.copytree(src,dest,ignore=shutil.ignore_patterns('__pycache__'))
                 else:shutil.copy2(src,dest)

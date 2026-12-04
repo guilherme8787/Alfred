@@ -1,6 +1,6 @@
 # QLT-01 — Implementar logs estruturados e correlation ID
 
-Épico: 08-quality. Estado inicial: pending. Contrato: 1.0.
+Épico: 08-quality. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 JSON logs de eventos com correlation_id e duração; campos allowlisted sem prompt, output, tokens de acesso ou argumentos sensíveis.
@@ -24,7 +24,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - Parse de cada linha
@@ -49,3 +49,10 @@ Branch `esteira/<execucao>/QLT-01` a partir da ponta integrada; commit `feat(qlt
 
 ## Definition of Done
 Implementação e testes específicos completos; suite passa; diff revisado; contrato preservado; commit existente; integração verificada. Somente executor/integrador marca `[x]`. Bloqueio operacional fica em espera com condição de retomada; não declarar teste real aprovado se foi pulado.
+
+## Revisão 1.1 — escolha após recusa
+Ler ../../REFUSAL_USER_CHOICE.md.
+
+Trilha de escolha com IDs e destino, sem pergunta sensível nem credenciais; logs distinguem detector de geração.
+
+O teste específico desta tarefa deve cobrir estes cenários; decisão explícita não remove bloqueios aplicáveis do produto.

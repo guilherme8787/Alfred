@@ -1,6 +1,6 @@
 # Backlog executável — Harness Python / Alfred
 
-Pacote de planejamento, não implementação do harness. Contém exatamente 8 épicos e 40 tarefas da conversa original, com contratos v1, DAG, testes e critérios de integração.
+Pacote de planejamento, não implementação do harness. Contém exatamente 8 épicos e 40 tarefas da conversa original, com contratos v1.1, DAG, testes e critérios de integração.
 
 1. Verifique `SHA256SUMS` e rode `python3 tools/verify_package.py` nesta pasta.
 2. Leia `ALFRED.md`: a cópia local do Alfred ainda NÃO executa esteiras. A arquitetura de esteiras é proposta.
@@ -15,3 +15,6 @@ A verificação entregue prova integridade e consistência do backlog. Testes do
 Mapa: [contratos](CONTRACTS.md), [arquitetura](ARCHITECTURE.md), [DAG](DEPENDENCIES.md), [execução](EXECUTION_PLAN.md), [aceite](integration/FINAL_ACCEPTANCE.md), [fontes](SOURCES.md).
 
 A proposta local foi incorporada e está incluída em [references/ARQUITETURA-HARNESS.md](references/ARQUITETURA-HARNESS.md), com [mapa de correspondência](integration/ALFRED_ARCHITECTURE_MAPPING.md).
+
+
+Revisão vigente: REFUSAL_USER_CHOICE.md, contrato 1.1. Recusa do provedor pode abrir escolha explícita para nova consulta; bloqueio aplicável do produto continua distinto e não é removido por consentimento.

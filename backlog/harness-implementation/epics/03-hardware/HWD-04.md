@@ -1,6 +1,6 @@
 # HWD-04 — Implementar resolução de tiers de hardware
 
-Épico: 03-hardware. Estado inicial: pending. Contrato: 1.0.
+Épico: 03-hardware. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 Resolver tiers indicativos com margem e tipos de memória; manual não ignora viabilidade; seleção final depende de footprint e capacidades.
@@ -25,7 +25,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - Fronteiras 12000/20000/64000 MiB

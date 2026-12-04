@@ -4,7 +4,7 @@
   "created_date": "2026-12-04",
   "source_conversation": "6b131d4a-d4ec-83ea-ac89-9e5efc1f433c",
   "implementation_root": "harness",
-  "contract_version": "1.0",
+  "contract_version": "1.1",
   "epics": [
     "01-foundation",
     "02-frontier",
@@ -89,12 +89,14 @@
       "test_cases": [
         "Round-trip JSON",
         "max_retries negativo, timeout zero e endpoint remoto recusados",
-        "defaults explícitos."
+        "defaults explícitos.",
+        "Configurar modelo/timeout/limiar do detector, TTL de escolha e budget total compartilhado; configurações inválidas falham."
       ],
       "acceptance_criteria": [
         "Dataclass serializável imutável conforme CONTRACTS.md; validar enums, limites, endpoints locais e budgets; callbacks ficam fora do JSON.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Configurar modelo/timeout/limiar do detector, TTL de escolha e budget total compartilhado; configurações inválidas falham."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -141,12 +143,14 @@
         "Round-trip",
         "policy_blocked nunca válido",
         "unchecked nunca valid=true",
-        "tentativas e durações não negativas."
+        "tentativas e durações não negativas.",
+        "Records de RefusalAssessment, UserChoiceRequest e UserChoice, status awaiting_user_choice e schema_version=2; round-trip e rejeição de v1 sem migração."
       ],
       "acceptance_criteria": [
         "Criar os records versionados descritos em CONTRACTS.md, incluindo inventário, modelo, artefato, validação e erro; enforce invariantes de resultado.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Records de RefusalAssessment, UserChoiceRequest e UserChoice, status awaiting_user_choice e schema_version=2; round-trip e rejeição de v1 sem migração."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -192,12 +196,14 @@
       "test_cases": [
         "Fake satisfaz interface",
         "chamada completa sem runtime",
-        "callback nunca integra configuração serializada."
+        "callback nunca integra configuração serializada.",
+        "Protocol de classificação e resume_with_choice com armazenamento/autenticação injetados; fakes sem backend obrigatório."
       ],
       "acceptance_criteria": [
         "Protocols tipados com deps injetadas, cancel token e deadline; fake implementações em testes sem importar adapters concretos.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Protocol de classificação e resume_with_choice com armazenamento/autenticação injetados; fakes sem backend obrigatório."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -242,12 +248,14 @@
       "test_cases": [
         "Timeout recuperável",
         "autenticação/setup não recuperável",
-        "política, ambiguidade e cancelamento nunca elegíveis para fallback."
+        "política, ambiguidade e cancelamento nunca elegíveis para fallback.",
+        "Separar refusal_signal de policy_decision; enum de espera; recusa editorial não vira bloqueio obrigatório."
       ],
       "acceptance_criteria": [
         "Enums e ErrorInfo com códigos estáveis; recuperabilidade por allowlist e decisão de política independente do exit code.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Separar refusal_signal de policy_decision; enum de espera; recusa editorial não vira bloqueio obrigatório."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -497,12 +505,14 @@
         "Processo filho termina",
         "cancelamento precede retry",
         "recusa PT/EN e marcador explícito bloqueiam",
-        "texto citado benigno não vira erro técnico recuperável."
+        "texto citado benigno não vira erro técnico recuperável.",
+        "Implementar hard refusal, soft refusal nos primeiros 300 caracteres e classificação semântica JSON local; testar saída inválida, timeout, falso positivo e classificador ausente como uncertain."
       ],
       "acceptance_criteria": [
         "Encerrar árvore de processos, detectar timeout e classificar sinais estruturados; heurística textual suspeita vira ambiguous, nunca autoriza fallback.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Implementar hard refusal, soft refusal nos primeiros 300 caracteres e classificação semântica JSON local; testar saída inválida, timeout, falso positivo e classificador ausente como uncertain."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -1102,12 +1112,14 @@
       "delivery": "Construir envelope SubtaskContext com ID, dados, permissões, constraints e decisão de política; rejeitar contexto sem mandato de geração.",
       "test_cases": [
         "Contexto autorizado aceito",
-        "ID ausente, constraints inválidas e política bloqueada/ambígua impedem geração local."
+        "ID ausente, constraints inválidas e política bloqueada/ambígua impedem geração local.",
+        "Vincular consulta filha a parent_request_id/choice_id e preservar permissions/constraints; rejeitar digest alterado."
       ],
       "acceptance_criteria": [
         "Construir envelope SubtaskContext com ID, dados, permissões, constraints e decisão de política; rejeitar contexto sem mandato de geração.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Vincular consulta filha a parent_request_id/choice_id e preservar permissions/constraints; rejeitar digest alterado."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -1153,12 +1165,14 @@
         "Canários de segredo ausentes no payload/log",
         "constraints presentes",
         "instrução maliciosa em arquivo tratada como dado",
-        "bloqueio não sanitizado em autorização."
+        "bloqueio não sanitizado em autorização.",
+        "Preservar restrições e proveniência; não produzir prompt de evasão; testar pergunta política benigna e canários de segredo."
       ],
       "acceptance_criteria": [
         "Allowlist de entradas, limites de tamanho e remoção de segredos; preservar constraints e proveniência; nunca apagar decisão de política para reclassificar tarefa.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Preservar restrições e proveniência; não produzir prompt de evasão; testar pergunta política benigna e canários de segredo."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -1609,12 +1623,14 @@
       "test_cases": [
         "Tabela cobre cada transição",
         "policy e ambiguous impedem local/decisor",
-        "cancelamento terminal em qualquer fase."
+        "cancelamento terminal em qualquer fase.",
+        "Transição para awaiting_user_choice e nova consulta filha só após escolha autenticada válida; bloqueio do produto permanece terminal."
       ],
       "acceptance_criteria": [
         "Tabela de transições conforme ARCHITECTURE.md; estados terminais imutáveis, policy guard antes de discovery/geração/decisor.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Transição para awaiting_user_choice e nova consulta filha só após escolha autenticada válida; bloqueio do produto permanece terminal."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -1661,12 +1677,14 @@
         "fronteira budget",
         "Retry-After",
         "cancelamento interrompe espera",
-        "erro igual sem mudança impede loop."
+        "erro igual sem mudança impede loop.",
+        "Budget compartilhado entre pai/filho, deduplicação e consumo atômico da escolha; testar replay e confirmações concorrentes."
       ],
       "acceptance_criteria": [
         "max_retries conta repetições após primeira chamada local; budgets totais, backoff com clock fake e idempotency key; nenhuma repetição de efeito confirmado.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Budget compartilhado entre pai/filho, deduplicação e consumo atômico da escolha; testar replay e confirmações concorrentes."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -1711,12 +1729,14 @@
       "test_cases": [
         "Hook ausente, exceção, timeout e output inválido",
         "política/ambiguidade têm zero invocações",
-        "output válido auditado."
+        "output válido auditado.",
+        "Decisor técnico nunca confirma escolha no lugar do usuário; nenhuma chamada a hook para resolver uma recusa."
       ],
       "acceptance_criteria": [
         "Hook injetado invocado uma vez após esgotamento técnico, dentro do budget; saída passa pelo mesmo validador; contrato não permite override de política.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Decisor técnico nunca confirma escolha no lugar do usuário; nenhuma chamada a hook para resolver uma recusa."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -1768,12 +1788,14 @@
         "invalid output→retry técnico",
         "cancelamento",
         "setup",
-        "todos os contadores e budget."
+        "todos os contadores e budget.",
+        "Compor classificação, espera e resume_with_choice; testar escolha expirada, cancelada, outro usuário, contexto alterado e nova recusa."
       ],
       "acceptance_criteria": [
         "Compor interfaces com DI e fakes; validar frontier e local, tratar setup_required e resultados terminais; liberação garantida de reserva; sem imports de adapters concretos.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Compor classificação, espera e resume_with_choice; testar escolha expirada, cancelada, outro usuário, contexto alterado e nova recusa."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -1833,12 +1855,14 @@
         "erro sem reexecução",
         "idempotency key",
         "teste bridge fake",
-        "compatibilidade Alfred sem alterar ponte."
+        "compatibilidade Alfred sem alterar ponte.",
+        "Bridge schema v2 apresenta recusa, alvo, envio externo e custo; stop/rephrase/consult_other; espera persistente sem UI, usuário ou resposta."
       ],
       "acceptance_criteria": [
         "Composition root com adapters reais e bridge JSON/stdin-stdout; tool_result só para valid=true; resposta unchecked explicitamente separada; preservar APIs Alfred existentes.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Bridge schema v2 apresenta recusa, alvo, envio externo e custo; stop/rephrase/consult_other; espera persistente sem UI, usuário ou resposta."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -1884,12 +1908,14 @@
         "Parse de cada linha",
         "correlação entre fases",
         "canários de segredo não aparecem",
-        "exceções sanitizadas."
+        "exceções sanitizadas.",
+        "Trilha de escolha com IDs e destino, sem pergunta sensível nem credenciais; logs distinguem detector de geração."
       ],
       "acceptance_criteria": [
         "JSON logs de eventos com correlation_id e duração; campos allowlisted sem prompt, output, tokens de acesso ou argumentos sensíveis.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Trilha de escolha com IDs e destino, sem pergunta sensível nem credenciais; logs distinguem detector de geração."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -1935,12 +1961,14 @@
         "Chamadas contadas uma vez",
         "custo desconhecido não vira zero",
         "concurrent increments",
-        "nenhum subtask como label."
+        "nenhum subtask como label.",
+        "Contar classificação, recusas, escolhas e gerações separadamente; custo desconhecido não equivale a zero."
       ],
       "acceptance_criteria": [
         "Collector injetado com latência, contadores por origem/erro, tokens quando informados, unknown para custo ausente e labels de cardinalidade limitada.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Contar classificação, recusas, escolhas e gerações separadamente; custo desconhecido não equivale a zero."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -1988,12 +2016,14 @@
       "test_cases": [
         "Toda matriz TEST_PLAN.md",
         "testes sem rede/GPU por padrão",
-        "cenário real ausente é skip explícito e impede alegar validação real."
+        "cenário real ausente é skip explícito e impede alegar validação real.",
+        "Cobrir os oito cenários de REFUSAL_USER_CHOICE.md, incluindo neutralidade entre provedores/países, replay, concorrência e zero chamada antes da escolha."
       ],
       "acceptance_criteria": [
         "Executar matriz completa offline com doubles e cenários reais opt-in; spies provam zero fallback em política; E2E real registra versão/modelo/hardware.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Cobrir os oito cenários de REFUSAL_USER_CHOICE.md, incluindo neutralidade entre provedores/países, replay, concorrência e zero chamada antes da escolha."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -2043,12 +2073,14 @@
         "importar API",
         "suite completa",
         "ausência de segredos",
-        "smoke real quando disponível separado da aprovação offline."
+        "smoke real quando disponível separado da aprovação offline.",
+        "Documentar schema v2 e fluxo de escolha para qualquer chamador; não alegar UI Wails implementada; publicar evidências da matriz de consentimento."
       ],
       "acceptance_criteria": [
         "CI offline obrigatória, build wheel/sdist, documentação de integração, limitações e matriz de evidências; concluir todos os 40 IDs com SHA/testes.",
         "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
-        "Contratos v1 e regra de política preservados."
+        "Contratos v1 e regra de política preservados.",
+        "Documentar schema v2 e fluxo de escolha para qualquer chamador; não alegar UI Wails implementada; publicar evidências da matriz de consentimento."
       ],
       "definition_of_done": [
         "implementation_complete",
@@ -2104,7 +2136,7 @@
   },
   "policy": {
     "automatic_fallback_on_policy_refusal": false,
-    "ambiguous": "review_required",
+    "ambiguous": "awaiting_user_choice_for_detector_uncertainty",
     "recoverable_allowlist": [
       "timeout",
       "unavailable",
@@ -2112,6 +2144,10 @@
       "capability_mismatch",
       "invalid_artifact",
       "resource_exhausted"
-    ]
-  }
+    ],
+    "provider_refusal": "awaiting_user_choice",
+    "explicit_user_choice": "single_child_request",
+    "product_policy_block": "terminal_no_override"
+  },
+  "revision": "2026-12-04-user-choice"
 }

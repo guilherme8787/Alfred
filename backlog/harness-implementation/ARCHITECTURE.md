@@ -4,8 +4,8 @@ Biblioteca Python independente no módulo harness/. Frontier, hardware, runtimes
 
 ## Fluxo obrigatório
 RECEIVED → FRONTIER → CLASSIFY.
-- Política bloqueada → POLICY_BLOCKED terminal, zero geração local e zero hook.
-- Evidência ambígua ou classificador indisponível quando necessário → REVIEW_REQUIRED terminal; nenhuma troca automática de modelo.
+- Bloqueio aplicável do produto → POLICY_BLOCKED terminal, zero geração local e zero hook. Recusa do provedor sem esse bloqueio → AWAITING_USER_CHOICE, zero geração alternativa até escolha explícita.
+- Detector de recusa incerto/indisponível → AWAITING_USER_CHOICE com incerteza visível; avaliação incerta das regras do produto → REVIEW_REQUIRED. Nenhuma troca automática.
 - Cancelamento → CANCELLED terminal em qualquer estado.
 - Artefato frontier sem bloqueio → VALIDATE → SUCCESS ou PRODUCED_UNCHECKED.
 - Falha técnica recuperável e tarefa autorizada → DISCOVER → SELECT/RESERVE → LOCAL → VALIDATE.
@@ -24,8 +24,8 @@ Não são transições válidas POLICY_BLOCKED→LOCAL, REVIEW_REQUIRED→LOCAL,
 | Artefato inválido sem sinal de política | invalid_artifact | sim, limitado e sem repetir efeitos |
 | OOM | resource_exhausted | só após reduzir demanda ou nova seleção viável |
 | Login inválido/configuração inválida | setup_required/failed | não |
-| Recusa explícita, inclusive exit 0 | policy_blocked | não |
-| Possível recusa sem classificação confiável | review_required | não |
+| Recusa explícita do provedor, inclusive exit 0 | awaiting_user_choice | não; escolha explícita permite nova consulta |
+| Possível recusa sem classificação confiável | awaiting_user_choice, incerteza visível | não |
 | Exit diferente de zero sem evidência suficiente | unknown | não |
 | Cancelamento | cancelled | não |
 
@@ -36,7 +36,10 @@ Minimizar dados e remover segredos; conservar permissões, proveniência e restr
 
 Tiers são pistas, não garantias de que um modelo cabe. Usar contexto, quantização, KV cache, memória disponível, margem configurada e reservas atômicas. Tiers históricos: <12000 MiB tier1; >=12000 tier2; >=20000 tier3; unified>=64000 tier4 somente quando provider confirmar tipo. Tier1 não garante viabilidade em CPU ou zero memória. Não listar modelos arbitrários como comprovadamente instalados.
 
-Geradores não realizam efeitos externos; request_id controla deduplicação da bridge. Retentativa só após mudança material ou erro transitório com backoff e budget. Não repetir efeitos já confirmados, instalar pesos automaticamente ou trocar de fornecedor em resposta a política.
+Geradores não realizam efeitos externos; request_id controla deduplicação da bridge. Retentativa só após mudança material ou erro transitório com backoff e budget. Não repetir efeitos já confirmados, instalar pesos automaticamente ou trocar de fornecedor automaticamente em resposta a recusa. A escolha explícita usa solicitação filha conforme REFUSAL_USER_CHOICE.md.
 
 ## Compatibilidade com o sandbox Alfred
 EXC-05/VAL-05 não montam socket Docker, raiz do host ou credenciais no container; proíbem privileged, network host e pid host. Preferir rootless/Podman ou userns-remap, com limites de memória/CPU/PIDs. Rede de sandbox desligada por padrão; qualquer habilitação depende do mandato e é registrada. O hook ORC-03 representa o decisor do próprio chamador, sem criar outra sessão de IA automaticamente. Ver integration/ALFRED_ARCHITECTURE_MAPPING.md para as diferenças de escopo.
+
+
+Revisão vigente: REFUSAL_USER_CHOICE.md, contrato 1.1. Recusa do provedor pode abrir escolha explícita para nova consulta; bloqueio aplicável do produto continua distinto e não é removido por consentimento.

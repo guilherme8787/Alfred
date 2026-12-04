@@ -1,6 +1,6 @@
 # RTM-05 — Implementar seleção por recursos e capacidades
 
-Épico: 04-runtimes. Estado inicial: pending. Contrato: 1.0.
+Épico: 04-runtimes. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 Filtrar capacidades, contexto, quantização e footprint; reserva atômica por dispositivo, TTL e liberação em finally; revalidar memória livre.
@@ -25,7 +25,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - Duas seleções concorrentes não excedem capacidade

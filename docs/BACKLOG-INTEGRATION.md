@@ -4,7 +4,7 @@ Instalação em 2026-12-04. Origem: pacote harness-implementation de 8 épicos/4
 
 ## Arquitetura atual e diferenças
 A versão atual de docs/ARQUITETURA-HARNESS.md contém o roteador de provedores, adicionado após o snapshot original do ZIP. O documento do usuário é preservado. Aplicar a arquitetura junto com estas decisões:
-- “Sem distinção de motivo” não se aplica a política: policy_blocked/review_required são terminais sem fallback automático.
+- “Sem distinção de motivo” não se aplica a política: recusa do provedor entra em awaiting_user_choice; bloqueios aplicáveis do produto continuam terminais. Consultar outra IA exige decisão explícita por solicitação, conforme docs/REFUSAL-USER-CHOICE.md.
 - /api/tags size é informação de armazenamento, não garantia de uso de VRAM. RTM-05 usa footprint, contexto, margem e reserva.
 - Adaptação de contexto preserva restrições/permissões; não retirar campos essenciais silenciosamente.
 - O roteador futuro em Go consome a bridge ORC-05; estes 40 itens continuam sendo o módulo Python da decomposição original.
@@ -20,3 +20,5 @@ Comandos: iniciar, status, prompt [ID], concluir ID, pausar ID --reason TEXTO. S
 
 ## Entrega
 Depois de 40/40, QLT-04 deve fornecer evidências e artefatos conforme FINAL_ACCEPTANCE.md. Rever a branch isolada e integrar por merge/cherry-pick deliberado. Não executar merge no branch principal, push ou deploy automaticamente. O status indica caminho da branch/clone para revisão.
+
+Revisão vigente de recusas: ler docs/REFUSAL-USER-CHOICE.md (contrato 1.1). A regra é uniforme entre provedores e países; detecção de recusa não julga a legitimidade da pergunta.

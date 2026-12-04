@@ -1,6 +1,6 @@
 # EXC-04 — Normalizar respostas e artefatos produzidos
 
-Épico: 05-execution. Estado inicial: pending. Contrato: 1.0.
+Épico: 05-execution. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 Artefato com media type, conteúdo e provenance; só remover fence quando modo explicitamente permitir e houver um único bloco.
@@ -24,7 +24,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - Múltiplos blocos preservados/rejeitados sem escolha arbitrária

@@ -1,6 +1,6 @@
 # VAL-03 — Implementar validador sintático Bash
 
-Épico: 06-validation. Estado inicial: pending. Contrato: 1.0.
+Épico: 06-validation. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 Usar bash -n com stdin e ambiente mínimo sem BASH_ENV; timeout; ferramenta ausente resulta indisponibilidade de validação.
@@ -24,7 +24,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - Script válido, aspas abertas, bash ausente

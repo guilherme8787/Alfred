@@ -496,3 +496,7 @@ sessão, a caixa de decisões, a fila de aprovações pendentes e o botão Parar
   grafo ao lado.
 - **Esteira com CLI** (`codex exec`/`claude -p` dentro do container): só se
   houver um jeito de dar o login sem expor o token ao root do sandbox.
+
+## Revisão aprovada: recusa e escolha explícita do usuário
+
+Para recusas, a regra “sem distinção de motivo” da seção de cadeia é substituída por [Recusas e escolha do usuário](REFUSAL-USER-CHOICE.md). Manter detecção hard/soft e avaliação semântica; ela identifica recusa, não decide se a pergunta é legítima. Falha técnica pode ter fallback automático; recusa ou sinal incerto do provedor abre escolha de encerrar, reformular ou consultar outra IA. Uma nova consulta exige confirmação por solicitação, preserva restrições e é avaliada pelas regras do destino. Consentimento não remove bloqueios aplicáveis do produto. A regra vale para todos os países/provedores e não presume censura a partir da origem do modelo.

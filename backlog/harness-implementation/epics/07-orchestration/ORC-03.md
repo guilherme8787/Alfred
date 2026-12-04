@@ -1,6 +1,6 @@
 # ORC-03 — Implementar interface do Decision Engine
 
-Épico: 07-orchestration. Estado inicial: pending. Contrato: 1.0.
+Épico: 07-orchestration. Estado inicial: pending. Contrato: 1.1.
 
 ## Objetivo e entrega
 Hook injetado invocado uma vez após esgotamento técnico, dentro do budget; saída passa pelo mesmo validador; contrato não permite override de política.
@@ -24,7 +24,7 @@ Erros retornam ErrorInfo e ValidationReport quando aplicável; exceções não p
 - Todos os cenários de teste desta tarefa aprovados, com evidência e commit.
 - Contratos v1 e regra de política preservados.
 - Não há chamada a provedor real, download ou dependência de GPU na suite padrão.
-- Recusa explícita ou provável nunca dispara fallback; ambiguidade pede revisão.
+- Recusa explícita ou provável nunca dispara fallback automático; aplicar REFUSAL_USER_CHOICE.md para escolha explícita, distinguindo recusa do provedor de bloqueio aplicável do produto.
 
 ## Testes obrigatórios
 - Hook ausente, exceção, timeout e output inválido
@@ -48,3 +48,10 @@ Branch `esteira/<execucao>/ORC-03` a partir da ponta integrada; commit `feat(orc
 
 ## Definition of Done
 Implementação e testes específicos completos; suite passa; diff revisado; contrato preservado; commit existente; integração verificada. Somente executor/integrador marca `[x]`. Bloqueio operacional fica em espera com condição de retomada; não declarar teste real aprovado se foi pulado.
+
+## Revisão 1.1 — escolha após recusa
+Ler ../../REFUSAL_USER_CHOICE.md.
+
+Decisor técnico nunca confirma escolha no lugar do usuário; nenhuma chamada a hook para resolver uma recusa.
+
+O teste específico desta tarefa deve cobrir estes cenários; decisão explícita não remove bloqueios aplicáveis do produto.
