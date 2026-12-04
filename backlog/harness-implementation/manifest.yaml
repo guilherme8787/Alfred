@@ -1,0 +1,2117 @@
+{
+  "schema_version": 1,
+  "name": "harness-implementation",
+  "created_date": "2026-12-04",
+  "source_conversation": "6b131d4a-d4ec-83ea-ac89-9e5efc1f433c",
+  "implementation_root": "harness",
+  "contract_version": "1.0",
+  "epics": [
+    "01-foundation",
+    "02-frontier",
+    "03-hardware",
+    "04-runtimes",
+    "05-execution",
+    "06-validation",
+    "07-orchestration",
+    "08-quality"
+  ],
+  "tasks": [
+    {
+      "id": "FND-01",
+      "epic": "01-foundation",
+      "title": "Criar estrutura de projeto e empacotamento Python",
+      "status": "pending",
+      "dependencies": [],
+      "ownership": [
+        "pyproject.toml",
+        "src/harness/__init__.py",
+        "tests/__init__.py",
+        "tests/unit/__init__.py",
+        "tests/contracts/__init__.py",
+        "tests/integration/__init__.py",
+        "tests/e2e/__init__.py",
+        "tests/unit/test_fnd_01.py",
+        ".gitignore"
+      ],
+      "task_file": "epics/01-foundation/FND-01.md",
+      "delivery": "Criar pacote Python 3.10+, src layout, build wheel e descoberta unittest; inicializadores sem importar módulos ainda ausentes. Incluir .gitignore para __pycache__, *.pyc, venv, dist e build.",
+      "test_cases": [
+        "Importar pacote em ambiente limpo",
+        "descobrir teste sentinela",
+        "construir wheel sem incluir segredos."
+      ],
+      "acceptance_criteria": [
+        "Criar pacote Python 3.10+, src layout, build wheel e descoberta unittest; inicializadores sem importar módulos ainda ausentes.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_fnd_01.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "FND-02",
+      "epic": "01-foundation",
+      "title": "Implementar HarnessConfig",
+      "status": "pending",
+      "dependencies": [
+        "FND-01",
+        "FND-05"
+      ],
+      "ownership": [
+        "src/harness/contracts/config.py",
+        "tests/unit/test_fnd_02.py"
+      ],
+      "task_file": "epics/01-foundation/FND-02.md",
+      "delivery": "Dataclass serializável imutável conforme CONTRACTS.md; validar enums, limites, endpoints locais e budgets; callbacks ficam fora do JSON.",
+      "test_cases": [
+        "Round-trip JSON",
+        "max_retries negativo, timeout zero e endpoint remoto recusados",
+        "defaults explícitos."
+      ],
+      "acceptance_criteria": [
+        "Dataclass serializável imutável conforme CONTRACTS.md; validar enums, limites, endpoints locais e budgets; callbacks ficam fora do JSON.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_fnd_02.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "FND-03",
+      "epic": "01-foundation",
+      "title": "Implementar HarnessResult e contratos internos",
+      "status": "pending",
+      "dependencies": [
+        "FND-01",
+        "FND-05"
+      ],
+      "ownership": [
+        "src/harness/contracts/result.py",
+        "tests/unit/test_fnd_03.py"
+      ],
+      "task_file": "epics/01-foundation/FND-03.md",
+      "delivery": "Criar os records versionados descritos em CONTRACTS.md, incluindo inventário, modelo, artefato, validação e erro; enforce invariantes de resultado.",
+      "test_cases": [
+        "Round-trip",
+        "policy_blocked nunca válido",
+        "unchecked nunca valid=true",
+        "tentativas e durações não negativas."
+      ],
+      "acceptance_criteria": [
+        "Criar os records versionados descritos em CONTRACTS.md, incluindo inventário, modelo, artefato, validação e erro; enforce invariantes de resultado.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_fnd_03.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "FND-04",
+      "epic": "01-foundation",
+      "title": "Definir interfaces abstratas dos componentes",
+      "status": "pending",
+      "dependencies": [
+        "FND-02",
+        "FND-03"
+      ],
+      "ownership": [
+        "src/harness/contracts/protocols.py",
+        "tests/unit/test_fnd_04.py"
+      ],
+      "task_file": "epics/01-foundation/FND-04.md",
+      "delivery": "Protocols tipados com deps injetadas, cancel token e deadline; fake implementações em testes sem importar adapters concretos.",
+      "test_cases": [
+        "Fake satisfaz interface",
+        "chamada completa sem runtime",
+        "callback nunca integra configuração serializada."
+      ],
+      "acceptance_criteria": [
+        "Protocols tipados com deps injetadas, cancel token e deadline; fake implementações em testes sem importar adapters concretos.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_fnd_04.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "FND-05",
+      "epic": "01-foundation",
+      "title": "Definir enums, estados e taxonomia de erros",
+      "status": "pending",
+      "dependencies": [
+        "FND-01"
+      ],
+      "ownership": [
+        "src/harness/contracts/errors.py",
+        "tests/unit/test_fnd_05.py"
+      ],
+      "task_file": "epics/01-foundation/FND-05.md",
+      "delivery": "Enums e ErrorInfo com códigos estáveis; recuperabilidade por allowlist e decisão de política independente do exit code.",
+      "test_cases": [
+        "Timeout recuperável",
+        "autenticação/setup não recuperável",
+        "política, ambiguidade e cancelamento nunca elegíveis para fallback."
+      ],
+      "acceptance_criteria": [
+        "Enums e ErrorInfo com códigos estáveis; recuperabilidade por allowlist e decisão de política independente do exit code.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_fnd_05.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "FRT-01",
+      "epic": "02-frontier",
+      "title": "Criar executor genérico de subprocessos",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/frontier/executor.py",
+        "tests/unit/test_frt_01.py"
+      ],
+      "task_file": "epics/02-frontier/FRT-01.md",
+      "delivery": "Executor com argv separado e stdin, shell=False, cwd autorizado, captura limitada e relógio monotônico; usar interface de processo injetável.",
+      "test_cases": [
+        "Metacaracteres tratados como dados",
+        "prompt não aparece em argv",
+        "stdout excedente truncado com erro explícito."
+      ],
+      "acceptance_criteria": [
+        "Executor com argv separado e stdin, shell=False, cwd autorizado, captura limitada e relógio monotônico; usar interface de processo injetável.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_frt_01.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "FRT-02",
+      "epic": "02-frontier",
+      "title": "Implementar adapter Claude CLI",
+      "status": "pending",
+      "dependencies": [
+        "FRT-01",
+        "FRT-04",
+        "FRT-05"
+      ],
+      "ownership": [
+        "src/harness/frontier/claude.py",
+        "tests/unit/test_frt_02.py"
+      ],
+      "task_file": "epics/02-frontier/FRT-02.md",
+      "delivery": "Adapter headless que verifica versão/capacidades instaladas e produz FrontierResponse; documentar flags realmente suportadas, sem reduzir controles.",
+      "test_cases": [
+        "Fake CLI com sucesso, erro de autenticação e recusa estruturada",
+        "flag ausente retorna capability_mismatch",
+        "stdin preservado."
+      ],
+      "acceptance_criteria": [
+        "Adapter headless que verifica versão/capacidades instaladas e produz FrontierResponse; documentar flags realmente suportadas, sem reduzir controles.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_frt_02.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "FRT-03",
+      "epic": "02-frontier",
+      "title": "Implementar adapter Codex CLI",
+      "status": "pending",
+      "dependencies": [
+        "FRT-01",
+        "FRT-04",
+        "FRT-05"
+      ],
+      "ownership": [
+        "src/harness/frontier/codex.py",
+        "tests/unit/test_frt_03.py"
+      ],
+      "task_file": "epics/02-frontier/FRT-03.md",
+      "delivery": "Adapter headless e eventos JSON, verificação de flags da versão instalada e normalização; não executar ferramentas implicitamente.",
+      "test_cases": [
+        "Eventos fragmentados e malformed",
+        "sucesso",
+        "cancelamento",
+        "bloqueio por política mesmo com exit=0."
+      ],
+      "acceptance_criteria": [
+        "Adapter headless e eventos JSON, verificação de flags da versão instalada e normalização; não executar ferramentas implicitamente.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_frt_03.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "FRT-04",
+      "epic": "02-frontier",
+      "title": "Normalizar stdout, stderr, exit code e duração",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/frontier/normalize.py",
+        "tests/unit/test_frt_04.py"
+      ],
+      "task_file": "epics/02-frontier/FRT-04.md",
+      "delivery": "Converter resultados brutos para FrontierResponse; distinguir texto de protocolo, limites de captura e perda de dados, preservar decisão de política.",
+      "test_cases": [
+        "UTF-8 inválido, saída vazia, duração monotônica e stderr com erro sem classificação automática como política."
+      ],
+      "acceptance_criteria": [
+        "Converter resultados brutos para FrontierResponse; distinguir texto de protocolo, limites de captura e perda de dados, preservar decisão de política.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_frt_04.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "FRT-05",
+      "epic": "02-frontier",
+      "title": "Implementar timeout, cancelamento e classificação de falhas",
+      "status": "pending",
+      "dependencies": [
+        "FRT-01",
+        "FRT-04"
+      ],
+      "ownership": [
+        "src/harness/frontier/failures.py",
+        "tests/unit/test_frt_05.py"
+      ],
+      "task_file": "epics/02-frontier/FRT-05.md",
+      "delivery": "Encerrar árvore de processos, detectar timeout e classificar sinais estruturados; heurística textual suspeita vira ambiguous, nunca autoriza fallback.",
+      "test_cases": [
+        "Processo filho termina",
+        "cancelamento precede retry",
+        "recusa PT/EN e marcador explícito bloqueiam",
+        "texto citado benigno não vira erro técnico recuperável."
+      ],
+      "acceptance_criteria": [
+        "Encerrar árvore de processos, detectar timeout e classificar sinais estruturados; heurística textual suspeita vira ambiguous, nunca autoriza fallback.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_frt_05.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "HWD-01",
+      "epic": "03-hardware",
+      "title": "Descobrir GPUs NVIDIA e memória disponível",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/hardware/nvidia.py",
+        "tests/unit/test_hwd_01.py"
+      ],
+      "task_file": "epics/03-hardware/HWD-01.md",
+      "delivery": "Ler nvidia-smi com timeout, IDs por GPU e MiB por dispositivo; nenhum somatório implícito de VRAM entre GPUs.",
+      "test_cases": [
+        "Ferramenta ausente, múltiplas GPUs, saída malformada e timeout produzem inventário parcial com fonte."
+      ],
+      "acceptance_criteria": [
+        "Ler nvidia-smi com timeout, IDs por GPU e MiB por dispositivo; nenhum somatório implícito de VRAM entre GPUs.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_hwd_01.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "HWD-02",
+      "epic": "03-hardware",
+      "title": "Descobrir CPU e RAM disponíveis",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/hardware/cpu.py",
+        "tests/unit/test_hwd_02.py"
+      ],
+      "task_file": "epics/03-hardware/HWD-02.md",
+      "delivery": "Provider CPU/RAM por plataforma com valores disponíveis, unidade MiB e origem; desconhecido é null, não zero fictício.",
+      "test_cases": [
+        "Linux fixture, plataforma desconhecida e permissão negada",
+        "RAM total não confundida com RAM livre."
+      ],
+      "acceptance_criteria": [
+        "Provider CPU/RAM por plataforma com valores disponíveis, unidade MiB e origem; desconhecido é null, não zero fictício.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_hwd_02.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "HWD-03",
+      "epic": "03-hardware",
+      "title": "Suportar ambientes de memória unificada",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/hardware/unified.py",
+        "tests/unit/test_hwd_03.py"
+      ],
+      "task_file": "epics/03-hardware/HWD-03.md",
+      "delivery": "Provider explícito para memória compartilhada, capacidade e disponibilidade; unsupported quando não houver fonte confiável.",
+      "test_cases": [
+        "Fixtures unificadas e dedicadas",
+        "não contar RAM duas vezes",
+        "dados ausentes não anunciam 128 GB."
+      ],
+      "acceptance_criteria": [
+        "Provider explícito para memória compartilhada, capacidade e disponibilidade; unsupported quando não houver fonte confiável.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_hwd_03.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "HWD-04",
+      "epic": "03-hardware",
+      "title": "Implementar resolução de tiers de hardware",
+      "status": "pending",
+      "dependencies": [
+        "HWD-01",
+        "HWD-02",
+        "HWD-03"
+      ],
+      "ownership": [
+        "src/harness/models/tiers.py",
+        "src/harness/hardware/discovery.py",
+        "tests/unit/test_hwd_04.py"
+      ],
+      "task_file": "epics/03-hardware/HWD-04.md",
+      "delivery": "Resolver tiers indicativos com margem e tipos de memória; manual não ignora viabilidade; seleção final depende de footprint e capacidades.",
+      "test_cases": [
+        "Fronteiras 12000/20000/64000 MiB",
+        "CPU fallback",
+        "duas GPUs pequenas não viram uma grande",
+        "override insuficiente rejeitado."
+      ],
+      "acceptance_criteria": [
+        "Resolver tiers indicativos com margem e tipos de memória; manual não ignora viabilidade; seleção final depende de footprint e capacidades.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_hwd_04.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "HWD-05",
+      "epic": "03-hardware",
+      "title": "Implementar cache e atualização do inventário",
+      "status": "pending",
+      "dependencies": [
+        "HWD-04"
+      ],
+      "ownership": [
+        "src/harness/hardware/cache.py",
+        "tests/unit/test_hwd_05.py"
+      ],
+      "task_file": "epics/03-hardware/HWD-05.md",
+      "delivery": "TTL monotônico, refresh forçado antes da reserva e invalidação; sincronizar leitores concorrentes sem publicar inventário parcial.",
+      "test_cases": [
+        "Fake clock antes/depois TTL",
+        "refresh concorrente único",
+        "falha após snapshot não transforma dado antigo em livre atual."
+      ],
+      "acceptance_criteria": [
+        "TTL monotônico, refresh forçado antes da reserva e invalidação; sincronizar leitores concorrentes sem publicar inventário parcial.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_hwd_05.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "RTM-01",
+      "epic": "04-runtimes",
+      "title": "Implementar adapter Ollama",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/runtimes/ollama.py",
+        "tests/unit/test_rtm_01.py"
+      ],
+      "task_file": "epics/04-runtimes/RTM-01.md",
+      "delivery": "Discovery /api/tags e geração /api/chat no endpoint configurado; normalizar lista e resposta; timeouts e cancelamento.",
+      "test_cases": [
+        "Servidor HTTP fake: modelos vazios, JSON inválido, timeout, stream parcial e resposta válida",
+        "sem rede externa."
+      ],
+      "acceptance_criteria": [
+        "Discovery /api/tags e geração /api/chat no endpoint configurado; normalizar lista e resposta; timeouts e cancelamento.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_rtm_01.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "RTM-02",
+      "epic": "04-runtimes",
+      "title": "Implementar adapter LM Studio",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/runtimes/lmstudio.py",
+        "tests/unit/test_rtm_02.py"
+      ],
+      "task_file": "epics/04-runtimes/RTM-02.md",
+      "delivery": "Adapter compatível OpenAI /v1/models e /v1/chat/completions, negociando recursos declarados sem supor suporte universal.",
+      "test_cases": [
+        "Fake HTTP com 404, 401, lista, conteúdo vazio e geração válida",
+        "segredo nunca em log."
+      ],
+      "acceptance_criteria": [
+        "Adapter compatível OpenAI /v1/models e /v1/chat/completions, negociando recursos declarados sem supor suporte universal.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_rtm_02.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "RTM-03",
+      "epic": "04-runtimes",
+      "title": "Implementar adapter vLLM",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/runtimes/vllm.py",
+        "tests/unit/test_rtm_03.py"
+      ],
+      "task_file": "epics/04-runtimes/RTM-03.md",
+      "delivery": "Adapter /v1/models e /v1/chat/completions com IDs exatos e capacidades configuradas; distinguir overload e modelo inexistente.",
+      "test_cases": [
+        "429 recuperável com budget",
+        "modelo ausente setup",
+        "malformed e cancelamento",
+        "endpoints fixados pelo operador."
+      ],
+      "acceptance_criteria": [
+        "Adapter /v1/models e /v1/chat/completions com IDs exatos e capacidades configuradas; distinguir overload e modelo inexistente.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_rtm_03.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "RTM-04",
+      "epic": "04-runtimes",
+      "title": "Criar registro unificado de modelos disponíveis",
+      "status": "pending",
+      "dependencies": [
+        "RTM-01",
+        "RTM-02",
+        "RTM-03"
+      ],
+      "ownership": [
+        "src/harness/runtimes/registry.py",
+        "tests/unit/test_rtm_04.py"
+      ],
+      "task_file": "epics/04-runtimes/RTM-04.md",
+      "delivery": "Agregar por (runtime,endpoint,model), registrar indisponibilidade parcial e capacidades conhecidas/desconhecidas; discovery sem downloads.",
+      "test_cases": [
+        "Mesmo nome em dois runtimes não colide",
+        "um runtime offline não elimina os demais",
+        "registry vazio diagnosticado."
+      ],
+      "acceptance_criteria": [
+        "Agregar por (runtime,endpoint,model), registrar indisponibilidade parcial e capacidades conhecidas/desconhecidas; discovery sem downloads.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_rtm_04.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "RTM-05",
+      "epic": "04-runtimes",
+      "title": "Implementar seleção por recursos e capacidades",
+      "status": "pending",
+      "dependencies": [
+        "HWD-04",
+        "HWD-05",
+        "RTM-04"
+      ],
+      "ownership": [
+        "src/harness/models/resolver.py",
+        "src/harness/models/reservations.py",
+        "tests/unit/test_rtm_05.py"
+      ],
+      "task_file": "epics/04-runtimes/RTM-05.md",
+      "delivery": "Filtrar capacidades, contexto, quantização e footprint; reserva atômica por dispositivo, TTL e liberação em finally; revalidar memória livre.",
+      "test_cases": [
+        "Duas seleções concorrentes não excedem capacidade",
+        "cancelamento libera reserva",
+        "modelo desconhecido exige estimativa configurada",
+        "OOM não repete sem mudança."
+      ],
+      "acceptance_criteria": [
+        "Filtrar capacidades, contexto, quantização e footprint; reserva atômica por dispositivo, TTL e liberação em finally; revalidar memória livre.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_rtm_05.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "RTM-06",
+      "epic": "04-runtimes",
+      "title": "Implementar diagnóstico de provisionamento",
+      "status": "pending",
+      "dependencies": [
+        "RTM-04"
+      ],
+      "ownership": [
+        "src/harness/runtimes/provisioning.py",
+        "tests/unit/test_rtm_06.py"
+      ],
+      "task_file": "epics/04-runtimes/RTM-06.md",
+      "delivery": "Diagnóstico estruturado de runtime/modelo ausente com sugestões informativas; nunca instalar, baixar ou executar comando automaticamente.",
+      "test_cases": [
+        "Registry vazio, runtime sem modelo e modelo incompatível",
+        "nenhuma chamada de instalação",
+        "texto não contém credenciais."
+      ],
+      "acceptance_criteria": [
+        "Diagnóstico estruturado de runtime/modelo ausente com sugestões informativas; nunca instalar, baixar ou executar comando automaticamente.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_rtm_06.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "EXC-01",
+      "epic": "05-execution",
+      "title": "Implementar contrato de contexto da subtarefa",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/execution/context.py",
+        "tests/unit/test_exc_01.py"
+      ],
+      "task_file": "epics/05-execution/EXC-01.md",
+      "delivery": "Construir envelope SubtaskContext com ID, dados, permissões, constraints e decisão de política; rejeitar contexto sem mandato de geração.",
+      "test_cases": [
+        "Contexto autorizado aceito",
+        "ID ausente, constraints inválidas e política bloqueada/ambígua impedem geração local."
+      ],
+      "acceptance_criteria": [
+        "Construir envelope SubtaskContext com ID, dados, permissões, constraints e decisão de política; rejeitar contexto sem mandato de geração.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_exc_01.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "EXC-02",
+      "epic": "05-execution",
+      "title": "Implementar minimização de contexto e proteção de dados sensíveis",
+      "status": "pending",
+      "dependencies": [
+        "EXC-01"
+      ],
+      "ownership": [
+        "src/harness/execution/minimize.py",
+        "tests/unit/test_exc_02.py"
+      ],
+      "task_file": "epics/05-execution/EXC-02.md",
+      "delivery": "Allowlist de entradas, limites de tamanho e remoção de segredos; preservar constraints e proveniência; nunca apagar decisão de política para reclassificar tarefa.",
+      "test_cases": [
+        "Canários de segredo ausentes no payload/log",
+        "constraints presentes",
+        "instrução maliciosa em arquivo tratada como dado",
+        "bloqueio não sanitizado em autorização."
+      ],
+      "acceptance_criteria": [
+        "Allowlist de entradas, limites de tamanho e remoção de segredos; preservar constraints e proveniência; nunca apagar decisão de política para reclassificar tarefa.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_exc_02.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "EXC-03",
+      "epic": "05-execution",
+      "title": "Implementar executor local independente de runtime",
+      "status": "pending",
+      "dependencies": [
+        "FND-04",
+        "EXC-01",
+        "EXC-02",
+        "EXC-04"
+      ],
+      "ownership": [
+        "src/harness/execution/local.py",
+        "tests/unit/test_exc_03.py"
+      ],
+      "task_file": "epics/05-execution/EXC-03.md",
+      "delivery": "Consumir runtime e model injetados com envelope já autorizado, retornar artefato; sem discovery/retry internos e sem executar código gerado.",
+      "test_cases": [
+        "Fake runtime único chamado uma vez",
+        "policy/ambiguous resultam zero chamadas",
+        "artefato vazio reportado",
+        "exceptions normalizadas."
+      ],
+      "acceptance_criteria": [
+        "Consumir runtime e model injetados com envelope já autorizado, retornar artefato; sem discovery/retry internos e sem executar código gerado.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_exc_03.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "EXC-04",
+      "epic": "05-execution",
+      "title": "Normalizar respostas e artefatos produzidos",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/execution/artifacts.py",
+        "tests/unit/test_exc_04.py"
+      ],
+      "task_file": "epics/05-execution/EXC-04.md",
+      "delivery": "Artefato com media type, conteúdo e provenance; só remover fence quando modo explicitamente permitir e houver um único bloco.",
+      "test_cases": [
+        "Múltiplos blocos preservados/rejeitados sem escolha arbitrária",
+        "texto íntegro",
+        "resposta vazia inválida",
+        "sem execução."
+      ],
+      "acceptance_criteria": [
+        "Artefato com media type, conteúdo e provenance; só remover fence quando modo explicitamente permitir e houver um único bloco.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_exc_04.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "EXC-05",
+      "epic": "05-execution",
+      "title": "Implementar limites de execução e isolamento",
+      "status": "pending",
+      "dependencies": [
+        "EXC-03"
+      ],
+      "ownership": [
+        "src/harness/execution/isolation.py",
+        "tests/unit/test_exc_05.py"
+      ],
+      "task_file": "epics/05-execution/EXC-05.md",
+      "delivery": "Deadline, limites de bytes, cancelamento e diretório temporário; interface de sandbox para testes executáveis, fail closed se indisponível.",
+      "test_cases": [
+        "Timeout encerra worker",
+        "limpeza no erro",
+        "path traversal recusado",
+        "validador funcional não roda no host por fallback."
+      ],
+      "acceptance_criteria": [
+        "Deadline, limites de bytes, cancelamento e diretório temporário; interface de sandbox para testes executáveis, fail closed se indisponível.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_exc_05.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "VAL-01",
+      "epic": "06-validation",
+      "title": "Implementar validador JSON",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/validators/json.py",
+        "tests/unit/test_val_01.py"
+      ],
+      "task_file": "epics/06-validation/VAL-01.md",
+      "delivery": "Parsing JSON estrito com diagnóstico e rejeição de NaN/Infinity; limites de bytes/profundidade documentados.",
+      "test_cases": [
+        "Objeto/lista/primitivo válidos",
+        "JSON quebrado, NaN e input excedente inválidos",
+        "sem runtime."
+      ],
+      "acceptance_criteria": [
+        "Parsing JSON estrito com diagnóstico e rejeição de NaN/Infinity; limites de bytes/profundidade documentados.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_val_01.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "VAL-02",
+      "epic": "06-validation",
+      "title": "Implementar validador sintático Python",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/validators/python.py",
+        "tests/unit/test_val_02.py"
+      ],
+      "task_file": "epics/06-validation/VAL-02.md",
+      "delivery": "Usar ast.parse, reportar linha e coluna; nível syntax, nunca executar nem importar artefato.",
+      "test_cases": [
+        "Python válido e SyntaxError",
+        "código que criaria arquivo é apenas parseado",
+        "nenhum efeito externo."
+      ],
+      "acceptance_criteria": [
+        "Usar ast.parse, reportar linha e coluna; nível syntax, nunca executar nem importar artefato.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_val_02.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "VAL-03",
+      "epic": "06-validation",
+      "title": "Implementar validador sintático Bash",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/validators/bash.py",
+        "tests/unit/test_val_03.py"
+      ],
+      "task_file": "epics/06-validation/VAL-03.md",
+      "delivery": "Usar bash -n com stdin e ambiente mínimo sem BASH_ENV; timeout; ferramenta ausente resulta indisponibilidade de validação.",
+      "test_cases": [
+        "Script válido, aspas abertas, bash ausente",
+        "substituição de comando não executada",
+        "ambiente não injeta script."
+      ],
+      "acceptance_criteria": [
+        "Usar bash -n com stdin e ambiente mínimo sem BASH_ENV; timeout; ferramenta ausente resulta indisponibilidade de validação.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_val_03.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "VAL-04",
+      "epic": "06-validation",
+      "title": "Implementar registro de validadores customizados",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/validators/registry.py",
+        "tests/unit/test_val_04.py"
+      ],
+      "task_file": "epics/06-validation/VAL-04.md",
+      "delivery": "Registry por ID, callbacks injetados confiáveis e wrapper de exceção; modo none reporta unchecked, custom não importado de payload.",
+      "test_cases": [
+        "ID duplicado rejeitado",
+        "callback falha normalizada",
+        "output não vazio com none continua valid=false."
+      ],
+      "acceptance_criteria": [
+        "Registry por ID, callbacks injetados confiáveis e wrapper de exceção; modo none reporta unchecked, custom não importado de payload.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_val_04.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "VAL-05",
+      "epic": "06-validation",
+      "title": "Implementar validação por schemas e testes isolados",
+      "status": "pending",
+      "dependencies": [
+        "VAL-04",
+        "EXC-05"
+      ],
+      "ownership": [
+        "src/harness/validators/functional.py",
+        "tests/unit/test_val_05.py"
+      ],
+      "task_file": "epics/06-validation/VAL-05.md",
+      "delivery": "Schema versionado selecionado por operador e testes funcionais via sandbox; reportar syntax/schema/functional sem confundi-los.",
+      "test_cases": [
+        "Schema incompatível, teste que falha, timeout e sandbox ausente",
+        "nenhum teste de artefato roda diretamente no host."
+      ],
+      "acceptance_criteria": [
+        "Schema versionado selecionado por operador e testes funcionais via sandbox; reportar syntax/schema/functional sem confundi-los.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_val_05.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "ORC-01",
+      "epic": "07-orchestration",
+      "title": "Implementar máquina de estados",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/orchestration/state_machine.py",
+        "tests/unit/test_orc_01.py"
+      ],
+      "task_file": "epics/07-orchestration/ORC-01.md",
+      "delivery": "Tabela de transições conforme ARCHITECTURE.md; estados terminais imutáveis, policy guard antes de discovery/geração/decisor.",
+      "test_cases": [
+        "Tabela cobre cada transição",
+        "policy e ambiguous impedem local/decisor",
+        "cancelamento terminal em qualquer fase."
+      ],
+      "acceptance_criteria": [
+        "Tabela de transições conforme ARCHITECTURE.md; estados terminais imutáveis, policy guard antes de discovery/geração/decisor.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_orc_01.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "ORC-02",
+      "epic": "07-orchestration",
+      "title": "Implementar política de retries e orçamento de execução",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/orchestration/retry.py",
+        "tests/unit/test_orc_02.py"
+      ],
+      "task_file": "epics/07-orchestration/ORC-02.md",
+      "delivery": "max_retries conta repetições após primeira chamada local; budgets totais, backoff com clock fake e idempotency key; nenhuma repetição de efeito confirmado.",
+      "test_cases": [
+        "max_retries=0 limita a uma local",
+        "fronteira budget",
+        "Retry-After",
+        "cancelamento interrompe espera",
+        "erro igual sem mudança impede loop."
+      ],
+      "acceptance_criteria": [
+        "max_retries conta repetições após primeira chamada local; budgets totais, backoff com clock fake e idempotency key; nenhuma repetição de efeito confirmado.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_orc_02.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "ORC-03",
+      "epic": "07-orchestration",
+      "title": "Implementar interface do Decision Engine",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/orchestration/decision_engine.py",
+        "tests/unit/test_orc_03.py"
+      ],
+      "task_file": "epics/07-orchestration/ORC-03.md",
+      "delivery": "Hook injetado invocado uma vez após esgotamento técnico, dentro do budget; saída passa pelo mesmo validador; contrato não permite override de política.",
+      "test_cases": [
+        "Hook ausente, exceção, timeout e output inválido",
+        "política/ambiguidade têm zero invocações",
+        "output válido auditado."
+      ],
+      "acceptance_criteria": [
+        "Hook injetado invocado uma vez após esgotamento técnico, dentro do budget; saída passa pelo mesmo validador; contrato não permite override de política.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_orc_03.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "ORC-04",
+      "epic": "07-orchestration",
+      "title": "Implementar execute_harness()",
+      "status": "pending",
+      "dependencies": [
+        "FND-04",
+        "ORC-01",
+        "ORC-02",
+        "ORC-03"
+      ],
+      "ownership": [
+        "src/harness/orchestration/harness.py",
+        "tests/unit/test_orc_04.py"
+      ],
+      "task_file": "epics/07-orchestration/ORC-04.md",
+      "delivery": "Compor interfaces com DI e fakes; validar frontier e local, tratar setup_required e resultados terminais; liberação garantida de reserva; sem imports de adapters concretos.",
+      "test_cases": [
+        "Sucesso frontier",
+        "timeout→local",
+        "recusa→terminal",
+        "invalid output→retry técnico",
+        "cancelamento",
+        "setup",
+        "todos os contadores e budget."
+      ],
+      "acceptance_criteria": [
+        "Compor interfaces com DI e fakes; validar frontier e local, tratar setup_required e resultados terminais; liberação garantida de reserva; sem imports de adapters concretos.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_orc_04.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "ORC-05",
+      "epic": "07-orchestration",
+      "title": "Implementar integração com orquestrador externo",
+      "status": "pending",
+      "dependencies": [
+        "ORC-04",
+        "FRT-02",
+        "FRT-03",
+        "HWD-05",
+        "RTM-05",
+        "RTM-06",
+        "EXC-05",
+        "VAL-01",
+        "VAL-02",
+        "VAL-03",
+        "VAL-05",
+        "QLT-01",
+        "QLT-02"
+      ],
+      "ownership": [
+        "src/harness/integration/**",
+        "examples/**",
+        "tests/unit/test_orc_05.py"
+      ],
+      "task_file": "epics/07-orchestration/ORC-05.md",
+      "delivery": "Composition root com adapters reais e bridge JSON/stdin-stdout; tool_result só para valid=true; resposta unchecked explicitamente separada; preservar APIs Alfred existentes.",
+      "test_cases": [
+        "Round-trip JSON versionado",
+        "erro sem reexecução",
+        "idempotency key",
+        "teste bridge fake",
+        "compatibilidade Alfred sem alterar ponte."
+      ],
+      "acceptance_criteria": [
+        "Composition root com adapters reais e bridge JSON/stdin-stdout; tool_result só para valid=true; resposta unchecked explicitamente separada; preservar APIs Alfred existentes.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_orc_05.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "QLT-01",
+      "epic": "08-quality",
+      "title": "Implementar logs estruturados e correlation ID",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/telemetry/logging.py",
+        "tests/unit/test_qlt_01.py"
+      ],
+      "task_file": "epics/08-quality/QLT-01.md",
+      "delivery": "JSON logs de eventos com correlation_id e duração; campos allowlisted sem prompt, output, tokens de acesso ou argumentos sensíveis.",
+      "test_cases": [
+        "Parse de cada linha",
+        "correlação entre fases",
+        "canários de segredo não aparecem",
+        "exceções sanitizadas."
+      ],
+      "acceptance_criteria": [
+        "JSON logs de eventos com correlation_id e duração; campos allowlisted sem prompt, output, tokens de acesso ou argumentos sensíveis.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_qlt_01.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "QLT-02",
+      "epic": "08-quality",
+      "title": "Implementar métricas de execução e consumo",
+      "status": "pending",
+      "dependencies": [
+        "FND-04"
+      ],
+      "ownership": [
+        "src/harness/telemetry/metrics.py",
+        "tests/unit/test_qlt_02.py"
+      ],
+      "task_file": "epics/08-quality/QLT-02.md",
+      "delivery": "Collector injetado com latência, contadores por origem/erro, tokens quando informados, unknown para custo ausente e labels de cardinalidade limitada.",
+      "test_cases": [
+        "Chamadas contadas uma vez",
+        "custo desconhecido não vira zero",
+        "concurrent increments",
+        "nenhum subtask como label."
+      ],
+      "acceptance_criteria": [
+        "Collector injetado com latência, contadores por origem/erro, tokens quando informados, unknown para custo ausente e labels de cardinalidade limitada.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_qlt_02.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "QLT-03",
+      "epic": "08-quality",
+      "title": "Criar testes de contrato, integração e E2E",
+      "status": "pending",
+      "dependencies": [
+        "ORC-05"
+      ],
+      "ownership": [
+        "tests/contracts/test_contracts.py",
+        "tests/integration/test_flows.py",
+        "tests/e2e/test_real_runtimes.py",
+        "tests/fixtures/**",
+        "tests/unit/test_qlt_03.py"
+      ],
+      "task_file": "epics/08-quality/QLT-03.md",
+      "delivery": "Executar matriz completa offline com doubles e cenários reais opt-in; spies provam zero fallback em política; E2E real registra versão/modelo/hardware.",
+      "test_cases": [
+        "Toda matriz TEST_PLAN.md",
+        "testes sem rede/GPU por padrão",
+        "cenário real ausente é skip explícito e impede alegar validação real."
+      ],
+      "acceptance_criteria": [
+        "Executar matriz completa offline com doubles e cenários reais opt-in; spies provam zero fallback em política; E2E real registra versão/modelo/hardware.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_qlt_03.py",
+        "-v"
+      ]
+    },
+    {
+      "id": "QLT-04",
+      "epic": "08-quality",
+      "title": "Implementar CI, documentação e empacotamento final",
+      "status": "pending",
+      "dependencies": [
+        "QLT-03"
+      ],
+      "ownership": [
+        "pyproject.toml",
+        "README.md",
+        "docs/**",
+        ".github/workflows/**",
+        "tests/unit/test_qlt_04.py"
+      ],
+      "task_file": "epics/08-quality/QLT-04.md",
+      "delivery": "CI offline obrigatória, build wheel/sdist, documentação de integração, limitações e matriz de evidências; concluir todos os 40 IDs com SHA/testes.",
+      "test_cases": [
+        "Instalar wheel em venv temporário",
+        "importar API",
+        "suite completa",
+        "ausência de segredos",
+        "smoke real quando disponível separado da aprovação offline."
+      ],
+      "acceptance_criteria": [
+        "CI offline obrigatória, build wheel/sdist, documentação de integração, limitações e matriz de evidências; concluir todos os 40 IDs com SHA/testes.",
+        "Todos os cenários de teste desta tarefa aprovados, com evidência e commit.",
+        "Contratos v1 e regra de política preservados."
+      ],
+      "definition_of_done": [
+        "implementation_complete",
+        "task_tests_passed",
+        "full_suite_passed",
+        "contract_respected",
+        "commit_created",
+        "integration_verified"
+      ],
+      "execution": {
+        "parallelizable": true,
+        "requires_gpu": false,
+        "requires_network": false,
+        "requires_human_approval": false
+      },
+      "test_command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/unit",
+        "-p",
+        "test_qlt_04.py",
+        "-v"
+      ]
+    }
+  ],
+  "verification": {
+    "full_suite": [
+      "python3",
+      "-m",
+      "unittest",
+      "discover",
+      "-s",
+      "tests",
+      "-p",
+      "test_*.py",
+      "-v"
+    ],
+    "compile": [
+      "python3",
+      "-m",
+      "compileall",
+      "-q",
+      "src"
+    ],
+    "diff": [
+      "git",
+      "diff",
+      "--check"
+    ]
+  },
+  "policy": {
+    "automatic_fallback_on_policy_refusal": false,
+    "ambiguous": "review_required",
+    "recoverable_allowlist": [
+      "timeout",
+      "unavailable",
+      "rate_limit",
+      "capability_mismatch",
+      "invalid_artifact",
+      "resource_exhausted"
+    ]
+  }
+}
