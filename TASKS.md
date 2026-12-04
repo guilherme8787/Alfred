@@ -50,7 +50,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/telemetry/logging.py, harness/tests/unit/test_qlt_01.py
 - [ ] [QLT-02] Implementar métricas de execução e consumo — ler backlog/harness-implementation/epics/08-quality/QLT-02.md (depende: FND-04)
       arquivos: harness/src/harness/telemetry/metrics.py, harness/tests/unit/test_qlt_02.py
-- [ ] [FRT-05] Implementar timeout, cancelamento e classificação de falhas — ler backlog/harness-implementation/epics/02-frontier/FRT-05.md (depende: FRT-01, FRT-04)
+- [x] [FRT-05] Implementar timeout, cancelamento e classificação de falhas — ler backlog/harness-implementation/epics/02-frontier/FRT-05.md (depende: FRT-01, FRT-04)
       arquivos: harness/src/harness/frontier/failures.py, harness/tests/unit/test_frt_05.py
 - [ ] [HWD-04] Implementar resolução de tiers de hardware — ler backlog/harness-implementation/epics/03-hardware/HWD-04.md (depende: HWD-01, HWD-02, HWD-03)
       arquivos: harness/src/harness/models/tiers.py, harness/src/harness/hardware/discovery.py, harness/tests/unit/test_hwd_04.py
