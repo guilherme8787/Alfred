@@ -10,7 +10,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/contracts/config.py, harness/tests/unit/test_fnd_02.py
 - [x] [FND-03] Implementar HarnessResult e contratos internos — ler backlog/harness-implementation/epics/01-foundation/FND-03.md (depende: FND-01, FND-05)
       arquivos: harness/src/harness/contracts/result.py, harness/tests/unit/test_fnd_03.py
-- [ ] [FND-04] Definir interfaces abstratas dos componentes — ler backlog/harness-implementation/epics/01-foundation/FND-04.md (depende: FND-02, FND-03)
+- [x] [FND-04] Definir interfaces abstratas dos componentes — ler backlog/harness-implementation/epics/01-foundation/FND-04.md (depende: FND-02, FND-03)
       arquivos: harness/src/harness/contracts/protocols.py, harness/tests/unit/test_fnd_04.py
 - [ ] [FRT-01] Criar executor genérico de subprocessos — ler backlog/harness-implementation/epics/02-frontier/FRT-01.md (depende: FND-04)
       arquivos: harness/src/harness/frontier/executor.py, harness/tests/unit/test_frt_01.py
