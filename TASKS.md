@@ -76,7 +76,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/execution/isolation.py, harness/tests/unit/test_exc_05.py
 - [x] [VAL-05] Implementar validação por schemas e testes isolados — ler backlog/harness-implementation/epics/06-validation/VAL-05.md (depende: VAL-04, EXC-05)
       arquivos: harness/src/harness/validators/functional.py, harness/tests/unit/test_val_05.py
-- [ ] [ORC-05] Implementar integração com orquestrador externo — ler backlog/harness-implementation/epics/07-orchestration/ORC-05.md (depende: ORC-04, FRT-02, FRT-03, HWD-05, RTM-05, RTM-06, EXC-05, VAL-01, VAL-02, VAL-03, VAL-05, QLT-01, QLT-02)
+- [x] [ORC-05] Implementar integração com orquestrador externo — ler backlog/harness-implementation/epics/07-orchestration/ORC-05.md (depende: ORC-04, FRT-02, FRT-03, HWD-05, RTM-05, RTM-06, EXC-05, VAL-01, VAL-02, VAL-03, VAL-05, QLT-01, QLT-02)
       arquivos: harness/src/harness/integration/**, harness/examples/**, harness/tests/unit/test_orc_05.py
 - [ ] [QLT-03] Criar testes de contrato, integração e E2E — ler backlog/harness-implementation/epics/08-quality/QLT-03.md (depende: ORC-05)
       arquivos: harness/tests/contracts/test_contracts.py, harness/tests/integration/test_flows.py, harness/tests/e2e/test_real_runtimes.py, harness/tests/fixtures/**, harness/tests/unit/test_qlt_03.py
