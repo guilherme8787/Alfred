@@ -80,5 +80,5 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/integration/**, harness/examples/**, harness/tests/unit/test_orc_05.py
 - [x] [QLT-03] Criar testes de contrato, integração e E2E — ler backlog/harness-implementation/epics/08-quality/QLT-03.md (depende: ORC-05)
       arquivos: harness/tests/contracts/test_contracts.py, harness/tests/integration/test_flows.py, harness/tests/e2e/test_real_runtimes.py, harness/tests/fixtures/**, harness/tests/unit/test_qlt_03.py
-- [ ] [QLT-04] Implementar CI, documentação e empacotamento final — ler backlog/harness-implementation/epics/08-quality/QLT-04.md (depende: QLT-03)
+- [x] [QLT-04] Implementar CI, documentação e empacotamento final — ler backlog/harness-implementation/epics/08-quality/QLT-04.md (depende: QLT-03)
       arquivos: harness/pyproject.toml, harness/README.md, harness/docs/**, harness/.github/workflows/**, harness/tests/unit/test_qlt_04.py
