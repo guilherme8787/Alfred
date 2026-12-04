@@ -64,7 +64,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/frontier/claude.py, harness/tests/unit/test_frt_02.py
 - [x] [FRT-03] Implementar adapter Codex CLI — ler backlog/harness-implementation/epics/02-frontier/FRT-03.md (depende: FRT-01, FRT-04, FRT-05)
       arquivos: harness/src/harness/frontier/codex.py, harness/tests/unit/test_frt_03.py
-- [ ] [HWD-05] Implementar cache e atualização do inventário — ler backlog/harness-implementation/epics/03-hardware/HWD-05.md (depende: HWD-04)
+- [x] [HWD-05] Implementar cache e atualização do inventário — ler backlog/harness-implementation/epics/03-hardware/HWD-05.md (depende: HWD-04)
       arquivos: harness/src/harness/hardware/cache.py, harness/tests/unit/test_hwd_05.py
 - [ ] [RTM-06] Implementar diagnóstico de provisionamento — ler backlog/harness-implementation/epics/04-runtimes/RTM-06.md (depende: RTM-04)
       arquivos: harness/src/harness/runtimes/provisioning.py, harness/tests/unit/test_rtm_06.py
