@@ -6,7 +6,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/.gitignore, harness/pyproject.toml, harness/src/harness/__init__.py, harness/tests/__init__.py, harness/tests/unit/__init__.py, harness/tests/contracts/__init__.py, harness/tests/integration/__init__.py, harness/tests/e2e/__init__.py, harness/tests/unit/test_fnd_01.py
 - [x] [FND-05] Definir enums, estados e taxonomia de erros — ler backlog/harness-implementation/epics/01-foundation/FND-05.md (depende: FND-01)
       arquivos: harness/src/harness/contracts/errors.py, harness/tests/unit/test_fnd_05.py
-- [ ] [FND-02] Implementar HarnessConfig — ler backlog/harness-implementation/epics/01-foundation/FND-02.md (depende: FND-01, FND-05)
+- [x] [FND-02] Implementar HarnessConfig — ler backlog/harness-implementation/epics/01-foundation/FND-02.md (depende: FND-01, FND-05)
       arquivos: harness/src/harness/contracts/config.py, harness/tests/unit/test_fnd_02.py
 - [ ] [FND-03] Implementar HarnessResult e contratos internos — ler backlog/harness-implementation/epics/01-foundation/FND-03.md (depende: FND-01, FND-05)
       arquivos: harness/src/harness/contracts/result.py, harness/tests/unit/test_fnd_03.py
