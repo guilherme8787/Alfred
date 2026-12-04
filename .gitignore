@@ -4,3 +4,9 @@ alfred.pid
 __pycache__/
 progresso.json
 alfred.conf.bak*
+
+.alfred/runs/
+
+.alfred/active-run.json
+
+.alfred/prepare.lock

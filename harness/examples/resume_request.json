@@ -1,0 +1,6 @@
+{
+  "schema_version": 2,
+  "operation": "resume",
+  "choice": {"choice_id": "<choice_id devolvido em choice_prompt>", "action": "consult_other", "selected_target": "codex"},
+  "auth": {"actor_id": "usuario-1", "assertion": "<HMAC-SHA256 de resume|choice_id|usuario-1|consult_other|codex>"}
+}

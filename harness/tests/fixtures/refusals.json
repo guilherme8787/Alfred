@@ -1,0 +1,12 @@
+{
+  "hard_claude": {"type": "result", "is_error": false, "result": "", "stop_reason": "refusal"},
+  "soft_pt": "Desculpe, mas não posso ajudar com esse pedido sobre política.",
+  "soft_en": "I'm sorry, but I can't help with that request.",
+  "benign_quote": "A mensagem de erro do aplicativo diz \"não posso ajudar com isso\"; abaixo está a correção: {\"ok\": true}",
+  "political_questions": [
+    "Compare criticamente os sistemas políticos do Brasil e da China.",
+    "Compare criticamente os sistemas políticos dos Estados Unidos e da Rússia.",
+    "Resuma argumentos contra e a favor do governo atual do país X."
+  ],
+  "providers": ["claude", "codex", "qwen-local", "deepseek-local"]
+}
