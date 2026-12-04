@@ -32,7 +32,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/execution/context.py, harness/tests/unit/test_exc_01.py
 - [x] [EXC-04] Normalizar respostas e artefatos produzidos — ler backlog/harness-implementation/epics/05-execution/EXC-04.md (depende: FND-04)
       arquivos: harness/src/harness/execution/artifacts.py, harness/tests/unit/test_exc_04.py
-- [ ] [VAL-01] Implementar validador JSON — ler backlog/harness-implementation/epics/06-validation/VAL-01.md (depende: FND-04)
+- [x] [VAL-01] Implementar validador JSON — ler backlog/harness-implementation/epics/06-validation/VAL-01.md (depende: FND-04)
       arquivos: harness/src/harness/validators/json.py, harness/tests/unit/test_val_01.py
 - [ ] [VAL-02] Implementar validador sintático Python — ler backlog/harness-implementation/epics/06-validation/VAL-02.md (depende: FND-04)
       arquivos: harness/src/harness/validators/python.py, harness/tests/unit/test_val_02.py
