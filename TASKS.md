@@ -70,7 +70,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/runtimes/provisioning.py, harness/tests/unit/test_rtm_06.py
 - [ ] [EXC-03] Implementar executor local independente de runtime — ler backlog/harness-implementation/epics/05-execution/EXC-03.md (depende: FND-04, EXC-01, EXC-02, EXC-04)
       arquivos: harness/src/harness/execution/local.py, harness/tests/unit/test_exc_03.py
-- [ ] [RTM-05] Implementar seleção por recursos e capacidades — ler backlog/harness-implementation/epics/04-runtimes/RTM-05.md (depende: HWD-04, HWD-05, RTM-04)
+- [x] [RTM-05] Implementar seleção por recursos e capacidades — ler backlog/harness-implementation/epics/04-runtimes/RTM-05.md (depende: HWD-04, HWD-05, RTM-04)
       arquivos: harness/src/harness/models/resolver.py, harness/src/harness/models/reservations.py, harness/tests/unit/test_rtm_05.py
 - [ ] [EXC-05] Implementar limites de execução e isolamento — ler backlog/harness-implementation/epics/05-execution/EXC-05.md (depende: EXC-03)
       arquivos: harness/src/harness/execution/isolation.py, harness/tests/unit/test_exc_05.py
