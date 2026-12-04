@@ -20,7 +20,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/hardware/nvidia.py, harness/tests/unit/test_hwd_01.py
 - [x] [HWD-02] Descobrir CPU e RAM disponíveis — ler backlog/harness-implementation/epics/03-hardware/HWD-02.md (depende: FND-04)
       arquivos: harness/src/harness/hardware/cpu.py, harness/tests/unit/test_hwd_02.py
-- [ ] [HWD-03] Suportar ambientes de memória unificada — ler backlog/harness-implementation/epics/03-hardware/HWD-03.md (depende: FND-04)
+- [x] [HWD-03] Suportar ambientes de memória unificada — ler backlog/harness-implementation/epics/03-hardware/HWD-03.md (depende: FND-04)
       arquivos: harness/src/harness/hardware/unified.py, harness/tests/unit/test_hwd_03.py
 - [ ] [RTM-01] Implementar adapter Ollama — ler backlog/harness-implementation/epics/04-runtimes/RTM-01.md (depende: FND-04)
       arquivos: harness/src/harness/runtimes/ollama.py, harness/tests/unit/test_rtm_01.py
