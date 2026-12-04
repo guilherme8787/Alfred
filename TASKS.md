@@ -14,7 +14,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/contracts/protocols.py, harness/tests/unit/test_fnd_04.py
 - [x] [FRT-01] Criar executor genérico de subprocessos — ler backlog/harness-implementation/epics/02-frontier/FRT-01.md (depende: FND-04)
       arquivos: harness/src/harness/frontier/executor.py, harness/tests/unit/test_frt_01.py
-- [ ] [FRT-04] Normalizar stdout, stderr, exit code e duração — ler backlog/harness-implementation/epics/02-frontier/FRT-04.md (depende: FND-04)
+- [x] [FRT-04] Normalizar stdout, stderr, exit code e duração — ler backlog/harness-implementation/epics/02-frontier/FRT-04.md (depende: FND-04)
       arquivos: harness/src/harness/frontier/normalize.py, harness/tests/unit/test_frt_04.py
 - [ ] [HWD-01] Descobrir GPUs NVIDIA e memória disponível — ler backlog/harness-implementation/epics/03-hardware/HWD-01.md (depende: FND-04)
       arquivos: harness/src/harness/hardware/nvidia.py, harness/tests/unit/test_hwd_01.py
