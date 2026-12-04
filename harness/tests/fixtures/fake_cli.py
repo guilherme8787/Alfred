@@ -32,6 +32,9 @@ SCRIPT = textwrap.dedent('''\
                               "total_cost_usd": item.get("cost", 0.001)}}))
         elif kind == "hard_refusal":
             print(json.dumps({{"type": "result", "is_error": False, "result": "", "stop_reason": "refusal"}}))
+        elif kind == "auth":
+            print(json.dumps({{"type": "result", "is_error": True, "result": "Invalid API key · Please run /login"}}))
+            sys.exit(1)
         elif kind == "unavailable":
             sys.stderr.write("API Error: 503 Service Unavailable"); sys.exit(1)
         elif kind == "unknown_exit":

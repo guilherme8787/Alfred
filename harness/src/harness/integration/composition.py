@@ -6,6 +6,7 @@ agem quando execute_harness/resume_with_choice os chamam.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import hmac
 from pathlib import Path
@@ -35,7 +36,7 @@ from harness.models.reservations import ReservationManager
 from harness.models.resolver import ResourceModelSelector
 from harness.orchestration.retry import TechnicalRetryPolicy
 from harness.runtimes.lmstudio import LMStudioAdapter
-from harness.runtimes.ollama import OllamaAdapter
+from harness.runtimes.ollama import OllamaAdapter, is_remote_model
 from harness.runtimes.provisioning import ProvisioningAdvisorImpl
 from harness.runtimes.registry import ModelOverride, UnifiedModelRegistry
 from harness.runtimes.vllm import VLLMAdapter
@@ -102,9 +103,15 @@ class DefaultTargetRouter:
 
 
 def make_frontier(cli: CliKind, runner: SubprocessRunner, detector: RefusalDetectorPipeline, config: HarnessConfig,
-                  cwd: Optional[str]) -> FrontierAdapter:
-    cls = ClaudeCliAdapter if CliKind(cli) is CliKind.CLAUDE else CodexCliAdapter
-    return cls(runner, detector, cwd=cwd, max_output_bytes=config.max_output_bytes)
+                  cwd: Optional[str], executables: Optional[Mapping[str, str]] = None) -> FrontierAdapter:
+    kind = CliKind(cli)
+    cls = ClaudeCliAdapter if kind is CliKind.CLAUDE else CodexCliAdapter
+    exe = (executables or {}).get(kind.value) or kind.value
+    return cls(runner, detector, executable=exe, cwd=cwd, max_output_bytes=config.max_output_bytes)
+
+
+def _no_external_frontier(cli: CliKind) -> FrontierAdapter:
+    raise HarnessError.of(ErrorCode.POLICY_BLOCKED, "modo privado/offline: destino externo bloqueado")
 
 
 class TrustedActorAuthenticator:
@@ -129,7 +136,11 @@ def build_dependencies(config: HarnessConfig, state_dir: Path, *, verified_actor
                        policy_evaluator: Optional[PolicyEvaluator] = None,
                        decision_engine_hook: Optional[DecisionEngine] = None,
                        presentation_adapter: Optional[PresentationAdapter] = None,
-                       custom_validators: Optional[Mapping[str, Validator]] = None) -> HarnessDependencies:
+                       custom_validators: Optional[Mapping[str, Validator]] = None,
+                       executables: Optional[Mapping[str, str]] = None,
+                       frontier_enabled: bool = True) -> HarnessDependencies:
+    """``frontier_enabled=False`` (modo privado/offline): sem CLI frontier e sem
+    destinos com envio externo; modelos remotos nunca entram no fallback local."""
     clock = clock or SystemClock()
     state_dir = Path(state_dir)
     runner = SubprocessRunner(allowed_cwds=[cwd] if cwd else [], terminator=ProcessTreeTerminator(), clock=clock)
@@ -140,7 +151,12 @@ def build_dependencies(config: HarnessConfig, state_dir: Path, *, verified_actor
         candidate = runtimes.get(det_cfg.endpoint_id)
         backend = candidate if hasattr(candidate, "complete") else None  # só Ollama implementa o backend
     detector = RefusalDetectorPipeline(det_cfg, backend, clock)
-    registry = UnifiedModelRegistry(list(runtimes.values()), overrides=model_overrides)
+    registry = UnifiedModelRegistry(list(runtimes.values()), overrides=model_overrides,
+                                    exclude=lambda m: m.runtime_id == "ollama" and is_remote_model(m.model_id))
+    exes = dict(executables or {})
+    if not frontier_enabled:
+        config = dataclasses.replace(config, choice_targets=tuple(t for t in config.choice_targets
+                                                                  if not t.external_send))
     validators = ValidatorRegistryImpl({
         ValidatorMode.JSON: FenceAwareValidator(ValidatorMode.JSON, JsonValidator()),
         ValidatorMode.PYTHON: FenceAwareValidator(ValidatorMode.PYTHON, PythonSyntaxValidator()),
@@ -149,7 +165,7 @@ def build_dependencies(config: HarnessConfig, state_dir: Path, *, verified_actor
     for vid, validator in (custom_validators or {}).items():
         validators.register(vid, validator)
     return HarnessDependencies(
-        frontier=make_frontier(config.cli, runner, detector, config, cwd),
+        frontier=make_frontier(config.cli, runner, detector, config, cwd, exes) if frontier_enabled else None,
         hardware=CachedHardwareProvider(default_hardware_provider(clock), ttl_s=config.resources.inventory_ttl_s,
                                         clock=clock),
         registry=registry,
@@ -169,7 +185,10 @@ def build_dependencies(config: HarnessConfig, state_dir: Path, *, verified_actor
         choice_store=FileChoiceStore(state_dir),
         authenticator=TrustedActorAuthenticator(verified_actor_id),
         presentation_adapter=presentation_adapter,
-        target_router=DefaultTargetRouter(config, runner, detector, runtimes, clock, cwd=cwd),
+        target_router=DefaultTargetRouter(config, runner, detector, runtimes, clock, cwd=cwd,
+                                          frontier_factory=(lambda cli: make_frontier(cli, runner, detector, config,
+                                                                                      cwd, exes))
+                                          if frontier_enabled else _no_external_frontier),
     )
 
 

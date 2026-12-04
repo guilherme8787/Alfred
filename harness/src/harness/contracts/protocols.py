@@ -483,7 +483,7 @@ class ResumeWithChoice(Protocol):
 class HarnessDependencies:
     """Dependências injetadas. Nunca serializadas nem incluídas na configuração."""
 
-    frontier: FrontierAdapter
+    frontier: Optional[FrontierAdapter]  # None = frontier desligado (modo privado/offline): nada sai da máquina
     hardware: HardwareProvider
     registry: ModelRegistry
     selector: ModelSelector

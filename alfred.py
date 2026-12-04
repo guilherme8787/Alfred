@@ -306,6 +306,9 @@ class Trabalho:
         self.cancelado = threading.Event()
         # andamento da chamada, quando o cliente pediu (`progresso_rotulo`)
         self.progresso = None
+        # rotas do harness: (status, corpo, cabeçalhos) pronto e o CancelToken
+        self.harness = None
+        self.cancel_token = None
 
     def esperar(self, prazo):
         """O Resultado, ou None se o prazo de resposta acabou antes."""
@@ -370,6 +373,28 @@ CREATE INDEX IF NOT EXISTS chamadas_criada ON chamadas(criada);
 CREATE INDEX IF NOT EXISTS chamadas_conversa ON chamadas(conversa_id);
 """
 RE_CONVERSA = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+ROTA_HARNESS = "/v1/harness/run"
+ROTA_ESCOLHAS = "/v1/harness/escolhas/"
+RE_ESCOLHA = re.compile(r"^ch-[0-9a-f]{8,64}$")
+
+
+def resultado_de_harness(res, request_id):
+    """A linha do histórico de uma chamada do harness. Custo desconhecido fica
+    None (NULL no SQLite), nunca zero."""
+    r = Resultado()
+    r.chamada_id = "harness-" + request_id + ("" if res is None or not res.choice_id else "-" + res.choice_id)
+    if res is None:
+        r.erro = "falha interna do harness"
+        return r
+    r.ok = res.status.value in ("success", "produced_unchecked")
+    r.texto = res.output or ""
+    r.erro = "" if r.ok else "; ".join(f"{e.code.value}: {e.message_sanitized}" for e in res.errors) \
+        or res.status.value
+    r.custo = res.cost_usd
+    r.provedor = "harness:" + res.source.value
+    r.modelo = res.model or ""
+    r.dur_ms = res.duration_ms
+    return r
 
 
 def caminho_db_padrao():
@@ -594,6 +619,14 @@ class Ponte:
                 os.replace(tmp, self.medias_arq)
             except OSError as e:
                 log(f"não consegui salvar as médias de progresso: {e}")
+
+    def harness_http(self):
+        """O harness, carregado no primeiro uso (a ponte sobe mesmo sem ele)."""
+        with self.lock:
+            if getattr(self, "_harness", None) is None:
+                import alfred_harness
+                self._harness = alfred_harness.HarnessHTTP(self.cfg, self, log)
+            return self._harness
 
     def fechar(self):
         if self.dir_proprio:
@@ -1363,10 +1396,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.cfg.verboso:
             log("http:", fmt % a)
 
-    def responder(self, codigo, doc):
+    def responder(self, codigo, doc, extra=None):
         corpo = json.dumps(doc, ensure_ascii=False).encode()
         try:
             self.send_response(codigo)
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(corpo)))
             self.end_headers()
@@ -1427,7 +1462,7 @@ class Handler(BaseHTTPRequestHandler):
             historico = p.memoria.resumo() if p.memoria is not None else None
             with p.lock:
                 self.responder(200, {
-                    "ok": True, "servico": "alfred", "versao": VERSAO,
+                    "ok": True, "servico": "alfred", "versao": VERSAO, "modo": self.cfg.modo,
                     "claude": claude, "codex": codex, "ollama": ollama,
                     "historico": historico, "modelo": self.cfg.modelo or "(padrão do CLI)",
                     "esforco": self.cfg.esforco or "(padrão do CLI)",
@@ -1449,6 +1484,9 @@ class Handler(BaseHTTPRequestHandler):
               + [{"id": PREFIXO_OLLAMA + m, "object": "model", "created": agora, "owned_by": "ollama"}
                  for m in self.ponte.modelos_ollama()]})
             return
+        if rota.startswith(ROTA_ESCOLHAS):
+            self.harness_escolha("GET", rota[len(ROTA_ESCOLHAS):])
+            return
         if rota.startswith("/jobs/") or rota.startswith("/v1/jobs/"):
             self.job(rota.rsplit("/", 1)[-1])
             return
@@ -1463,6 +1501,9 @@ class Handler(BaseHTTPRequestHandler):
         rota = self.path.split("?", 1)[0].rstrip("/") or "/"
         if self.rotas_historico("DELETE", rota, {}):
             return
+        if rota.startswith(ROTA_ESCOLHAS):
+            self.harness_escolha("DELETE", rota[len(ROTA_ESCOLHAS):])
+            return
         if not (rota.startswith("/jobs/") or rota.startswith("/v1/jobs/")):
             self.erro(404, f"rota {rota} não existe (tente DELETE /jobs/<id> ou /v1/conversas/<id>)")
             return
@@ -1470,7 +1511,11 @@ class Handler(BaseHTTPRequestHandler):
         if t is None:
             self.erro(404, "ticket não existe (expirou, ou o alfred reiniciou)", tipo="not_found")
             return
+        if t.rota == ROTA_HARNESS and not self.harness_liberado():
+            return
         t.cancelado.set()
+        if getattr(t, "cancel_token", None) is not None:
+            t.cancel_token.cancel("ticket cancelado pelo cliente")
         log(f"ticket {t.id} cancelado pelo cliente")
         self.responder(200, {"id": t.id, "object": "alfred.job", "status": "cancelado"})
 
@@ -1482,8 +1527,12 @@ class Handler(BaseHTTPRequestHandler):
             self.chat()
         elif rota == "/run":
             self.run()
+        elif rota == ROTA_HARNESS:
+            self.harness_run()
+        elif rota.startswith(ROTA_ESCOLHAS):
+            self.harness_escolha("POST", rota[len(ROTA_ESCOLHAS):])
         else:
-            self.erro(404, f"rota {rota} não existe (tente /v1/chat/completions ou /run)")
+            self.erro(404, f"rota {rota} não existe (tente /v1/chat/completions, /run ou {ROTA_HARNESS})")
 
     # O caminho padrão do analista (backend `alfred`): formato OpenAI na ida e
     # na volta. É o que não muda — o contrato do /run já mudou uma vez, e o
@@ -1652,6 +1701,121 @@ class Handler(BaseHTTPRequestHandler):
             self.responder(200, m.exportar())
         return True
 
+    # ------------------------------------------------------------- harness
+
+    def harness_liberado(self):
+        """As rotas do harness: com ALFRED_TOKEN, quem tem o token; sem token, só
+        esta máquina — a mesma regra do histórico."""
+        if self.cfg.token:
+            return self.autorizado()
+        if self.client_address[0] in ("127.0.0.1", "::1"):
+            return True
+        self.erro(403, "o harness só atende esta máquina; para chamar de fora, configure ALFRED_TOKEN",
+                  tipo="permission_error")
+        return False
+
+    def harness(self):
+        """O HarnessHTTP da ponte, ou None (já respondeu 503) se não carregou."""
+        try:
+            return self.ponte.harness_http()
+        except Exception as e:  # noqa: BLE001 — configuração ruim não derruba a ponte
+            self.erro(503, f"harness indisponível: {primeiras_linhas(str(e), 1)}", tipo="setup_required")
+            return None
+
+    def harness_run(self):
+        """POST /v1/harness/run. Mesmo contrato de prazo dos tickets: com `agendar`,
+        passou do prazo de resposta vira ticket em /jobs/<id>; sem, espera o fim.
+        O request_id é a chave de idempotência: repetir não chama o modelo de novo."""
+        if not self.harness_liberado():
+            return
+        doc = self.corpo()
+        if doc is None:
+            return
+        h = self.harness()
+        if h is None:
+            return
+        import alfred_harness as ah
+        try:
+            rid, tarefa, _, _ = h.pedido(doc)
+        except ah.ErroPedido as e:
+            self.erro(e.codigo, e.msg, tipo=e.tipo)
+            return
+        if self.cfg.modo != "normal":
+            log(f"{ROTA_HARNESS} {rid}: modo {self.cfg.modo} — sem CLI frontier e sem envio externo")
+        ator = ah.ator_de(self.cfg, self.client_address[0])
+        cid = doc.get("conversa_id") if isinstance(doc.get("conversa_id"), str) and \
+            RE_CONVERSA.match(doc.get("conversa_id") or "") else ""
+        reg = self.registro(ROTA_HARNESS, doc, cid, "", tarefa, [("user", tarefa)], None)
+        t = Trabalho(uuid.uuid4().hex[:16], ROTA_HARNESS)
+        t.cancel_token = ah.CancelToken()
+        ponte = self.ponte
+
+        def corpo():
+            res = None
+            try:
+                res = h.executar(doc, ator, t.cancel_token)
+                t.harness = ah.http_de(res)
+            except ah.HarnessError as e:
+                t.harness = (*ah.harness_erro(e), {})
+            except Exception as e:  # noqa: BLE001 — a thread não pode morrer calada
+                t.harness = (500, {"error": {"message": f"falha interna do harness: {type(e).__name__}",
+                                             "type": "server_error"}}, {})
+            finally:
+                t.fim = time.time()
+                t.r = resultado_de_harness(res, rid)
+                if ponte.memoria is not None and reg.get("gravar", True):
+                    try:
+                        ponte.memoria.gravar(reg, t.r, ticket=t.promovido)
+                    except Exception as e:  # noqa: BLE001
+                        log(f"não consegui gravar a chamada do harness {rid}: {e}")
+                with ponte.lock:
+                    ponte.chamadas += 1
+                    ponte.falhas += 0 if t.r.ok else 1
+                t.pronto.set()
+                log(f"{ROTA_HARNESS} {rid} -> {t.harness[0]} "
+                    f"({res.status.value if res is not None else 'erro'}) {t.r.dur_ms/1000:.1f}s")
+
+        threading.Thread(target=corpo, daemon=True).start()
+        agendar = bool(doc.get("agendar") or doc.get("async"))
+        prazo = min(self.cfg.timeout, self.cfg.timeout_max)
+        if t.pronto.wait(prazo if agendar else None):
+            self.responder(*t.harness)
+            return
+        n = self.ponte.promover(t)
+        log(f"{ROTA_HARNESS} {rid} virou agendamento {t.id} ({n} ticket(s))")
+        self.responder(202, self.corpo_ticket(t, self.ponte))
+
+    def harness_escolha(self, metodo, choice_id):
+        """GET estado / POST decide / DELETE cancela uma decisão pendente."""
+        if not self.harness_liberado():
+            return
+        if not RE_ESCOLHA.match(choice_id):
+            self.erro(404, "decisão não existe", tipo="not_found")
+            return
+        h = self.harness()
+        if h is None:
+            return
+        import alfred_harness as ah
+        ator = ah.ator_de(self.cfg, self.client_address[0])
+        try:
+            if metodo == "GET":
+                self.responder(200, h.estado_escolha(choice_id, ator))
+            elif metodo == "DELETE":
+                ok = h.cancelar(choice_id, ator)
+                self.responder(200 if ok else 409, {"object": "alfred.harness.escolha", "choice_id": choice_id,
+                                                    "cancelada": ok})
+            else:
+                doc = self.corpo()
+                if doc is None:
+                    return
+                res = h.retomar(choice_id, doc, ator)
+                log(f"{ROTA_ESCOLHAS}{choice_id} {doc.get('action')} -> {res.status.value}")
+                self.responder(*ah.http_de(res))
+        except ah.ErroPedido as e:
+            self.erro(e.codigo, e.msg, tipo=e.tipo)
+        except ah.HarnessError as e:
+            self.responder(*ah.harness_erro(e))
+
     # ------------------------------------------------------- despacho e ticket
 
     def despachar(self, rota, req, sistema, prompt, **kw):
@@ -1667,6 +1831,10 @@ class Handler(BaseHTTPRequestHandler):
             self.erro(400, f"permission_mode {permissao!r} não pode vir no pedido "
                            f"(use: {', '.join(PERMISSOES_POR_CHAMADA)}; os outros só por --permissao)")
             return
+        if self.cfg.modo != "normal":
+            # Rotas antigas não mudam de comportamento com o modo: só fica o registro
+            log(f"!! modo {self.cfg.modo}: {rota} segue o comportamento antigo e pode enviar ao provedor "
+                f"do modelo pedido; para garantia de privacidade use {ROTA_HARNESS}")
         prazo_resposta = min(kw.get("timeout") or self.cfg.timeout, self.cfg.timeout_max)
         agendar = bool(req.get("agendar") or req.get("async"))
         if agendar:
@@ -1765,8 +1933,13 @@ class Handler(BaseHTTPRequestHandler):
             self.erro(404, f"ticket {ident} não existe (expirou, ou o alfred reiniciou)",
                       tipo="not_found")
             return
+        if t.rota == ROTA_HARNESS and not self.harness_liberado():
+            return
         if not t.pronto.is_set():
             self.responder(202, self.corpo_ticket(t, self.ponte))
+            return
+        if t.rota == ROTA_HARNESS:
+            self.responder(*t.harness)
             return
         self.responder(*self.render(t.rota, t.r))
 
@@ -2005,6 +2178,15 @@ http://127.0.0.1:8765/v1/chat/completions.""")
                    help="teto de um pedido, em MB, contando fotos e vídeos em base64 (padrão: 64)")
     p.add_argument("--ollama", default=os.getenv("ALFRED_OLLAMA") or "http://127.0.0.1:11434",
                    help="endereço da API do Ollama, para os modelos ollama:<nome> (padrão: http://127.0.0.1:11434)")
+    p.add_argument("--modo", default=(os.getenv("ALFRED_MODO") or "normal").strip().lower(),
+                   choices=["normal", "privado", "offline"],
+                   help="privado/offline: as rotas do harness não chamam CLI frontier nem destino com envio "
+                        "externo (padrão: normal)")
+    p.add_argument("--harness-config", default=os.getenv("ALFRED_HARNESS_CONFIG", ""),
+                   help="JSON (schema v2) do harness; vazio = padrão com o Ollama do --ollama")
+    p.add_argument("--harness-estado", default=os.getenv("ALFRED_HARNESS_ESTADO", ""),
+                   help="pasta 0700 com idempotência, orçamento e decisões do harness "
+                        "(padrão: ~/.local/share/alfred/harness)")
     p.add_argument("--db", default=os.getenv("ALFRED_DB") or caminho_db_padrao(),
                    help="o SQLite do histórico (padrão: ~/.local/share/alfred/alfred.db)")
     p.add_argument("--sem-historico", action="store_true",

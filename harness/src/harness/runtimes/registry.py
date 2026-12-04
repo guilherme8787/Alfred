@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import threading
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from harness.contracts.errors import ErrorCode, ErrorInfo, HarnessError
 from harness.contracts.protocols import RuntimeAdapter
@@ -75,7 +75,9 @@ def apply_override(model: ModelDescriptor, override: Optional[ModelOverride]) ->
 class UnifiedModelRegistry:
     """Implementa ModelRegistry sobre adapters injetados."""
 
-    def __init__(self, adapters: Sequence[RuntimeAdapter], overrides: Optional[Mapping[str, ModelOverride]] = None) -> None:
+    def __init__(self, adapters: Sequence[RuntimeAdapter], overrides: Optional[Mapping[str, ModelOverride]] = None,
+                 exclude: Optional[Callable[[ModelDescriptor], bool]] = None) -> None:
+        self.exclude = exclude
         self._adapters: Dict[Tuple[str, str], RuntimeAdapter] = {}
         for adapter in adapters:
             key = _adapter_key(adapter)
@@ -109,6 +111,9 @@ class UnifiedModelRegistry:
                     diagnostics.append(f"{runtime_id}/{endpoint_id}: descritor de outro endpoint ignorado")
                     continue
                 if m.key in seen:
+                    continue
+                if self.exclude is not None and self.exclude(m):
+                    diagnostics.append(f"{m.key}: excluído (envio externo; não serve como fallback local)")
                     continue
                 seen.add(m.key)
                 enriched = apply_override(m, self.overrides.get(m.key))

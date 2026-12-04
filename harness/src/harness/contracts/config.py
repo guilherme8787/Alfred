@@ -193,6 +193,10 @@ class ChoiceTargetConfig:
         else:
             if self.endpoint_id is None or not self.model_id:
                 _fail("destino local_runtime exige endpoint_id e model_id")
+            tag = self.model_id.lower().rsplit(":", 1)
+            remote = (len(tag) == 2 and (tag[1] == "cloud" or tag[1].endswith("-cloud"))) or tag[0].endswith("-cloud")
+            if remote and not self.external_send:
+                _fail(f"destino {self.target_id}: modelo {self.model_id} roda fora da máquina; external_send=true")
             _check_id("choice_targets.endpoint_id", self.endpoint_id)
         if self.cost_per_call_usd is not None:
             _check_positive("choice_targets.cost_per_call_usd", self.cost_per_call_usd, allow_zero=True)

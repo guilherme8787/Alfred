@@ -289,6 +289,15 @@ def _execute(subtask: str, clean_context: str, config: HarnessConfig, deps: Harn
                             status=HarnessStatus.REVIEW_REQUIRED)
     # FRONTIER
     run.go(Phase.FRONTIER)
+    if deps.frontier is None:
+        # Modo privado/offline: nenhuma chamada nem envio; segue direto para o
+        # caminho local como falha técnica recuperável, sem consumir budget.
+        run.go(Phase.CLASSIFY)
+        error = ErrorInfo.of(ErrorCode.UNAVAILABLE, "frontier desligado pelo modo privado/offline; nada foi enviado")
+        run.errors.append(error)
+        if cancel.cancelled:
+            return run.cancelled()
+        return _local_path(run, error)
     if not run.budget.try_start_call("frontier"):
         return run.fail(ErrorCode.BUDGET_EXHAUSTED, "budget da conversa esgotado")
     run.frontier += 1

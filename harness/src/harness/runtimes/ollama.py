@@ -18,6 +18,13 @@ from harness.contracts.protocols import CancelToken, Clock, HttpResponse, HttpTr
 from harness.contracts.result import Artifact, ModelDescriptor, SubtaskContext
 
 RUNTIME_ID = "ollama"
+
+
+def is_remote_model(model_id: str) -> bool:
+    """Modelos ``*:cloud``/``*-cloud`` do Ollama rodam em servidor externo: enviar a
+    eles é envio externo, mesmo com o endpoint em loopback."""
+    tag = (model_id or "").lower().rsplit(":", 1)
+    return (len(tag) == 2 and (tag[1] == "cloud" or tag[1].endswith("-cloud"))) or tag[0].endswith("-cloud")
 MAX_LIST_BYTES = 4 * 1024 * 1024
 
 
