@@ -66,7 +66,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/frontier/codex.py, harness/tests/unit/test_frt_03.py
 - [x] [HWD-05] Implementar cache e atualização do inventário — ler backlog/harness-implementation/epics/03-hardware/HWD-05.md (depende: HWD-04)
       arquivos: harness/src/harness/hardware/cache.py, harness/tests/unit/test_hwd_05.py
-- [ ] [RTM-06] Implementar diagnóstico de provisionamento — ler backlog/harness-implementation/epics/04-runtimes/RTM-06.md (depende: RTM-04)
+- [x] [RTM-06] Implementar diagnóstico de provisionamento — ler backlog/harness-implementation/epics/04-runtimes/RTM-06.md (depende: RTM-04)
       arquivos: harness/src/harness/runtimes/provisioning.py, harness/tests/unit/test_rtm_06.py
 - [ ] [EXC-03] Implementar executor local independente de runtime — ler backlog/harness-implementation/epics/05-execution/EXC-03.md (depende: FND-04, EXC-01, EXC-02, EXC-04)
       arquivos: harness/src/harness/execution/local.py, harness/tests/unit/test_exc_03.py
