@@ -74,7 +74,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/models/resolver.py, harness/src/harness/models/reservations.py, harness/tests/unit/test_rtm_05.py
 - [x] [EXC-05] Implementar limites de execução e isolamento — ler backlog/harness-implementation/epics/05-execution/EXC-05.md (depende: EXC-03)
       arquivos: harness/src/harness/execution/isolation.py, harness/tests/unit/test_exc_05.py
-- [ ] [VAL-05] Implementar validação por schemas e testes isolados — ler backlog/harness-implementation/epics/06-validation/VAL-05.md (depende: VAL-04, EXC-05)
+- [x] [VAL-05] Implementar validação por schemas e testes isolados — ler backlog/harness-implementation/epics/06-validation/VAL-05.md (depende: VAL-04, EXC-05)
       arquivos: harness/src/harness/validators/functional.py, harness/tests/unit/test_val_05.py
 - [ ] [ORC-05] Implementar integração com orquestrador externo — ler backlog/harness-implementation/epics/07-orchestration/ORC-05.md (depende: ORC-04, FRT-02, FRT-03, HWD-05, RTM-05, RTM-06, EXC-05, VAL-01, VAL-02, VAL-03, VAL-05, QLT-01, QLT-02)
       arquivos: harness/src/harness/integration/**, harness/examples/**, harness/tests/unit/test_orc_05.py
