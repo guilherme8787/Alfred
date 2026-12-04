@@ -102,6 +102,22 @@ def sync(meta):
     sha=command(['git','rev-parse','HEAD'],clone)
     for i in pending:s['tasks'][i]['bookkeeping_sha']=sha
     atomic(Path(meta['state']),s)
+def reconcile(meta):
+    """Reject history/branch drift before trusting persisted completion state."""
+    clone=Path(meta['clone'])
+    actual=command(['git','branch','--show-current'],clone)
+    if actual!=meta['branch']:
+        raise RuntimeError('Branch divergente da execução: '+actual+'. Retorne à branch registrada; estado preservado.')
+    state=load_state(meta)
+    refs=[meta['bootstrap_sha']]
+    for task in state['tasks'].values():
+        if task.get('base'):refs.append(task['base'])
+        if task.get('status')=='done':
+            refs.append(task['head'])
+            if task.get('bookkeeping_sha'):refs.append(task['bookkeeping_sha'])
+    for sha in set(refs):
+        command(['git','merge-base','--is-ancestor',sha,'HEAD'],clone)
+
 def status(meta):
     result=json.loads(backend(meta,'ready'))
     print(json.dumps({**meta,**result},ensure_ascii=False,indent=2))
@@ -131,6 +147,7 @@ def main():
             print('Nenhuma execução preparada. Use ./executar-backlog.sh iniciar.');return
         meta=meta or prepare()
         if not Path(meta['clone']).is_dir():raise RuntimeError('Clone da execução ausente; recuperar estado, não recriar silenciosamente.')
+        reconcile(meta)
         if a.action in ['preparar','iniciar']:sync(meta)
         if a.action in ['preparar','status']:status(meta);return
         if a.action=='iniciar':

@@ -58,6 +58,17 @@ class Bootstrap(unittest.TestCase):
             self.assertEqual(head,run(['git','rev-parse','HEAD'],clone))
             next_prompt=run(script+['iniciar'],source);self.assertIn('FND-05',next_prompt)
             self.assertEqual(json.loads(run(script+['status'],clone))['active'],'FND-05')
+            # Refuse branch/history drift without mutating persisted state.
+            state_path=Path(prep['state']);before=state_path.read_bytes()
+            run(['git','switch','-c','wrong-branch'],clone)
+            run(script+['iniciar'],clone,False)
+            self.assertEqual(before,state_path.read_bytes())
+            run(['git','switch',prep['branch']],clone)
+            good_head=run(['git','rev-parse','HEAD'],clone).strip()
+            run(['git','reset','--hard',prep['bootstrap_sha']],clone)
+            run(script+['iniciar'],clone,False)
+            self.assertEqual(before,state_path.read_bytes())
+            run(['git','reset','--hard',good_head],clone)
             # Immutable package still verifies after state/checklist progress.
             run(['python3','backlog/harness-implementation/tools/verify_package.py'],clone)
 if __name__=='__main__':unittest.main()
