@@ -46,7 +46,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/orchestration/retry.py, harness/tests/unit/test_orc_02.py
 - [x] [ORC-03] Implementar interface do Decision Engine — ler backlog/harness-implementation/epics/07-orchestration/ORC-03.md (depende: FND-04)
       arquivos: harness/src/harness/orchestration/decision_engine.py, harness/tests/unit/test_orc_03.py
-- [ ] [QLT-01] Implementar logs estruturados e correlation ID — ler backlog/harness-implementation/epics/08-quality/QLT-01.md (depende: FND-04)
+- [x] [QLT-01] Implementar logs estruturados e correlation ID — ler backlog/harness-implementation/epics/08-quality/QLT-01.md (depende: FND-04)
       arquivos: harness/src/harness/telemetry/logging.py, harness/tests/unit/test_qlt_01.py
 - [ ] [QLT-02] Implementar métricas de execução e consumo — ler backlog/harness-implementation/epics/08-quality/QLT-02.md (depende: FND-04)
       arquivos: harness/src/harness/telemetry/metrics.py, harness/tests/unit/test_qlt_02.py
