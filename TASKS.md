@@ -54,7 +54,7 @@ Formato da proposta local de esteiras. Ler ALFRED.md antes de importar. Só o in
       arquivos: harness/src/harness/frontier/failures.py, harness/tests/unit/test_frt_05.py
 - [x] [HWD-04] Implementar resolução de tiers de hardware — ler backlog/harness-implementation/epics/03-hardware/HWD-04.md (depende: HWD-01, HWD-02, HWD-03)
       arquivos: harness/src/harness/models/tiers.py, harness/src/harness/hardware/discovery.py, harness/tests/unit/test_hwd_04.py
-- [ ] [RTM-04] Criar registro unificado de modelos disponíveis — ler backlog/harness-implementation/epics/04-runtimes/RTM-04.md (depende: RTM-01, RTM-02, RTM-03)
+- [x] [RTM-04] Criar registro unificado de modelos disponíveis — ler backlog/harness-implementation/epics/04-runtimes/RTM-04.md (depende: RTM-01, RTM-02, RTM-03)
       arquivos: harness/src/harness/runtimes/registry.py, harness/tests/unit/test_rtm_04.py
 - [ ] [EXC-02] Implementar minimização de contexto e proteção de dados sensíveis — ler backlog/harness-implementation/epics/05-execution/EXC-02.md (depende: EXC-01)
       arquivos: harness/src/harness/execution/minimize.py, harness/tests/unit/test_exc_02.py
