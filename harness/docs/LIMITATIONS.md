@@ -28,8 +28,7 @@
    validação funcional fica indisponível (fail closed), nunca executa no host.
 10. **E2E real**: apenas Ollama local foi verificado; CLIs comerciais, LM Studio, vLLM e o sandbox
     de container real não foram executados nesta execução.
-11. **CI**: o workflow vive em `harness/.github/workflows/` por ownership; o GitHub só o executa se
-    copiado para `.github/workflows/` na raiz.
+11. ~~**CI**~~: movido para `.github/workflows/ci.yml` na raiz (L4).
 12. **Lint**: os gates mínimos são `compileall` e `git diff --check`; não substituem análise
     estática completa (nenhum linter de terceiros foi adicionado para manter a suite sem downloads).
 13. **UI**: nenhuma interface (Wails ou outra) foi implementada; a bridge e `presentation_adapter`

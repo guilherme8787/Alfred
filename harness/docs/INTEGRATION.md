@@ -44,6 +44,6 @@ heurísticas viram `uncertain`.
 
 ## CI
 
-O workflow está em `harness/.github/workflows/ci.yml` (ownership da tarefa QLT-04). O GitHub só executa
-workflows em `.github/workflows/` na raiz do repositório: para ativar, o integrador copia/move o arquivo
-para a raiz em uma mudança revisada (a ação usa `working-directory: harness`).
+O workflow está em `.github/workflows/ci.yml`, na raiz do repositório. O job `harness` roda a
+suite com `working-directory: harness`; o job `ponte` roda os testes do `alfred.py`, das rotas do
+harness, das chaves, do custo e do controlador. Nenhum dos dois usa segredo ou GPU.

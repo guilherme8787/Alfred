@@ -1,0 +1,53 @@
+# CI offline: nenhum segredo, nenhuma GPU, nenhum provedor real. Os CLIs, o
+# Ollama e as APIs dos testes são falsos; os E2E reais são opt-in e não rodam aqui.
+name: ci-offline
+on:
+  push:
+    paths: ["harness/**", "alfred.py", "alfred_harness.py", "teste_*.py", "tools/**", ".github/workflows/**"]
+  pull_request:
+    paths: ["harness/**", "alfred.py", "alfred_harness.py", "teste_*.py", "tools/**", ".github/workflows/**"]
+permissions:
+  contents: read
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12"]
+    defaults:
+      run:
+        working-directory: harness
+    env:
+      PYTHONPATH: src
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Ferramentas de build (somente setuptools/wheel)
+        run: python -m pip install "setuptools>=61" wheel
+      - name: Suite offline do harness (sem provedores reais, rede externa ou GPU)
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Compilação
+        run: python -m compileall -q src
+      - name: Build wheel e sdist
+        run: |
+          python -c "from setuptools import build_meta as b; b.build_wheel('dist')"
+          python -c "from setuptools import build_meta as b; b.build_sdist('dist')"
+          ls -l dist
+  ponte:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ponte alfred, rotas do harness, chaves e custo (CLIs e APIs falsos)
+        run: python -m unittest teste_alfred teste_harness_http teste_chaves teste_custo -v
+      - name: Controlador de backlog
+        run: python tools/test_alfred_backlog.py
+      - name: Compilação
+        run: python -m compileall -q alfred.py alfred_harness.py tools

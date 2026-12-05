@@ -120,7 +120,7 @@ class DocsAndCiTest(unittest.TestCase):
         self.assertIn("40/40", self.read("docs/FINAL_ACCEPTANCE.md"))
 
     def test_ci_offline(self):
-        ci = self.read(".github/workflows/ci.yml")
+        ci = (ROOT.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("unittest discover -s tests -p 'test_*.py'", ci)
         self.assertIn("compileall", ci)
         self.assertIn("build_wheel", ci)
