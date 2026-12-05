@@ -627,6 +627,37 @@ class Memoria:
         return {"chamadas": c[0], "conversas": n, "custo_usd": None if sem else round(c[1], 6),
                 "custo_usd_conhecido": round(c[1], 6), "chamadas_sem_custo": sem}
 
+    def pasta_backups(self):
+        p = os.path.join(os.path.dirname(os.path.abspath(self.caminho)), "backups")
+        os.makedirs(p, mode=0o700, exist_ok=True)
+        os.chmod(p, 0o700)
+        return p
+
+    def backup(self):
+        """Cópia consistente (API de backup online do SQLite), 0600, com data no nome."""
+        destino = os.path.join(self.pasta_backups(), time.strftime("alfred-%Y%m%dT%H%M%S.db", time.gmtime()))
+        if os.path.exists(destino):
+            destino = destino[:-3] + f"-{uuid.uuid4().hex[:6]}.db"
+        os.close(os.open(destino, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600))
+        alvo = sqlite3.connect(destino)
+        try:
+            with self.lock:
+                self.db.backup(alvo)
+        finally:
+            alvo.close()
+        os.chmod(destino, 0o600)
+        return self.info_backup(destino)
+
+    @staticmethod
+    def info_backup(caminho):
+        st = os.stat(caminho)
+        return {"arquivo": os.path.basename(caminho), "caminho": caminho, "bytes": st.st_size, "criado": st.st_mtime}
+
+    def backups(self):
+        p = self.pasta_backups()
+        return sorted((self.info_backup(os.path.join(p, f)) for f in os.listdir(p) if f.endswith(".db")),
+                      key=lambda d: d["criado"], reverse=True)
+
     def agregado(self, desde=None, ate=None):
         """Por rota e provedor (G13: no período): chamadas, falhas, custo conhecido, sem custo e duração."""
         onde, args = [], []
@@ -1844,6 +1875,9 @@ class Handler(BaseHTTPRequestHandler):
         if rota == "/v1/jobs":
             self.listar_jobs()
             return
+        if rota == "/v1/backup":
+            self.rota_backup("GET")
+            return
         if rota.startswith(ROTA_HARNESS + "/") or rota in ROTAS_APP_GET or rota.startswith("/v1/config/"):
             self.rotas_app("GET", rota, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query))
             return
@@ -1901,6 +1935,8 @@ class Handler(BaseHTTPRequestHandler):
             self.run()
         elif rota == ROTA_HARNESS:
             self.harness_run()
+        elif rota == "/v1/backup":
+            self.rota_backup("POST")
         elif rota.startswith(ROTA_HARNESS + "/") or rota.startswith("/v1/config/") or rota in ROTAS_APP_POST:
             self.rotas_app("POST", rota, {})
         elif rota.startswith(ROTA_ESCOLHAS):
@@ -2168,6 +2204,19 @@ class Handler(BaseHTTPRequestHandler):
         n = self.ponte.promover(t)
         log(f"{ROTA_HARNESS} {rid} virou agendamento {t.id} ({n} ticket(s))")
         self.responder(202, self.corpo_ticket(t, self.ponte))
+
+    def rota_backup(self, metodo):
+        """Backup do histórico SQLite (a restauração é do app: para o sidecar e troca o arquivo)."""
+        if not self.harness_liberado():
+            return
+        m = self.ponte.memoria
+        if m is None:
+            self.erro(409, "histórico desligado: nada para copiar", tipo="setup_required")
+            return
+        if metodo == "POST":
+            self.responder(200, {"object": "alfred.backup", **m.backup()})
+        else:
+            self.responder(200, {"object": "list", "data": m.backups(), "banco": m.caminho})
 
     def listar_jobs(self):
         """G05: tickets em memória (não sobrevivem a restart; o resultado do harness, sim)."""
@@ -2961,6 +3010,17 @@ def main(argv=None, parar=None):
     parar = parar or threading.Event()
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *_: parar.set())
+    if os.getenv("ALFRED_SAIR_SEM_STDIN") == "1":
+        # sidecar do app: o processo pai segura o stdin; se ele morrer (mesmo por
+        # SIGKILL), o EOF chega aqui e o alfred encerra em vez de ficar órfão.
+        def vigiar_pai():
+            try:
+                while os.read(0, 4096):  # sem buffer: nada de lock na finalização
+                    pass
+            except (OSError, ValueError):
+                pass
+            parar.set()
+        threading.Thread(target=vigiar_pai, daemon=True).start()
     try:
         while not parar.wait(RETENTAR_S if pendentes else 3600):
             for host, porta in list(pendentes):

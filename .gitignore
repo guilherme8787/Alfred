@@ -10,3 +10,16 @@ alfred.conf.bak*
 .alfred/active-run.json
 
 .alfred/prepare.lock
+
+# app Electron (build e dados locais nunca versionados)
+app/node_modules/
+app/dist/
+app/dist-electron/
+app/release/
+app/sidecar-build/
+app/.venv-build/
+*.db
+*.db-wal
+*.db-shm
+*.AppImage
+*.deb

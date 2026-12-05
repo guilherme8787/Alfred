@@ -1,0 +1,75 @@
+// Allowlist do proxy IPC: o renderer só alcança estas rotas do sidecar.
+// /v1/eventos, /run, /v1/chat/completions e qualquer outra rota ficam de fora.
+
+const RID = "[A-Za-z0-9._:-]{1,128}";
+const CHOICE = "ch-[a-f0-9]{32}";
+const JOB = "[a-f0-9]{16}";
+const CONVERSA = "[A-Za-z0-9._-]{1,64}";
+const PERFIL = "[a-z0-9][a-z0-9_-]{0,39}";
+
+type Regra = { metodo: "GET" | "POST" | "PUT" | "DELETE"; rota: RegExp; consulta?: string[] };
+
+const r = (metodo: Regra["metodo"], padrao: string, consulta?: string[]): Regra => ({
+  metodo,
+  rota: new RegExp(`^${padrao}$`),
+  consulta,
+});
+
+const FILTROS = ["conversa", "rota", "provedor", "ok", "desde", "ate", "antes_de", "limite"];
+
+export const REGRAS: Regra[] = [
+  r("GET", "/healthz"),
+  r("GET", "/v1/models"),
+  r("GET", "/v1/config"),
+  r("PUT", "/v1/config"),
+  r("GET", "/v1/config/(perfis|auditoria)"),
+  r("POST", `/v1/config/perfis/${PERFIL}`),
+  r("GET", "/v1/harness/(presets|provedores|reservas|orcamento|decisoes|validadores|orcamento-diario|diagnostico)"),
+  r("GET", "/v1/harness/telemetria", ["desde", "ate"]),
+  r("POST", "/v1/harness/diagnostico"),
+  r("POST", "/v1/harness/orcamento-diario/aumento"),
+  r("POST", "/v1/harness/run"),
+  r("GET", `/v1/harness/run/${RID}`),
+  r("POST", `/v1/harness/run/${RID}/provar`),
+  r("GET", `/v1/harness/escolhas/${CHOICE}`),
+  r("POST", `/v1/harness/escolhas/${CHOICE}`),
+  r("DELETE", `/v1/harness/escolhas/${CHOICE}`),
+  r("GET", "/v1/jobs"),
+  r("GET", `/v1/jobs/${JOB}`),
+  r("DELETE", `/v1/jobs/${JOB}`),
+  r("GET", "/v1/backup"),
+  r("POST", "/v1/backup"),
+  r("GET", "/v1/historico", FILTROS),
+  r("GET", "/v1/conversas", ["limite"]),
+  r("GET", `/v1/conversas/${CONVERSA}`),
+  r("DELETE", `/v1/conversas/${CONVERSA}`),
+  r("GET", "/v1/exportar", FILTROS),
+  r("GET", "/v1/backlog/status", ["repo"]),
+  r("POST", "/v1/backlog/(iniciar|pausar|retomar|concluir)"),
+];
+
+export const LIMITE_CORPO = 8 * 1024 * 1024;
+
+/** Devolve o caminho normalizado (rota + consulta filtrada) ou null se não permitido. */
+export function permitido(metodo: unknown, alvo: unknown): string | null {
+  if (typeof metodo !== "string" || typeof alvo !== "string" || alvo.length > 2048) return null;
+  if (!alvo.startsWith("/") || alvo.startsWith("//") || alvo.includes("\\") || alvo.includes("#")) return null;
+  let url: URL;
+  try {
+    url = new URL(alvo, "http://127.0.0.1");
+  } catch {
+    return null;
+  }
+  if (url.host !== "127.0.0.1") return null;
+  const rota = url.pathname;
+  if (rota.includes("..") || rota.includes("%")) return null;
+  const regra = REGRAS.find((x) => x.metodo === metodo && x.rota.test(rota));
+  if (!regra) return null;
+  const consulta = new URLSearchParams();
+  for (const [k, v] of url.searchParams) {
+    if (!regra.consulta?.includes(k) || v.length > 256) return null;
+    consulta.append(k, v);
+  }
+  const q = consulta.toString();
+  return q ? `${rota}?${q}` : rota;
+}

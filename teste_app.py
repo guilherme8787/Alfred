@@ -170,6 +170,20 @@ TESTE_OK = {"nome": "test_soma.py", "conteudo": "import unittest\nfrom artefato 
 TESTE_RUIM = {"nome": "test_soma.py", "conteudo": "# FALHA\nimport unittest\n"}
 
 
+class Backup(BaseHarness):
+    def test_backup_consistente_0600(self):
+        self.sobe()
+        self.claude.queue({"kind": "ok", "text": "{}"})
+        self.run_(rid="b1")
+        st, b, _ = self.pedir("POST", "/v1/backup", {})
+        self.assertEqual(st, 200)
+        self.assertEqual(oct(os.stat(b["caminho"]).st_mode & 0o777), "0o600")
+        import sqlite3
+        n = sqlite3.connect(b["caminho"]).execute("SELECT COUNT(*) FROM chamadas").fetchone()[0]
+        self.assertEqual(n, 1)
+        self.assertEqual([x["arquivo"] for x in self.pedir("GET", "/v1/backup")[1]["data"]], [b["arquivo"]])
+
+
 class T8Sandbox(BaseHarness):
     def preparar(self, politica):
         self.sobe()

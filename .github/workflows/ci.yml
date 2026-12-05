@@ -53,3 +53,24 @@ jobs:
           python tools/test_backlog_generico.py
       - name: Compilação
         run: python -m compileall -q alfred.py alfred_harness.py alfred_config.py alfred_eventos.py tools
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Dependências (lockfile)
+        run: npm ci
+      - name: Tipos
+        run: npm run typecheck
+      - name: Build (main, preload e renderer)
+        run: npm run build
+      - name: T10 — smoke do Electron com fakes (sem chamada real)
+        run: xvfb-run -a npm run smoke

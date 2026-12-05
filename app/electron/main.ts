@@ -1,0 +1,475 @@
+// Processo principal do Alfred: janela segura, sidecar supervisionado, proxy IPC
+// com allowlist, SSE -> bandeja/notificações, backup/restauração e atualização.
+import {
+  app, BrowserWindow, clipboard, dialog, ipcMain, IpcMainInvokeEvent, Menu, nativeImage,
+  Notification, protocol, safeStorage, session, shell, Tray,
+} from "electron";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { LIMITE_CORPO, permitido } from "./allowlist";
+import { Sidecar } from "./sidecar";
+
+const TESTE = process.env.ALFRED_APP_TESTE === "1";
+const ESCONDIDO = TESTE || process.argv.includes("--hidden");
+if (process.env.ALFRED_APP_USERDATA) app.setPath("userData", path.resolve(process.env.ALFRED_APP_USERDATA));
+const DADOS = app.getPath("userData");
+const ORIGEM = "app://alfred";
+const CHAVES_API = ["ALFRED_ANTHROPIC_KEY", "ALFRED_OPENAI_KEY", "ALFRED_OPENROUTER_KEY", "HARNESS_BRIDGE_AUTH_SECRET"];
+const TIPOS: Record<string, string> = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json",
+};
+const RE_BACKUP = /^[A-Za-z0-9._-]{1,100}\.db$/;
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false } },
+]);
+
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0);
+}
+app.disableHardwareAcceleration();
+
+let janela: BrowserWindow | null = null;
+let bandeja: Tray | null = null;
+let saindo = false;
+let pararEventos: (() => void) | null = null;
+let decisoesPendentes = 0;
+const notificacoes: { tipo: string; titulo: string; em: number }[] = [];
+let atualizacao: { estado: string; versao?: string; erro?: string; progresso?: number } = { estado: "desligada" };
+
+// ---------------------------------------------------------------- cofre e chaves
+const cofre = {
+  disponivel: () => safeStorage.isEncryptionAvailable(),
+  cifrar: (s: string) => safeStorage.encryptString(s),
+  decifrar: (b: Buffer) => safeStorage.decryptString(b),
+};
+
+function lerChaves(): Record<string, string> {
+  const arq = path.join(DADOS, "chaves.bin");
+  if (!cofre.disponivel() || !fs.existsSync(arq)) return {};
+  try {
+    const d = JSON.parse(cofre.decifrar(fs.readFileSync(arq)));
+    return Object.fromEntries(Object.entries(d).filter(([k, v]) => CHAVES_API.includes(k) && typeof v === "string")) as
+      Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function gravarChaves(c: Record<string, string>) {
+  const arq = path.join(DADOS, "chaves.bin");
+  fs.writeFileSync(arq + ".tmp", cofre.cifrar(JSON.stringify(c)), { mode: 0o600 });
+  fs.renameSync(arq + ".tmp", arq);
+}
+
+// ---------------------------------------------------------------- sidecar
+function comandoSidecar() {
+  const exe = process.env.ALFRED_APP_SIDECAR;
+  if (exe) return { exe, args: [], cwd: path.dirname(exe) };
+  if (app.isPackaged) {
+    const dir = path.join(process.resourcesPath, "sidecar", "alfred-sidecar");
+    return { exe: path.join(dir, "alfred-sidecar"), args: [], cwd: dir };
+  }
+  const raiz = path.resolve(app.getAppPath(), "..");
+  return { exe: process.env.ALFRED_APP_PYTHON || "python3", args: ["-u", path.join(raiz, "alfred.py")], cwd: raiz };
+}
+
+const sidecar = new Sidecar(DADOS, comandoSidecar, cofre, lerChaves);
+
+function enviar(canal: string, dados: unknown) {
+  if (janela && !janela.isDestroyed()) janela.webContents.send(canal, dados);
+}
+
+function notificar(tipo: string, titulo: string, corpo: string) {
+  notificacoes.push({ tipo, titulo, em: Date.now() });
+  if (notificacoes.length > 50) notificacoes.shift();
+  if (TESTE || !Notification.isSupported()) return;
+  if (janela?.isVisible() && janela.isFocused()) return;
+  const n = new Notification({ title: titulo, body: corpo, silent: false });
+  n.on("click", () => mostrar(tipo === "decisao_nova" ? "decisoes" : tipo === "ticket_pronto" ? "jobs" : undefined));
+  n.show();
+}
+
+async function atualizarDecisoes() {
+  try {
+    const r = await sidecar.pedir("GET", "/v1/harness/decisoes", undefined, undefined, 5000);
+    if (r.status === 200) decisoesPendentes = (r.corpo?.data ?? []).length;
+  } catch {
+    /* fora do ar */
+  }
+  montarBandeja();
+}
+
+function aoEvento(tipo: string, dados: any) {
+  enviar("app:evento", { tipo, dados });
+  if (tipo === "decisao_nova") {
+    notificar(tipo, "Alfred: decisão pendente", "Um provedor recusou. Escolha o que fazer na Caixa de decisões.");
+    atualizarDecisoes();
+  } else if (tipo === "ticket_pronto") {
+    notificar(tipo, "Alfred: consulta pronta", dados?.ok ? "O trabalho terminou." : "O trabalho terminou com erro.");
+  } else if (tipo === "orcamento_alerta") {
+    const lim = Number(dados?.limiar ?? 0);
+    notificar(tipo, `Alfred: orçamento diário em ${lim}%`,
+      lim >= 100 ? "Novas chamadas estão bloqueadas até aumentar o teto." : "Perto do teto diário.");
+  }
+}
+
+sidecar.on("estado", (e) => {
+  enviar("app:sidecar", e);
+  montarBandeja();
+});
+sidecar.on("reiniciado", (d) => {
+  enviar("app:evento", { tipo: "sidecar_reiniciado", dados: d });
+  if (d?.motivo === "queda") notificar("sidecar_reiniciado", "Alfred reiniciado", "O serviço local caiu e foi reiniciado.");
+});
+
+async function jobsAtivos(): Promise<number> {
+  try {
+    const r = await sidecar.pedir("GET", "/v1/jobs", undefined, undefined, 5000);
+    return (r.corpo?.data ?? []).filter((j: any) => j.status === "executando").length;
+  } catch {
+    return 0;
+  }
+}
+
+// ---------------------------------------------------------------- janela e bandeja
+function icone() {
+  const base = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "build");
+  const p = path.join(base, "icon.png");
+  return fs.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
+}
+
+function mostrar(tela?: string) {
+  if (!janela) criarJanela();
+  if (!TESTE) janela!.show();
+  janela!.focus();
+  if (tela) enviar("app:navegar", tela);
+}
+
+function montarBandeja() {
+  if (!bandeja) return;
+  const e = sidecar.estado;
+  const status = e.fase === "rodando" ? "rodando" : e.fase;
+  bandeja.setToolTip(`Alfred — ${status}${decisoesPendentes ? ` · ${decisoesPendentes} decisão(ões)` : ""}`);
+  bandeja.setContextMenu(Menu.buildFromTemplate([
+    { label: "Abrir Alfred", click: () => mostrar() },
+    { label: `Decisões pendentes: ${decisoesPendentes}`, click: () => mostrar("decisoes") },
+    { label: `Serviço local: ${status}`, enabled: false },
+    { type: "separator" },
+    { label: "Sair", click: () => sairComAviso() },
+  ]));
+}
+
+function criarJanela() {
+  janela = new BrowserWindow({
+    width: 1280, height: 820, minWidth: 960, minHeight: 600, show: false, title: "Alfred", icon: icone(),
+    backgroundColor: "#0f1115",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
+      allowRunningInsecureContent: false, spellcheck: false, devTools: !app.isPackaged || TESTE,
+    },
+  });
+  janela.removeMenu();
+  janela.on("close", (ev) => {
+    if (!saindo) {
+      ev.preventDefault();
+      janela?.hide();
+    }
+  });
+  janela.once("ready-to-show", () => {
+    if (!ESCONDIDO) janela?.show();
+  });
+  janela.loadURL(`${ORIGEM}/index.html`);
+}
+
+async function sair(forcar: boolean): Promise<{ ok: boolean; jobs?: number }> {
+  const n = await jobsAtivos();
+  if (n > 0 && !forcar) return { ok: false, jobs: n };
+  saindo = true;
+  pararEventos?.();
+  await sidecar.parar();
+  bandeja?.destroy();
+  app.exit(0);
+  return { ok: true };
+}
+
+async function sairComAviso() {
+  const n = await jobsAtivos();
+  if (n > 0) {
+    const r = await dialog.showMessageBox({
+      type: "warning", buttons: ["Cancelar", "Sair mesmo assim"], defaultId: 0, cancelId: 0,
+      message: `Há ${n} trabalho(s) em andamento.`,
+      detail: "Sair encerra o serviço local e cancela esses trabalhos. Resultados já gravados continuam no histórico.",
+    });
+    if (r.response !== 1) return;
+  }
+  await sair(true);
+}
+
+// ---------------------------------------------------------------- autostart
+const ARQ_AUTOSTART = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "autostart",
+  "alfred.desktop");
+
+function autostart(ligar?: boolean): boolean {
+  if (typeof ligar === "boolean") {
+    if (ligar) {
+      const exe = process.env.APPIMAGE || process.execPath;
+      fs.mkdirSync(path.dirname(ARQ_AUTOSTART), { recursive: true });
+      fs.writeFileSync(ARQ_AUTOSTART, ["[Desktop Entry]", "Type=Application", "Name=Alfred",
+        `Exec="${exe.replace(/"/g, "")}" --hidden`, "X-GNOME-Autostart-enabled=true", "Terminal=false", ""].join("\n"),
+        { mode: 0o644 });
+    } else if (fs.existsSync(ARQ_AUTOSTART)) {
+      fs.unlinkSync(ARQ_AUTOSTART);
+    }
+  }
+  return fs.existsSync(ARQ_AUTOSTART);
+}
+
+// ---------------------------------------------------------------- backup e restauração
+async function restaurar(arquivo: string, forcar: boolean) {
+  if (!RE_BACKUP.test(arquivo)) throw new Error("nome de backup inválido");
+  const origem = path.join(sidecar.pastas.backups, arquivo);
+  if (path.dirname(origem) !== sidecar.pastas.backups || !fs.existsSync(origem)) throw new Error("backup não existe");
+  if (fs.readFileSync(origem).subarray(0, 16).toString("latin1") !== "SQLite format 3\u0000") {
+    throw new Error("o arquivo não é um banco SQLite");
+  }
+  const n = await jobsAtivos();
+  if (n > 0 && !forcar) return { ok: false, jobs: n };
+  await sidecar.parar();
+  const db = sidecar.pastas.db;
+  const carimbo = new Date().toISOString().replace(/[:.]/g, "").slice(0, 15);
+  let seguranca: string | null = null;
+  if (fs.existsSync(db)) {
+    seguranca = path.join(sidecar.pastas.backups, `antes-de-restaurar-${carimbo}.db`);
+    fs.copyFileSync(db, seguranca);
+    fs.chmodSync(seguranca, 0o600);
+  }
+  for (const suf of ["-wal", "-shm"]) if (fs.existsSync(db + suf)) fs.unlinkSync(db + suf);
+  fs.copyFileSync(origem, db);
+  fs.chmodSync(db, 0o600);
+  await sidecar.iniciar();
+  return { ok: true, seguranca: seguranca ? path.basename(seguranca) : null };
+}
+
+async function importarBackup() {
+  const r = await dialog.showOpenDialog({ title: "Importar backup do Alfred", properties: ["openFile"],
+    filters: [{ name: "SQLite", extensions: ["db", "sqlite", "sqlite3"] }] });
+  if (r.canceled || !r.filePaths[0]) return { ok: false };
+  const f = r.filePaths[0];
+  const cab = Buffer.alloc(16);
+  const fd = fs.openSync(f, "r");
+  fs.readSync(fd, cab, 0, 16, 0);
+  fs.closeSync(fd);
+  if (cab.toString("latin1") !== "SQLite format 3\u0000") throw new Error("o arquivo não é um banco SQLite");
+  const nome = `importado-${new Date().toISOString().replace(/[:.]/g, "").slice(0, 15)}.db`;
+  const destino = path.join(sidecar.pastas.backups, nome);
+  fs.copyFileSync(f, destino);
+  fs.chmodSync(destino, 0o600);
+  return { ok: true, arquivo: nome };
+}
+
+// ---------------------------------------------------------------- atualização
+async function configurarAtualizacao() {
+  if (!app.isPackaged || process.env.ALFRED_APP_SEM_ATUALIZACAO === "1") return;
+  if (!process.env.APPIMAGE) {
+    atualizacao = { estado: "manual", erro: "instalação .deb: atualize baixando o pacote novo da página de releases" };
+    return;
+  }
+  const { autoUpdater } = await import("electron-updater");
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowDowngrade = false;
+  autoUpdater.allowPrerelease = false;
+  if (process.env.ALFRED_APP_UPDATE_URL) {
+    autoUpdater.setFeedURL({ provider: "generic", url: process.env.ALFRED_APP_UPDATE_URL });
+  }
+  const mudar = (a: typeof atualizacao) => {
+    atualizacao = a;
+    enviar("app:atualizacao", a);
+  };
+  autoUpdater.on("checking-for-update", () => mudar({ estado: "verificando" }));
+  autoUpdater.on("update-not-available", () => mudar({ estado: "atual" }));
+  autoUpdater.on("update-available", (i) => mudar({ estado: "baixando", versao: i.version }));
+  autoUpdater.on("download-progress", (p) => mudar({ ...atualizacao, estado: "baixando", progresso: Math.round(p.percent) }));
+  autoUpdater.on("update-downloaded", (i) => {
+    mudar({ estado: "pronta", versao: i.version });
+    notificar("atualizacao", "Alfred: atualização pronta", `Versão ${i.version} será aplicada ao reiniciar.`);
+  });
+  autoUpdater.on("error", (e) => mudar({ estado: "erro", erro: String(e?.message || e).slice(0, 300) }));
+  ipcMain.removeHandler("app:atualizacao:instalar");
+  ipcMain.handle("app:atualizacao:instalar", async (e) => {
+    if (!remetenteValido(e)) throw new Error("remetente inválido");
+    if (atualizacao.estado !== "pronta") return { ok: false };
+    saindo = true;
+    pararEventos?.();
+    await sidecar.parar();
+    autoUpdater.quitAndInstall(true, true);
+    return { ok: true };
+  });
+  ipcMain.removeHandler("app:atualizacao:verificar");
+  ipcMain.handle("app:atualizacao:verificar", async (e) => {
+    if (!remetenteValido(e)) throw new Error("remetente inválido");
+    await autoUpdater.checkForUpdates().catch(() => null);
+    return atualizacao;
+  });
+  setTimeout(() => autoUpdater.checkForUpdates().catch(() => null), 5000);
+}
+
+// ---------------------------------------------------------------- IPC
+function remetenteValido(e: IpcMainInvokeEvent): boolean {
+  const url = e.senderFrame?.url ?? "";
+  return !!janela && e.sender === janela.webContents && e.senderFrame === janela.webContents.mainFrame &&
+    url.startsWith(`${ORIGEM}/`);
+}
+
+function tratar(canal: string, f: (...a: any[]) => any) {
+  ipcMain.handle(canal, async (e, ...a) => {
+    if (!remetenteValido(e)) throw new Error("remetente inválido");
+    return f(...a);
+  });
+}
+
+function registrarIpc() {
+  tratar("alfred:pedir", async (metodo: unknown, rota: unknown, corpo: unknown) => {
+    const alvo = permitido(metodo, rota);
+    if (!alvo) return { status: 403, corpo: { error: { message: "rota fora da allowlist do app", type: "permission_error" } } };
+    if (corpo !== undefined && corpo !== null) {
+      const tam = Buffer.byteLength(JSON.stringify(corpo));
+      if (tam > LIMITE_CORPO) return { status: 413, corpo: { error: { message: "pedido grande demais", type: "invalid_request_error" } } };
+    }
+    if (!sidecar.rodando()) {
+      return { status: 0, corpo: { error: { message: sidecar.estado.erro || "o serviço local não está rodando", type: "conexao" } } };
+    }
+    try {
+      return await sidecar.pedir(metodo as string, alvo, corpo ?? undefined);
+    } catch (err) {
+      return { status: 0, corpo: { error: { message: (err as Error).message, type: "conexao" } } };
+    }
+  });
+  tratar("app:estado", async () => {
+    const chaves = lerChaves();
+    return {
+      sidecar: sidecar.estado,
+      versao: app.getVersion(),
+      dados: DADOS,
+      empacotado: app.isPackaged,
+      teste: TESTE,
+      cofre: cofre.disponivel(),
+      chaves: Object.fromEntries(CHAVES_API.map((k) => [k, !!chaves[k]])),
+      autostart: autostart(),
+      atualizacao,
+      decisoes: decisoesPendentes,
+      notificacoes: TESTE ? notificacoes : [],
+    };
+  });
+  tratar("app:reiniciar", async (forcar: unknown) => {
+    const n = await jobsAtivos();
+    if (n > 0 && forcar !== true) return { ok: false, jobs: n };
+    await sidecar.reiniciar();
+    return { ok: sidecar.rodando() };
+  });
+  tratar("app:sair", async (forcar: unknown) => sair(forcar === true));
+  tratar("app:esconder", async () => {
+    janela?.close();
+    return { ok: true, visivel: !!janela?.isVisible(), sidecar: sidecar.estado.fase };
+  });
+  tratar("app:token:copiar", async () => {
+    const t = sidecar.tokenInterno();
+    clipboard.writeText(t);
+    setTimeout(() => {
+      if (clipboard.readText() === t) clipboard.clear();
+    }, 60_000);
+    return { ok: true, limpaEm: 60 };
+  });
+  tratar("app:endereco", async () => ({ porta: sidecar.estado.porta, base: sidecar.estado.porta ? `http://127.0.0.1:${sidecar.estado.porta}` : null }));
+  tratar("app:chaves:definir", async (nome: unknown, valor: unknown) => {
+    if (typeof nome !== "string" || !CHAVES_API.includes(nome)) throw new Error("chave desconhecida");
+    if (typeof valor !== "string" || valor.length > 4096 || /[\r\n\0]/.test(valor)) throw new Error("valor inválido");
+    if (!cofre.disponivel()) throw new Error("cofre do sistema indisponível: a chave não pode ser guardada com segurança");
+    const c = lerChaves();
+    if (valor) c[nome] = valor;
+    else delete c[nome];
+    gravarChaves(c);
+    return { ok: true, reiniciar: true };
+  });
+  tratar("app:autostart", async (ligar: unknown) => ({ ligado: autostart(ligar === true) }));
+  tratar("app:backup:restaurar", async (arquivo: unknown, forcar: unknown) => restaurar(String(arquivo), forcar === true));
+  tratar("app:backup:importar", async () => importarBackup());
+  tratar("app:backup:pasta", async () => {
+    await shell.openPath(sidecar.pastas.backups);
+    return { ok: true };
+  });
+  tratar("app:registro", async () => sidecar.registro());
+  tratar("app:copiar", async (texto: unknown) => {
+    if (typeof texto !== "string" || texto.length > 200_000) throw new Error("texto inválido");
+    clipboard.writeText(texto);
+    return { ok: true };
+  });
+  tratar("app:atualizacao:verificar", async () => atualizacao);
+  tratar("app:atualizacao:instalar", async () => ({ ok: false }));
+}
+
+// ---------------------------------------------------------------- ciclo de vida
+app.on("second-instance", () => mostrar());
+app.on("window-all-closed", () => {
+  /* fica na bandeja */
+});
+app.on("before-quit", () => {
+  saindo = true;
+});
+app.on("web-contents-created", (_e, wc) => {
+  wc.on("will-navigate", (ev, url) => {
+    if (!url.startsWith(`${ORIGEM}/`)) ev.preventDefault();
+  });
+  wc.on("will-attach-webview", (ev) => ev.preventDefault());
+  wc.setWindowOpenHandler(() => ({ action: "deny" }));
+});
+
+app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null);
+  const raiz = path.join(__dirname, "..", "dist");
+  protocol.handle("app", (req) => {
+    const u = new URL(req.url);
+    if (u.host !== "alfred") return new Response("não encontrado", { status: 404 });
+    const rel = decodeURIComponent(u.pathname).replace(/^\/+/, "") || "index.html";
+    const alvo = path.resolve(raiz, rel);
+    if (!alvo.startsWith(raiz + path.sep) || !fs.existsSync(alvo)) return new Response("não encontrado", { status: 404 });
+    const tipo = TIPOS[path.extname(alvo)] ?? "application/octet-stream";
+    return new Response(fs.readFileSync(alvo), { status: 200, headers: { "Content-Type": tipo } });
+  });
+  session.defaultSession.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  session.defaultSession.webRequest.onBeforeRequest((det, cb) => {
+    const ok = det.url.startsWith(`${ORIGEM}/`) || det.url.startsWith("devtools://") || det.url.startsWith("data:");
+    cb({ cancel: !ok });
+  });
+  session.defaultSession.webRequest.onHeadersReceived((det, cb) => {
+    cb({
+      responseHeaders: {
+        ...det.responseHeaders,
+        "Content-Security-Policy": ["default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+          "font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"],
+        "X-Content-Type-Options": ["nosniff"],
+      },
+    });
+  });
+  registrarIpc();
+  bandeja = new Tray(icone().resize({ width: 22, height: 22 }));
+  bandeja.on("click", () => mostrar());
+  montarBandeja();
+  criarJanela();
+  await sidecar.iniciar().catch(() => null);
+  pararEventos = sidecar.assinarEventos(aoEvento);
+  sidecar.on("estado", (e) => {
+    if (e.fase === "rodando") atualizarDecisoes();
+  });
+  atualizarDecisoes();
+  configurarAtualizacao().catch(() => null);
+});
+
+process.on("SIGTERM", () => {
+  sair(true).catch(() => app.exit(0));
+});

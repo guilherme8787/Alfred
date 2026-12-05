@@ -34,3 +34,14 @@ preservar dados e compatibilidade → local antes de externo → consistência c
 | 27 | B3 | `GET /v1/harness/orcamento` sem `conversa` passa a listar as conversas (antes 400) | G20 |
 | 28 | B3 | Aumento do teto diário só aumenta (reduzir é pelas Configurações) e exige motivo, gravado em `auditoria.jsonl` | G25 com auditoria |
 | 29 | B3 | A bridge usa por padrão `ALFRED_HARNESS_ESTADO` ou `~/.local/share/alfred/harness` | G24 |
+| 30 | B4 | O renderer é servido por um protocolo próprio `app://alfred` (não `file://`), com CSP por cabeçalho e meta, bloqueio de qualquer requisição que não seja `app://`, permissões negadas e navegação/janelas novas barradas | CSP `'self'` funcional e "nenhum conteúdo remoto" |
+| 31 | B4 | Token: 32 bytes aleatórios, cifrado com `safeStorage` em `userData/token.bin`; sem cofre do sistema, vale só na sessão. O renderer nunca recebe o token; "Copiar token" é feito pelo processo principal e a área de transferência é limpa em 60 s | A1 |
+| 32 | B4 | Proxy IPC com allowlist por método + regex de rota + nomes de parâmetro de consulta; `/v1/eventos`, `/run` e `/v1/chat/completions` ficam fora; remetente validado (janela principal, frame principal, origem `app://alfred`) | A1 |
+| 33 | B4 | Chaves de API (`ALFRED_*_KEY`, `HARNESS_BRIDGE_AUTH_SECRET`) guardadas cifradas e passadas ao sidecar só pelo ambiente; a tela só vê "configurada/ausente" | segredo nunca volta para a tela |
+| 34 | B4 | O sidecar recebe o stdin como cano e encerra no EOF (`ALFRED_SAIR_SEM_STDIN=1`): se o app morrer até por SIGKILL, o alfred não fica órfão | "Sair encerra tudo" |
+| 35 | B4 | Até 5 quedas por minuto o sidecar é reiniciado com espera crescente; depois disso fica "falhou" com o motivo no Diagnóstico | evita laço de reinício |
+| 36 | B4 | Sair, reiniciar (troca de modo, harness, chaves) e restaurar backup perguntam antes quando há job "executando" | A1 e G27 |
+| 37 | B4 | Backup pela API de backup online do SQLite (`POST /v1/backup`, 0600, em `userData/backups`); restauração é do app: para o sidecar, guarda `antes-de-restaurar-<data>.db`, troca o banco, remove `-wal`/`-shm` e sobe de novo | dados preservados mesmo em restauração errada |
+| 38 | B4 | Autostart por `~/.config/autostart/alfred.desktop` com `--hidden`; desligado por padrão | A1 |
+| 39 | B4 | Notificações: decisão nova, ticket pronto, orçamento 80%/100%, sidecar reiniciado após queda; não aparecem com a janela em foco | A4 |
+| 40 | B4 | Fallback de polling a cada 15 s além do SSE, para o cabeçalho não depender só da conexão de eventos | robustez |
