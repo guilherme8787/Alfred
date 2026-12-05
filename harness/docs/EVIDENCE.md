@@ -88,3 +88,25 @@ Reproduzir: ver README (seção Testes). Falta de runtime/modelo significa "não
 | 3.12.3 (gates do controlador) | suite completa aprovada; build wheel/sdist e instalação em venv verificados |
 | 3.14 (local, sem setuptools) | 341 testes OK; 4 skips explícitos (2 E2E opt-in, 2 de empacotamento sem setuptools) |
 | 3.10 | **não verificado localmente** (exigiria download); coberto pela matriz do CI quando ativado |
+
+## Testes reais — branch `feat/fechar-lacunas-harness` (L5)
+
+Executado com `HARNESS_E2E=1 HARNESS_E2E_SANDBOX=1 HARNESS_E2E_FRONTIER=claude,codex
+HARNESS_E2E_CODEX_MODEL=gpt-6-luna HARNESS_E2E_OLLAMA_MODEL=dolphin-mistral:latest`.
+
+| Componente | Resultado |
+|---|---|
+| Claude Code CLI 2.1.332 (modelo padrão do CLI) | **passou**: artefato JSON; custo informado US$ 0,0378 (chamada real 1/10) |
+| Codex CLI 0.164.0, modelo `gpt-6-luna` | **passou**: artefato JSON; custo **desconhecido** (`null`) (chamada real 2/10) |
+| Ollama 0.35.0, `dolphin-mistral:latest` Q4_0 | **passou**: JSON válido |
+| Sandbox Docker 29.9.2 + `alpine:3.21` | **passou**: rede desligada (só `lo`; sem acesso a 1.1.1.1), `CapEff` 0, não-root, raiz somente leitura, sem socket do Docker, workspace legível, timeout mata o container |
+| LM Studio | **skip**: `http://127.0.0.1:1234/v1/models` sem resposta; sugestão (não executada): instalar LM Studio e `lms server start` |
+| vLLM | **skip**: `http://127.0.0.1:8000/v1/models` sem resposta; sugestão (não executada): `pip install vllm` e `vllm serve <modelo>` |
+| Podman | ausente (Docker usado) |
+
+Bugs reais encontrados por estes testes e corrigidos no mesmo commit:
+1. Timeout/cancelamento matava só o cliente `docker run`; o container seguia rodando. Agora cada
+   execução tem `--name`/`--label` e é encerrada com `kill` + `rm -f`.
+2. O container rodava como 65534 e não conseguia ler o workspace 0700/0600: a validação funcional
+   nunca funcionaria. Agora roda com o uid/gid (não-root) do dono do workspace; root no host vira 65534.
+3. A checagem de flags proibidas inspecionava também o comando executado dentro do container.

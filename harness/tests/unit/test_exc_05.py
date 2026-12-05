@@ -87,7 +87,7 @@ class IsolationTest(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "ok")
             argv = json.loads(log.read_text())["argv"]
         for flag in ("--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                     "--pids-limit=32", "--memory=256m", "--pull=never", "--user=65534:65534"):
+                     "--pids-limit=32", "--memory=256m", "--pull=never", f"--user={os.getuid()}:{os.getgid()}"):
             self.assertIn(flag, argv)
         self.assertFalse([a for a in argv if "privileged" in a or "docker.sock" in a or a == "--network=host"])
 

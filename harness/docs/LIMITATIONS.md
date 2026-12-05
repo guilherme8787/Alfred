@@ -26,8 +26,8 @@
    adequada a NFS nem a vários hosts.
 9. **Sandbox funcional** exige podman/docker e imagem já presentes (`--pull=never`); sem eles a
    validação funcional fica indisponível (fail closed), nunca executa no host.
-10. **E2E real**: apenas Ollama local foi verificado; CLIs comerciais, LM Studio, vLLM e o sandbox
-    de container real não foram executados nesta execução.
+10. **E2E real**: Claude CLI, Codex (`gpt-6-luna`), Ollama e sandbox Docker verificados (L5);
+    LM Studio e vLLM continuam não verificados (não instalados) e Podman não foi testado.
 11. ~~**CI**~~: movido para `.github/workflows/ci.yml` na raiz (L4).
 12. **Lint**: os gates mínimos são `compileall` e `git diff --check`; não substituem análise
     estática completa (nenhum linter de terceiros foi adicionado para manter a suite sem downloads).

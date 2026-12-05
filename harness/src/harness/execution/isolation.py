@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path, PurePosixPath
 from typing import Callable, List, Mapping, Optional, Sequence
 
@@ -185,26 +186,61 @@ class ContainerSandbox:
     def available(self) -> bool:
         return self.engine_path() is not None
 
-    def build_argv(self, workdir: str, argv: Sequence[str]) -> List[str]:
+    def build_argv(self, workdir: str, argv: Sequence[str], name: Optional[str] = None) -> List[str]:
         lim = self.limits
         cmd = [self.engine_path() or self.engine, "run", "--rm", "--pull=never", "--read-only",
+               f"--name={name or self.new_name()}", "--label=harness.sandbox=1",
                "--network=none" if not lim.network else "--network=slirp4netns",
                "--cap-drop=ALL", "--security-opt=no-new-privileges", f"--pids-limit={lim.pids}",
-               f"--memory={lim.memory_mib}m", f"--cpus={lim.cpus}", "--user=65534:65534",
+               f"--memory={lim.memory_mib}m", f"--cpus={lim.cpus}", f"--user={self.container_user()}",
+               *(["--userns=keep-id"] if os.path.basename(self.engine) == "podman" and os.getuid() != 0 else []),
                "--tmpfs=/tmp:rw,size=64m,mode=1777", "-v", f"{workdir}:/work:ro", "-w", "/work",
-               self.image, *argv]
-        assert_safe_container_argv(cmd)
-        return cmd
+               self.image]
+        assert_safe_container_argv(cmd)  # só as opções do engine; o comando roda DENTRO do container
+        return cmd + list(argv)
+
+    @staticmethod
+    def container_user() -> str:
+        """O uid/gid do dono do workspace (0700/0600), para o container conseguir ler
+        os arquivos sem abri-los a outros usuários do host. Root no host nunca vira
+        root no container: cai para nobody (65534)."""
+        uid, gid = os.getuid(), os.getgid()
+        return "65534:65534" if uid == 0 else f"{uid}:{gid}"
+
+    @staticmethod
+    def new_name() -> str:
+        return "harness-sbx-" + uuid.uuid4().hex[:16]
+
+    def stop(self, name: str) -> None:
+        """Encerra o container pelo nome. Matar só o cliente (`docker run`) deixaria
+        o container rodando depois do timeout ou do cancelamento."""
+        engine = self.engine_path() or self.engine
+        for args in (["kill", name], ["rm", "-f", name]):
+            try:
+                subprocess.run([engine, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=15)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
     def run(self, argv: Sequence[str], files: Mapping[str, bytes], *, deadline: float,
             cancel: CancelToken) -> ProcessResult:
         if not self.available():
             raise HarnessError.of(ErrorCode.SANDBOX_UNAVAILABLE, f"{self.engine} ausente; execução no host proibida")
         deadline = min(deadline, self.clock.monotonic() + self.limits.timeout_s)
-        with TempWorkspace() as ws:
-            ws.write(files)
-            return run_worker(self.build_argv(str(ws.path), argv), cwd=str(ws.path), deadline=deadline,
-                              cancel=cancel, max_output_bytes=self.limits.max_output_bytes, clock=self.clock)
+        name = self.new_name()
+        result: Optional[ProcessResult] = None
+        try:
+            with TempWorkspace() as ws:
+                ws.write(files)
+                if os.getuid() == 0:  # container como nobody: só leitura do workspace
+                    for path in [ws.path, *ws.path.rglob("*")]:
+                        os.chmod(path, 0o755 if path.is_dir() else 0o644)
+                result = run_worker(self.build_argv(str(ws.path), argv, name), cwd=str(ws.path), deadline=deadline,
+                                    cancel=cancel, max_output_bytes=self.limits.max_output_bytes, clock=self.clock)
+                return result
+        finally:
+            if result is None or result.timed_out or result.cancelled or result.truncated:
+                self.stop(name)
 
 
 __all__ = ["ExecutionLimits", "TempWorkspace", "run_worker", "UnavailableSandbox", "ContainerSandbox",
