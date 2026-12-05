@@ -97,7 +97,7 @@ consulta de teste.
   SQLite, estado do harness e backups (Configurações → Backup e restauração).
 - Atalhos: `Ctrl+N` nova consulta, `Ctrl+D` decisões, `Ctrl+J` jobs,
   `Ctrl+H` histórico, `Ctrl+,` configurações, `?` lista completa.
-- API para outros programas: tela **API e bridge** (copiar token por 60 s).
+- API para outros programas: tela **API e bridge** (copiar token com confirmação; limpo em 30 s).
 
 ### Compilar o app
 

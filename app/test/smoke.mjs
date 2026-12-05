@@ -111,8 +111,8 @@ try {
   await win.getByTestId("ir-decidir").click({ timeout: 30000 });
   await win.getByTestId("decisao-aberta").waitFor();
   await esperar(async () => (await ponte("estado")).notificacoes.some((n) => n.tipo === "decisao_nova"), 10000);
-  const nDec = await win.getByTestId("selo-decisoes").innerText();
-  if (!nDec.includes("1")) throw new Error("selo de decisões não mostrou 1: " + nDec);
+  await esperar(async () => (await win.getByTestId("selo-decisoes").innerText()).includes("1"), 15000)
+    .catch(async () => { throw new Error("selo de decisões não mostrou 1: " + await win.getByTestId("selo-decisoes").innerText()); });
   await win.getByTestId("alvo-codex-cli").check();
   if (!(await win.getByTestId("consultar-outra").isDisabled())) throw new Error("envio externo sem confirmação");
   await win.getByTestId("encerrar").click();

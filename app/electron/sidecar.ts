@@ -63,6 +63,7 @@ export class Sidecar extends EventEmitter {
   private parando = false;
   private quedas: number[] = [];
   private log: string[] = [];
+  private anunciou = false;
 
   constructor(
     private dados: string,
@@ -148,8 +149,17 @@ export class Sidecar extends EventEmitter {
     const p = spawn(exe, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: false });
     this.proc = p;
     p.stdin?.on("error", () => null);
-    p.stdout?.on("data", (b) => String(b).split("\n").filter(Boolean).forEach((l) => this.anotar(l)));
-    p.stderr?.on("data", (b) => String(b).split("\n").filter(Boolean).forEach((l) => this.anotar(l)));
+    // O token só é enviado depois que o PRÓPRIO filho anunciar que abriu a porta:
+    // outro processo local que disputasse a porta efêmera nunca recebe o token.
+    this.anunciou = false;
+    const linha = (l: string) => {
+      this.anotar(l);
+      if (this.proc !== p) return;
+      if (l.includes(`no ar em http://127.0.0.1:${porta} `) || l.endsWith(`no ar em http://127.0.0.1:${porta}`)) this.anunciou = true;
+      else if (l.includes(`127.0.0.1:${porta} já está em uso`) || l.includes(`127.0.0.1:${porta} indisponível`)) p.kill("SIGTERM");
+    };
+    p.stdout?.on("data", (b) => String(b).split("\n").filter(Boolean).forEach(linha));
+    p.stderr?.on("data", (b) => String(b).split("\n").filter(Boolean).forEach(linha));
     p.on("error", (e) => {
       this.anotar(`falha ao iniciar: ${e.message}`);
       this.mudar({ fase: "falhou", erro: `não foi possível iniciar o alfred: ${e.message}` });
@@ -186,6 +196,10 @@ export class Sidecar extends EventEmitter {
     const fim = Date.now() + prazo;
     while (Date.now() < fim) {
       if (!this.proc) throw new Error("processo terminou");
+      if (!this.anunciou) {
+        await new Promise((ok) => setTimeout(ok, 100));
+        continue;
+      }
       try {
         const r = await this.pedir("GET", "/healthz", undefined, porta, 2000);
         if (r.status === 200 && r.corpo?.ok) return r.corpo;

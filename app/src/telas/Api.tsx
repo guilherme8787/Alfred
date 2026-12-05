@@ -13,8 +13,8 @@ export default function Api() {
       <Cartao titulo="Endereço" id="api-endereco">
         <Kv itens={[["Base", <code>{base}</code>], ["Bind", "só loopback (127.0.0.1)"], ["Token", <OkNao ok={true} sim="configurado" />],
           ["Porta", "efêmera: muda a cada início do app"], ["Segredo HMAC da bridge", <OkNao ok={!!app?.chaves?.HARNESS_BRIDGE_AUTH_SECRET} sim="configurado" nao="ausente" />]]} />
-        <button className="sec" onClick={async () => { const r = await ponte().copiarToken(); aviso(`Token copiado; a área de transferência é limpa em ${r.limpaEm} s`); }}>Copiar token</button>
-        <p className="nota">O token é guardado cifrado pelo cofre do sistema. Copiar coloca na área de transferência por 60 s.</p>
+        <button className="sec" onClick={async () => { const r = await ponte().copiarToken(); if (r.ok) aviso(`Token copiado; a área de transferência é limpa em ${r.limpaEm} s`); }}>Copiar token</button>
+        <p className="nota">O token é guardado cifrado pelo cofre do sistema. Copiar pede confirmação e coloca na área de transferência por 30 s.</p>
       </Cartao>
       <Cartao titulo="Exemplos">
         <h4>Saúde (sem token: resposta mínima)</h4>

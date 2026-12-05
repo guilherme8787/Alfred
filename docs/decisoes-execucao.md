@@ -51,3 +51,5 @@ preservar dados e compatibilidade → local antes de externo → consistência c
 | 44 | B5 | Mantenedor do `.deb` com e-mail noreply do GitHub | nenhum e-mail pessoal no pacote |
 | 45 | B5 | Smoke real: o modelo local só é usado com memória declarada pelo operador (`estimated_memory_mib`) e sem requisito de contexto desconhecido; o primeiro uso real precisou declarar 4400 MiB para o dolphin-mistral — o app mostra o motivo em Modelos | regra de VRAM: tamanho em disco não basta |
 | 46 | B5/B6 | A revisão Codex (B6) roda antes de publicar a release, para publicar uma vez só; o teste de auto-update contra a release do GitHub roda depois da publicação | "republicar se mudou" sem republicar à toa |
+| 47 | B6 | Token só depois do anúncio de `bind` do próprio filho; feed de atualização alternativo só em teste e HTTPS fora do loopback; copiar token com confirmação nativa e limpeza em 30 s | achados 1–3 da revisão Codex |
+| 48 | B6 | Assinatura independente do manifesto de atualização: recusada por ora (sem suporte no Linux do electron-updater; exige gestão de chave). Confiança: TLS do GitHub + SHA-512 | pendência registrada em `docs/revisao-codex-luna-electron.md` |

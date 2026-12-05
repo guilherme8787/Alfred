@@ -285,8 +285,13 @@ async function configurarAtualizacao() {
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.allowDowngrade = false;
   autoUpdater.allowPrerelease = false;
-  if (process.env.ALFRED_APP_UPDATE_URL) {
-    autoUpdater.setFeedURL({ provider: "generic", url: process.env.ALFRED_APP_UPDATE_URL });
+  // Feed alternativo só para teste; fora do loopback, só HTTPS. O padrão é a release do GitHub (HTTPS).
+  const feed = process.env.ALFRED_APP_UPDATE_URL;
+  if (feed && TESTE) {
+    const u = new URL(feed);
+    const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && loopback)) throw new Error("feed de atualização precisa ser HTTPS");
+    autoUpdater.setFeedURL({ provider: "generic", url: feed });
   }
   const registro = path.join(DADOS, "atualizacao.log");
   const mudar = (a: typeof atualizacao) => {
@@ -386,12 +391,19 @@ function registrarIpc() {
     return { ok: true, visivel: !!janela?.isVisible(), sidecar: sidecar.estado.fase };
   });
   tratar("app:token:copiar", async () => {
+    // Confirmação nativa do processo principal: o renderer sozinho não consegue copiar o token.
+    const r = await dialog.showMessageBox(janela!, {
+      type: "warning", buttons: ["Cancelar", "Copiar token"], defaultId: 0, cancelId: 0,
+      message: "Copiar o token do Alfred para a área de transferência?",
+      detail: "Qualquer programa seu poderá ler a área de transferência nos próximos 30 segundos. Use só para configurar outro programa.",
+    });
+    if (r.response !== 1) return { ok: false, limpaEm: 0 };
     const t = sidecar.tokenInterno();
     clipboard.writeText(t);
     setTimeout(() => {
       if (clipboard.readText() === t) clipboard.clear();
-    }, 60_000);
-    return { ok: true, limpaEm: 60 };
+    }, 30_000);
+    return { ok: true, limpaEm: 30 };
   });
   tratar("app:endereco", async () => ({ porta: sidecar.estado.porta, base: sidecar.estado.porta ? `http://127.0.0.1:${sidecar.estado.porta}` : null }));
   tratar("app:chaves:definir", async (nome: unknown, valor: unknown) => {
