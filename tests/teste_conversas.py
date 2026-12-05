@@ -352,3 +352,31 @@ class MigracaoBackup(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class F1RaizTrocada(BaseConversas):
+    def test_raiz_trocada_por_symlink_nao_entra(self):
+        import shutil
+        self.sobe()
+        repo, p = self.projeto_com_repo()
+        segredo = Path(tempfile.mkdtemp(prefix="alfred-outra-"))
+        self.addCleanup(lambda: shutil.rmtree(segredo, ignore_errors=True))
+        (segredo / "x.py").write_text("def juros_compostos():\n    return 'DADO_DE_OUTRA_PASTA'\n")
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"projeto_id": p["id"]})
+        shutil.rmtree(repo)
+        os.symlink(segredo, repo)                      # o diretório cadastrado vira symlink para outra pasta
+        self.pedir("POST", f"/v1/projetos/{p['id']}/indexar", {})
+        time.sleep(0.5)
+        trechos = " ".join(r[0] for r in sqlite3.connect(self.db).execute("SELECT texto FROM trechos"))
+        self.assertNotIn("DADO_DE_OUTRA_PASTA", trechos)
+        st, pac, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/contexto",
+                                {"texto": "juros", "anexos": [str(repo / "x.py")]})
+        self.assertNotIn("DADO_DE_OUTRA_PASTA", pac["texto"])
+        self.assertTrue(any("trocado por symlink" in o["motivo"] for o in pac["omitidos"]))
+
+    def test_command_id_de_outra_acao_e_conflito(self):
+        self.sobe()
+        st, _, _ = self.pedir("POST", "/v1/projetos", {"nome": "A", "command_id": "mesmo-id"})
+        self.assertEqual(st, 201)
+        st, doc, _ = self.pedir("POST", "/v1/conversas", {"command_id": "mesmo-id"})
+        self.assertEqual(st, 409)

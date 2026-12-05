@@ -119,6 +119,20 @@ class TD6Escalacao(BaseSup):
         self.assertIn("use aspas triplas simples", self.claude.calls()[1]["stdin"])  # intervenção do usuário chegou
 
 
+class F1JulgamentoIncompleto(BaseSup):
+    def test_juiz_sem_criterios_nao_aprova(self):
+        self.preparar()
+        self.claude.queue(*[{"kind": "ok", "text": "qualquer"} for _ in range(3)])
+        self.codex.queue({"kind": "ok", "text": json.dumps({"aprovado": True, "criterios": [], "feedback": ""})},
+                         {"kind": "ok", "text": json.dumps({"aprovado": True, "feedback": "", "criterios": [
+                             {"criterio": CRITERIOS[0], "ok": True, "motivo": "ok"}]})})
+        s = self.supervisionar(max_rodadas=2)
+        s = self.esperar_estado(s["id"], "escalada")
+        self.assertEqual([r["veredito"] for r in s["rodadas"]], ["retrabalho", "retrabalho"])
+        self.assertEqual(len(s["rodadas"][0]["julgamento"]["incompleto"]), 3)
+        self.assertEqual(len(s["rodadas"][1]["julgamento"]["incompleto"]), 2)
+
+
 class TD6Privado(BaseSup):
     def test_modo_privado_so_local_e_juiz_mesmo_modelo_sinalizado(self):
         self.preparar()

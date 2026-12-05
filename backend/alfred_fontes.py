@@ -61,6 +61,15 @@ def resolver_diretorio(caminho, proibidos_extra=()):
     return real
 
 
+def raiz_valida(caminho, proibidos_extra=()):
+    """A raiz cadastrada ainda é ela mesma? Revalida proibidos e exige que o destino real não tenha mudado
+    (um diretório trocado por symlink depois do cadastro não entra em índice, contexto ou sandbox)."""
+    try:
+        return resolver_diretorio(caminho, proibidos_extra) == caminho
+    except ErroFonte:
+        return False
+
+
 def dentro(raiz, caminho):
     """True se `caminho` (resolvido) fica dentro de `raiz` (resolvida)."""
     r = os.path.realpath(raiz)
@@ -224,7 +233,8 @@ def ler_texto(raiz, rel):
     if not dentro(raiz, cam):
         return None
     try:
-        with open(cam, "rb") as f:
+        fd = os.open(cam, os.O_RDONLY | os.O_NOFOLLOW)  # symlink trocado entre a checagem e a abertura: recusa
+        with os.fdopen(fd, "rb") as f:
             dados = f.read(MAX_ARQUIVO + 1)
     except OSError:
         return None

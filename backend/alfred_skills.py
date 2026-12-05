@@ -111,7 +111,10 @@ class Catalogo:
                 iid = _id(escopo, raiz, rel)
                 vistos.add(iid)
                 ignorados = {k: meta[k] for k in meta if k in CAMPOS_IGNORADOS}
-                meta_reg = {"frontmatter": {k: v for k, v in meta.items() if k not in ("name", "description")},
+                # Frontmatter também passa pelo redator; campos com cara de credencial nem são guardados.
+                fm = {k: limpar(v)[0] for k, v in meta.items() if k not in ("name", "description")
+                      and not re.search(r"pass|senha|secret|token|key|credential|auth", k, re.I)}
+                meta_reg = {"frontmatter": fm,
                             "ignorados": sorted(ignorados), "redacoes": red}
                 with self.e.lock:
                     atual = self.e.db.execute("SELECT * FROM catalogo WHERE id=?", (iid,)).fetchone()

@@ -22,3 +22,9 @@ app/sidecar-build/
 app/.venv-build/
 *.AppImage
 *.deb
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm

@@ -505,7 +505,7 @@ class Estudio:
         agora = time.time()
         with self.lock:
             if comando:
-                feito = self._comando_feito(comando)
+                feito = self._comando_feito(comando, "criar_projeto")
                 if feito:
                     return feito
             self.db.execute("BEGIN")
@@ -654,11 +654,16 @@ class Estudio:
         return True
 
     # ----------------------------------------------------------- comandos
-    def _comando_feito(self, cid):
+    def _comando_feito(self, cid, tipo=None, alvo=None):
+        """Resposta já gravada para este command_id; o mesmo id usado em outra ação ou alvo é conflito."""
         if not RE_COMANDO.match(cid or ""):
             raise Erro(400, "command_id inválido (até 128 caracteres: letras, números, . _ : -)")
-        l = self.db.execute("SELECT resposta FROM comandos WHERE id=?", (cid,)).fetchone()
-        return _l(l[0]) if l else None
+        l = self.db.execute("SELECT tipo, alvo, resposta FROM comandos WHERE id=?", (cid,)).fetchone()
+        if l is None:
+            return None
+        if (tipo is not None and l["tipo"] != tipo) or (alvo is not None and l["alvo"] != alvo):
+            raise Erro(409, "command_id já usado em outra ação; gere um novo", "conflict")
+        return _l(l["resposta"])
 
     def _comando_gravar(self, cid, tipo, alvo, resposta):
         self.db.execute("INSERT OR IGNORE INTO comandos VALUES (?,?,?,?,?)", (cid, tipo, alvo, time.time(),
@@ -717,7 +722,7 @@ class Estudio:
         agora = time.time()
         with self.lock:
             if comando:
-                feito = self._comando_feito(comando)
+                feito = self._comando_feito(comando, "criar_conversa")
                 if feito:
                     return feito
             if pid:
@@ -1221,6 +1226,9 @@ class Estudio:
                 return {"ocupado": True}
             self._indexando[chave] = True
         try:
+            if not fontes.raiz_valida(raiz, self.proibidos):
+                return {"erro": "raiz inválida ou trocada por symlink desde o cadastro; nada indexado",
+                        "arquivos": 0}
             arquivos, omitidos = fontes.listar(raiz, globs)
             with self.lock:
                 atuais = {r["arquivo"]: r["hash"] for r in self.db.execute(
@@ -1333,8 +1341,12 @@ class Estudio:
                 "SELECT papel, conteudo FROM mensagens WHERE conversa_id=? ORDER BY id DESC LIMIT 20", (cid,))]
         escopo = c["escopo"]
         incluidos = [d for d in c["diretorios"] if d.get("incluido", True)]
+        trocados = [d for d in incluidos if not fontes.raiz_valida(d["caminho"], self.proibidos)]
+        incluidos = [d for d in incluidos if d not in trocados]
         raizes = [d["caminho"] for d in incluidos]
-        itens, omitidos = [], []
+        itens = []
+        omitidos = [{"tipo": "diretorio", "ref": d["caminho"], "titulo": d["caminho"],
+                     "motivo": "diretório inválido ou trocado por symlink desde o cadastro"} for d in trocados]
         restante = int(orcamento_tokens)
         redacoes = 0
 
@@ -1406,7 +1418,7 @@ class Estudio:
             por("arquivo", f"{raiz}/{rel}", rel, f"{rel}:\n{conteudo}", {"raiz": raiz, "arquivo": rel}, 3)
         # 4. Trechos do índice (só escopo da conversa, só raízes incluídas com indexação).
         _, idx_dirs = self.escopos_de_indice(cid)
-        idx_raizes = [d["caminho"] for d in idx_dirs]
+        idx_raizes = [d["caminho"] for d in idx_dirs if d["caminho"] in raizes]
         busca = recuperar or self.trechos_relevantes
         modo_busca = "fts5"
         achados = busca(escopo, idx_raizes, texto, 8)

@@ -223,6 +223,8 @@ class Agente:
         if problema is not None:
             raise Erro(503, f"sandbox indisponível: {problema['motivo']} — {problema['sugestao']}", "setup_required")
         p = self.principal(conv)
+        if not fontes.raiz_valida(p["caminho"], self.e.proibidos):
+            raise Erro(409, "diretório principal inválido ou trocado por symlink desde o cadastro", "conflict")
         raiz = self.raiz_de_trabalho(conv)
         arquivos = self.arquivos_para_sandbox(raiz, p["globs"])
         from harness.contracts.protocols import CancelToken
@@ -276,7 +278,7 @@ class Agente:
         if decisao not in ("aprovar_uma_vez", "aprovar_conversa", "recusar"):
             raise Erro(400, "decisao deve ser aprovar_uma_vez, aprovar_conversa ou recusar")
         with self.e.lock:
-            feito = self.e._comando_feito(cmd)
+            feito = self.e._comando_feito(cmd, "aprovacao", aid)
         if feito:
             return feito
         ap = self.aprovacao(aid)
@@ -740,7 +742,7 @@ class Agente:
         """Preparar (stage) ou reverter um trecho da worktree."""
         cmd = doc.get("command_id")
         with self.e.lock:
-            feito = self.e._comando_feito(cmd)
+            feito = self.e._comando_feito(cmd, "trecho", conv["id"])
         if feito:
             return feito
         wt = self.worktree(conv, criar=False)
@@ -855,7 +857,7 @@ class Agente:
             doc = corpo(h)
             cmd = doc.get("command_id")
             with self.e.lock:
-                feito = self.e._comando_feito(cmd)
+                feito = self.e._comando_feito(cmd, "terminal", cid)
             if feito:
                 return feito
             if self.permissao(conv, "executar_sandbox") == "negar":

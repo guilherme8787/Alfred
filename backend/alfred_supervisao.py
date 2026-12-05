@@ -234,10 +234,22 @@ class Supervisora:
             if not isinstance(doc, dict) or not isinstance(doc.get("aprovado"), bool):
                 doc = {"aprovado": False, "criterios": [], "feedback": "o juiz devolveu um julgamento inválido",
                        "invalido": True}
-            itens = doc.get("criterios") if isinstance(doc.get("criterios"), list) else []
-            # aprovação exige todos os critérios ok quando o juiz os lista
-            aprovado = doc["aprovado"] and all(bool(c.get("ok")) for c in itens if isinstance(c, dict))
-            falhos = [c for c in itens if isinstance(c, dict) and not c.get("ok")]
+            itens = [c for c in (doc.get("criterios") if isinstance(doc.get("criterios"), list) else [])
+                     if isinstance(c, dict)]
+            # Aprovação exige um resultado ok para CADA critério cadastrado (julgamento incompleto reprova).
+            def _n(x):
+                return " ".join(str(x or "").lower().split())
+            por_crit = {}
+            for c in itens:
+                por_crit.setdefault(_n(c.get("criterio")), []).append(c)
+            faltando = [c for c in s["criterios"] if len(por_crit.get(_n(c), [])) != 1]
+            aprovado = doc["aprovado"] and not faltando and all(bool(por_crit[_n(c)][0].get("ok"))
+                                                                 for c in s["criterios"])
+            falhos = [c for c in itens if not c.get("ok")]
+            if faltando:
+                doc["incompleto"] = faltando
+                falhos += [{"criterio": c, "ok": False, "motivo": "o juiz não avaliou (ou avaliou mais de uma vez)"}
+                           for c in faltando]
             feedback = str(doc.get("feedback") or "")[:2000]
             if falhos:
                 feedback += "\nCritérios não atendidos: " + "; ".join(f"{c.get('criterio')}: {c.get('motivo')}"
@@ -301,7 +313,7 @@ class Supervisora:
     def comando(self, sid, acao, doc):
         cmd = doc.get("command_id")
         with self.e.lock:
-            feito = self.e._comando_feito(cmd)
+            feito = self.e._comando_feito(cmd, f"supervisao:{acao}", sid)
         if feito:
             return feito
         s = self.supervisao(sid)

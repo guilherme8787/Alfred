@@ -85,12 +85,15 @@ class BaseRag(BaseConversas):
         st, self.conv, _ = self.pedir("POST", "/v1/conversas", {"projeto_id": self.proj["id"]})
 
     def indexar(self):
+        fim = time.time() + 20
+        while getattr(self.ponte, "estudio", None) is not None and self.ponte.estudio._indexando and time.time() < fim:
+            time.sleep(0.05)  # não começar com outra indexação ainda em curso
         antes = self.ultimo_indice()
         self.assertEqual(self.pedir("POST", f"/v1/projetos/{self.proj['id']}/indexar", {})[0], 202)
         fim = time.time() + 20
         while time.time() < fim:
             agora = self.ultimo_indice()
-            if agora and agora != antes:
+            if agora and agora != antes and not self.ponte.estudio._indexando:
                 return
             time.sleep(0.05)
         self.fail("indexação não terminou")
