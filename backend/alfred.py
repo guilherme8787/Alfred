@@ -69,7 +69,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from alfred_eventos import Barramento
 import alfred_conversas  # noqa: E402
 
-VERSAO = "2.0"
+VERSAO = "3.0"
 
 # O corpo de uma requisição do analista é grande — o contexto do mundo somado
 # aos achados chega a dezenas de KB — mas não é ilimitado: o `max_prompt_chars`
