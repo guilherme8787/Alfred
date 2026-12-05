@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# TE1 — reestruturação: base sem resíduo do projeto antigo, README do produto novo,
+# caminhos do build e do CI apontando para a estrutura nova.
+import json
+import os
+import re
+import subprocess
+import unittest
+
+
+def ler(rel):
+    with open(os.path.join(RAIZ, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+RAIZ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+RAIZ_PERMITIDA = {".github", ".gitignore", "AGENTS.md", "README.md", "app", "backend", "docs", "harness", "tests"}
+LEGADO = ("backlog/", "deploy/", "tools/", ".agents/", ".alfred/", "START.md", "TASKS.md", "executar-backlog.sh",
+          "iniciar.sh", "alfred.conf.exemplo", "docs/ux-harness.md", "docs/ux-blueprint.md",
+          "docs/ARQUITETURA-HARNESS.md", "docs/BACKLOG-INTEGRATION.md", "docs/REFUSAL-USER-CHOICE.md")
+
+
+def rastreados():
+    r = subprocess.run(["git", "ls-files"], cwd=RAIZ, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise unittest.SkipTest("fora de um repositório git: " + r.stderr.strip()[:200])
+    return [l for l in r.stdout.splitlines() if l]
+
+
+class Estrutura(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.arquivos = rastreados()
+
+    def test_raiz_minima(self):
+        raiz = {a.split("/", 1)[0] for a in self.arquivos}
+        self.assertEqual(raiz - RAIZ_PERMITIDA, set(), "item novo na raiz sem justificativa")
+
+    def test_sem_residuo_do_projeto_antigo(self):
+        sobras = [a for a in self.arquivos if any(a == l or a.startswith(l) for l in LEGADO)]
+        self.assertEqual(sobras, [])
+
+    def test_sem_licenca_banco_ou_segredo_versionado(self):
+        proibidos = [a for a in self.arquivos
+                     if re.search(r"(^|/)(LICENSE|COPYING)(\.|$)|\.db$|\.db-(wal|shm)$|(^|/)\.env|alfred\.conf$", a)]
+        self.assertEqual(proibidos, [])
+
+    def test_backend_e_testes_no_lugar(self):
+        for a in ("backend/alfred.py", "backend/alfred_harness.py", "backend/alfred_config.py",
+                  "backend/alfred_eventos.py", "backend/esteiras/alfred_backlog.py",
+                  "backend/esteiras/backlog_gate.py", "harness/pyproject.toml", "docs/logo.svg",
+                  "docs/decisoes-execucao.md", "docs/brief-novo-projeto.md"):
+            self.assertIn(a, self.arquivos)
+        self.assertFalse([a for a in self.arquivos if re.fullmatch(r"teste_[^/]+\.py", a)], "teste solto na raiz")
+
+    def test_readme_do_produto_novo(self):
+        txt = ler("README.md")
+        self.assertIn("docs/logo.svg", txt)
+        self.assertIn("Projetos", txt)
+        self.assertNotRegex(txt, r"(?i)\bponte\b|iniciar\.sh|alfred\.conf")
+
+    def test_build_e_ci_apontam_para_a_estrutura_nova(self):
+        sh = ler("app/build/build-sidecar.sh")
+        self.assertIn('$RAIZ/backend', sh)
+        self.assertIn('$RAIZ/backend/esteiras:esteiras', sh)
+        main = ler("app/electron/main.ts")
+        self.assertIn('"backend", "alfred.py"', main)
+        ci = ler(".github/workflows/ci.yml")
+        self.assertNotRegex(ci, r"\btools/")
+        self.assertIn("discover -s tests", ci)
+        pkg = json.loads(ler("app/package.json"))
+        self.assertEqual(pkg["build"]["extraResources"][0]["to"], "sidecar/alfred-sidecar")
+
+
+if __name__ == "__main__":
+    unittest.main()

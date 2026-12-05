@@ -53,3 +53,36 @@ preservar dados e compatibilidade → local antes de externo → consistência c
 | 46 | B5/B6 | A revisão Codex (B6) roda antes de publicar a release, para publicar uma vez só; o teste de auto-update contra a release do GitHub roda depois da publicação | "republicar se mudou" sem republicar à toa |
 | 47 | B6 | Token só depois do anúncio de `bind` do próprio filho; feed de atualização alternativo só em teste e HTTPS fora do loopback; copiar token com confirmação nativa e limpeza em 30 s | achados 1–3 da revisão Codex |
 | 48 | B6 | Assinatura independente do manifesto de atualização: recusada por ora (sem suporte no Linux do electron-updater; exige gestão de chave). Confiança: TLS do GitHub + SHA-512 | pendência registrada em `docs/revisao-codex-luna-electron.md` |
+
+## Fase nova — projeto conversacional no fork (brief em `docs/brief-novo-projeto.md`)
+
+### Parte 0 — inventário da raiz (tag `pre-reestruturacao` = `ec5937a`, antes de mover qualquer arquivo)
+
+Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver lacunas), controlador de backlog 1 + 2 OK, harness 371 OK (8 skips).
+
+| Item | Classe | Evidência | Destino |
+|---|---|---|---|
+| `alfred.py`, `alfred_harness.py`, `alfred_config.py`, `alfred_eventos.py` | preservar | servem o sidecar do app (`app/sidecar/alfred_sidecar.py`, `app/electron/main.ts`) e as rotas do harness; 142 testes | `backend/` |
+| `harness/src`, `harness/tests`, `harness/pyproject.toml`, `harness/README.md` | preservar | biblioteca do harness importada por `alfred_harness.py`; 371 testes | `harness/` (separado: pacote com wheel próprio no CI) |
+| `harness/docs/INTEGRATION.md`, `LIMITATIONS.md`, `SCHEMA_V2.md`, `harness/examples/` | preservar | descrevem a API e o schema que o backend usa (bridge HMAC, G24) | `harness/` |
+| `harness/docs/EVIDENCE.md`, `FINAL_ACCEPTANCE.md` | remover | evidência de aceite do backlog antigo de 40 tarefas | removidos (ficam na tag) |
+| `tools/alfred_backlog.py`, `tools/backlog_gate.py` | adaptar | usados pelas Esteiras (G28, `alfred_harness.py:828`) | `backend/esteiras/`; padrões genéricos (pacote `backlog/`, cópia só de `AGENTS.md`, `ALFRED.md`, `TASKS.md`, `.agents/`, pacote) |
+| `tools/test_backlog_generico.py` | preservar | testa as esteiras num repositório qualquer | `tests/teste_esteiras.py` |
+| `tools/test_alfred_backlog.py` | remover | só exercita o pacote `backlog/harness-implementation` do projeto antigo; a cobertura genérica (gates, concluir com revisão, testes vermelhos barram) continua em `teste_esteiras.py` e `teste_app.py` (pausar/retomar/concluir pela API) | removido (fica na tag) |
+| `teste_*.py` (6) | preservar | baseline de segurança, idempotência, orçamento, sandbox | `tests/` |
+| `app/` | preservar | Electron + sidecar; T10/T11 | `app/` (dev aponta para `backend/alfred.py`; PyInstaller usa `backend/` e `backend/esteiras`) |
+| `.github/workflows/ci.yml` | adaptar | — | jobs `harness`, `backend` (`unittest discover -s tests`), `app` |
+| `docs/logo.svg`, `docs/decisoes-execucao.md`, `docs/revisao-codex-luna*.md` | preservar | exigidos pelo brief | `docs/` |
+| `docs/ux-harness.md`, `docs/ux-blueprint.md`, `docs/ARQUITETURA-HARNESS.md`, `docs/BACKLOG-INTEGRATION.md`, `docs/REFUSAL-USER-CHOICE.md` | remover | especificações do projeto antigo; as regras ainda vigentes (recusa → escolha explícita, política bloqueada sem override, VRAM) foram consolidadas em `docs/arquitetura.md` | removidos (ficam na tag) |
+| `backlog/` (pacote de 40 tarefas), `TASKS.md`, `START.md`, `executar-backlog.sh` | remover | execução do backlog antigo; o controlador genérico não depende deles | removidos |
+| `.agents/` (papéis do backlog antigo), `.alfred/checkpoints/` | remover | estrutura de coordenação do backlog antigo; o catálogo G41 usa fixtures próprias em `tests/` | removidos; `.alfred/` passa a ser ignorado (estado local das esteiras) |
+| `deploy/` (Dockerfile, compose, systemd do servidor) | remover | servidor da ponte; o produto novo é o app local | removido |
+| `iniciar.sh`, `alfred.conf.exemplo` | remover | lançador da ponte por terminal; o app sobe o sidecar | removidos; `alfred.py` continua aceitando as mesmas variáveis de ambiente |
+| `AGENTS.md` | adaptar | instruções do backlog antigo | reescrito para o projeto novo |
+| `README.md` | adaptar | README da ponte | reescrito para o produto conversacional |
+
+| # | Bloco | Decisão | Motivo |
+|---|---|---|---|
+| 49 | P0 | `harness/` continua separado de `backend/` | é um pacote instalável com wheel/sdist testado no CI; mover quebraria o build sem ganho |
+| 50 | P0 | Rotas antigas (`/run`, `/v1/chat/completions`) continuam no backend como API local interna; o README não as apresenta como produto | brief 0.4: "a API local pode ser citada como detalhe interno"; a baseline de testes cobre essas rotas |
+| 51 | P0 | Texto "./executar-backlog.sh" e "tools/alfred_backlog.py" saíram da tela de Esteiras | o controlador vem com o app |

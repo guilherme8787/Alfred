@@ -1,26 +1,24 @@
+# dados e configuração locais nunca versionados
 alfred.conf
+alfred.conf.bak*
 alfred.log
 alfred.pid
-__pycache__/
 progresso.json
-alfred.conf.bak*
+__pycache__/
+.alfred/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
 
-.alfred/runs/
-
-.alfred/active-run.json
-
-.alfred/prepare.lock
-
-# app Electron (build e dados locais nunca versionados)
+# app Electron (build e dados locais)
 app/node_modules/
 app/dist/
 app/dist-electron/
 app/release/
+app/release-*/
 app/sidecar-build/
 app/.venv-build/
-*.db
-*.db-wal
-*.db-shm
 *.AppImage
 *.deb
-app/release-*/

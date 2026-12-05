@@ -75,7 +75,7 @@ function comandoSidecar() {
     return { exe: path.join(dir, "alfred-sidecar"), args: [], cwd: dir };
   }
   const raiz = path.resolve(app.getAppPath(), "..");
-  return { exe: process.env.ALFRED_APP_PYTHON || "python3", args: ["-u", path.join(raiz, "alfred.py")], cwd: raiz };
+  return { exe: process.env.ALFRED_APP_PYTHON || "python3", args: ["-u", path.join(raiz, "backend", "alfred.py")], cwd: raiz };
 }
 
 const sidecar = new Sidecar(DADOS, comandoSidecar, cofre, lerChaves);

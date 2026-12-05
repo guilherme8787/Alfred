@@ -3,9 +3,9 @@
 name: ci-offline
 on:
   push:
-    paths: ["harness/**", "alfred.py", "alfred_harness.py", "teste_*.py", "tools/**", ".github/workflows/**", "app/**"]
+    paths: ["harness/**", "backend/**", "tests/**", ".github/workflows/**", "app/**"]
   pull_request:
-    paths: ["harness/**", "alfred.py", "alfred_harness.py", "teste_*.py", "tools/**", ".github/workflows/**", "app/**"]
+    paths: ["harness/**", "backend/**", "tests/**", ".github/workflows/**", "app/**"]
 permissions:
   contents: read
 jobs:
@@ -36,7 +36,7 @@ jobs:
           python -c "from setuptools import build_meta as b; b.build_wheel('dist')"
           python -c "from setuptools import build_meta as b; b.build_sdist('dist')"
           ls -l dist
-  ponte:
+  backend:
     runs-on: ubuntu-latest
     env:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -45,14 +45,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Ponte alfred, rotas do harness, chaves e custo (CLIs e APIs falsos)
-        run: python -u -m unittest teste_alfred teste_harness_http teste_chaves teste_custo teste_hardening teste_app -v
-      - name: Controlador de backlog (uso original e generalizado)
-        run: |
-          python tools/test_alfred_backlog.py
-          python tools/test_backlog_generico.py
+      - name: Backend (API local, harness, chaves, custo, hardening, app e esteiras; CLIs e APIs falsos)
+        run: python -u -m unittest discover -s tests -p 'teste_*.py' -v
       - name: Compilação
-        run: python -m compileall -q alfred.py alfred_harness.py alfred_config.py alfred_eventos.py tools
+        run: python -m compileall -q backend
   app:
     runs-on: ubuntu-latest
     defaults:

@@ -1,0 +1,62 @@
+# Arquitetura do Alfred
+
+Documento do projeto conversacional. As regras abaixo vêm das fases anteriores e continuam
+valendo; o brief vigente é [`brief-novo-projeto.md`](brief-novo-projeto.md) e as decisões de
+execução ficam em [`decisoes-execucao.md`](decisoes-execucao.md).
+
+## Peças
+
+```
+app/ (Electron)                         backend/ (Python, só biblioteca padrão)     harness/ (pacote Python)
+┌────────────────────────┐  IPC com     ┌──────────────────────────────┐            ┌─────────────────────────┐
+│ renderer React (sem     │  allowlist   │ alfred.py: API local em      │  importa   │ roteador de provedores, │
+│ token, CSP estrita)     │────────────▶ │ 127.0.0.1, token, Host/Origin │──────────▶ │ validadores, sandbox,   │
+│ processo principal:     │  HTTP+token  │ alfred_harness.py: rotas     │            │ recusa → escolha,       │
+│ cofre, sidecar, bandeja │◀──────────── │ /v1/harness/*, conversas…    │            │ orçamento, auditoria    │
+└────────────────────────┘     SSE      │ esteiras/: controlador       │            └─────────────────────────┘
+                                         └──────────────────────────────┘
+                                          SQLite local (0600) + estado do harness
+```
+
+- O app sobe o backend como **sidecar** (binário PyInstaller no pacote; `python3 backend/alfred.py`
+  em desenvolvimento) numa porta efêmera de 127.0.0.1. O token é gerado por instalação, fica
+  cifrado com `safeStorage` e só é enviado depois que o próprio filho anuncia o `bind`.
+- O renderer não vê o token: toda chamada passa por um proxy IPC com allowlist de método, rota e
+  parâmetros de consulta.
+- A API local (`/run`, `/v1/chat/completions`, `/v1/harness/*`) é detalhe interno; continua
+  testada porque é a mesma superfície que o app usa.
+
+## Invariantes de segurança e privacidade
+
+1. Tudo é local: sem servidor compartilhado, sem contas, sem telemetria externa.
+2. Token obrigatório em todas as rotas, exceto `/healthz` mínimo; `Host` e `Origin` conferidos;
+   corpo só com `Content-Type: application/json`.
+3. Modos `privado` e `offline` valem em todas as rotas: só destino local passa; o resto é recusado
+   com erro classificado.
+4. Um destino com `external_send: false` nunca recebe dados.
+5. Sandbox: rede desligada, sem `--privileged`, sem socket do Docker. Só a **aprovação** é
+   configurável (manual, automática, automática só com testes verdes).
+6. Custo desconhecido nunca é mostrado nem gravado como zero.
+7. Nada é instalado automaticamente (modelo, runtime, imagem ou dependência de sistema): a falta
+   vira estado degradado visível, com o comando sugerido.
+8. Segredos (chaves, token, HMAC) nunca aparecem em log, erro, telemetria, memória, snapshot de
+   contexto ou índice de busca.
+9. Presets e skills nunca afrouxam restrições: limites ficam no mínimo, constraints só somam,
+   destinos só encolhem; o preset entra na impressão digital de idempotência.
+
+## Recusa do provedor (contrato 1.1, resumido)
+
+- Recusa detectada **ou incerta** abre `awaiting_user_choice`; nenhuma geração alternativa
+  acontece antes da escolha explícita do usuário ("Encerrar", "Reformular", "Consultar outra IA").
+- Cada escolha autoriza **uma** chamada filha (`parent_request_id`, `choice_id`), preservando
+  pergunta, contexto, proveniência, permissões e constraints, no **mesmo saldo** da conversa.
+- Bloqueio aplicável do produto continua `policy_blocked`, sem override por consentimento;
+  avaliação pendente continua `review_required`.
+- A regra é uniforme entre provedores e países; detecção não julga a legitimidade da pergunta.
+- Decisões pendentes nunca expiram (`choice_ttl_s` efetivo de 100 anos).
+
+## Modelos locais
+
+Tamanho em disco não prova que o modelo cabe na VRAM: o seletor considera contexto, KV cache,
+quantização, margem e reservas concorrentes. Sem memória estimada declarada, o modelo local é
+recusado com o motivo visível em Modelos.

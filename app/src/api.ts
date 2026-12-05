@@ -47,7 +47,7 @@ export class ErroApi extends Error {
   }
 }
 
-/** Mensagens da tabela de erros do ux-harness.md, por status/tipo/código. */
+/** Mensagens de erro da API local, por status/tipo/código. */
 export function explicar(status: number, tipo: string, codigo?: string, msg?: string): string {
   if (status === 0) return `Serviço local fora do ar: ${msg || "sem conexão"}. O app tenta reiniciar sozinho; veja o Diagnóstico.`;
   if (codigo === "idempotency_conflict" || status === 409 && tipo === "idempotency_conflict")

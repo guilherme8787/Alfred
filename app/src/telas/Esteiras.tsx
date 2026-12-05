@@ -1,7 +1,7 @@
 // Esteiras (controlador de backlog): iniciar, pausar, retomar e concluir (só com revisão humana).
 import { useState } from "react";
 import { api } from "../api";
-import { Carregando, Cartao, Comando, Erro, Faixa, Modal, Pagina, Vazio } from "../componentes";
+import { Carregando, Cartao, Erro, Faixa, Modal, Pagina, Vazio } from "../componentes";
 import { useAlfred } from "../contexto";
 
 export default function Esteiras() {
@@ -56,14 +56,13 @@ export default function Esteiras() {
       ) : (
         <Cartao titulo="Repositório" id="esteira-repo" acoes={<button className="sec pequeno" onClick={carregar} disabled={ocupado}>Ver estado</button>}>
           <select value={repo} onChange={(e) => { setRepo(e.target.value); setStatus(null); }}>{repos.map((r) => <option key={r}>{r}</option>)}</select>
-          <Faixa tipo="info">Precisa do python3 do sistema e de tools/alfred_backlog.py. Concluir roda os gates reais e exige revisão humana dos critérios.</Faixa>
+          <Faixa tipo="info">Precisa do python3 do sistema (o controlador de esteiras vem junto com o app). Concluir roda os gates reais e exige revisão humana dos critérios.</Faixa>
           <div className="rodape-passo">
             <button onClick={() => acao("iniciar")} disabled={ocupado}>Iniciar</button>
             <button className="sec" onClick={() => setPausa(true)} disabled={ocupado || !ativa}>Pausar</button>
             <button className="sec" onClick={() => acao("retomar")} disabled={ocupado}>Retomar</button>
             <button className="sec" onClick={() => setConcluir(true)} disabled={ocupado || !ativa}>Concluir tarefa ativa</button>
           </div>
-          <Comando texto={`cd ${repo} && ./executar-backlog.sh iniciar`} />
         </Cartao>
       )}
       <Erro erro={erro} />
