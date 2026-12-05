@@ -5,6 +5,7 @@ import { api, ErroApi, fmtCusto, fmtData } from "../api";
 import { Cartao, Erro, Estado, Faixa, Modal, Pagina, Selo, Vazio } from "../componentes";
 import { useAlfred, useRota } from "../contexto";
 import Esteiras from "./Esteiras";
+import { Catalogo } from "./Skills";
 import { Diretorios } from "./Conversa";
 
 const PERMS: [string, string][] = [
@@ -77,6 +78,7 @@ export default function Projeto() {
               <option value="perguntar">perguntar</option><option value="negar">negar</option>
             </select></td></tr>))}</tbody></table>
       </Cartao>
+      <Cartao titulo="Skills e agentes do projeto" id="proj-skills"><Catalogo projeto={pid} /></Cartao>
       <Cartao titulo="Esteira do projeto" id="proj-esteira">
         {principal && esteiras.includes(principal.caminho) ? <Esteiras repoFixo={principal.caminho} embutida /> : (
           <div>

@@ -250,3 +250,25 @@ class G38Importacao(BaseAgente):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TC9SymlinkNaWorktree(BaseAgente):
+    def test_symlink_versionado_nao_desvia_a_escrita(self):
+        import tempfile as _t
+        self.preparar(permissoes={})
+        fora = _t.mkdtemp(prefix="alfred-fora-")
+        self.addCleanup(lambda: __import__("shutil").rmtree(fora, ignore_errors=True))
+        os.symlink(fora, self.repo / "atalho")
+        os.symlink(os.path.join(fora, "alvo.txt"), self.repo / "arquivo-link.txt")
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "add", "-A"], cwd=self.repo, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false",
+                        "commit", "-qm", "links"], cwd=self.repo, check=True)
+        ag = self.ponte.executor.agente
+        conv = self.ponte.estudio.conversa(self.cid)
+        wt = ag.worktree(conv)
+        for rel in ("atalho/novo/x.py", "atalho/x.py", "arquivo-link.txt"):
+            with self.assertRaises(Exception, msg=rel) as cm:
+                ag.caminho_seguro(wt, rel)
+            self.assertEqual(getattr(cm.exception, "codigo", 0), 403, rel)
+        self.assertEqual(os.listdir(fora), [])
+        self.assertTrue(ag.caminho_seguro(wt, "src/novo/ok.py").startswith(wt))

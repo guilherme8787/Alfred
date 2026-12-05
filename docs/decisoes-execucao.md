@@ -131,3 +131,29 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 75 | C3 | Ícones (G39) rasterizados do `docs/logo.svg` pelo Chromium do Electron (`npm run icones`), 16–1024 px + bandeja 22/44; `app/public/logo.svg` é cópia byte a byte; manifesto com SHA-256 da origem conferido em teste | logo preservado sem redesenho |
 | 76 | C3 | `GET /v1/turnos` (filtro por projeto/estado) alimenta Jobs e a Caixa de decisões global, com link de volta à conversa | "Jobs com filtro por projeto e volta à conversa" |
 | 77 | C3 | Sair conta turnos executando como trabalho ativo e avisa; turnos retomam do mesmo ponto na próxima abertura | TC7 |
+
+### C4 — distribuição (parcial até o fechamento)
+
+- `npm run dist` a partir da estrutura nova gerou AppImage e .deb; T11 (smoke com `PATH` vazio contra o conteúdo extraído de cada pacote) 8/8 nos dois, ícones 16–1024 instalados em `hicolor`.
+
+| # | Bloco | Decisão | Motivo |
+|---|---|---|---|
+| 78 | C4 | Release única (v2.0.0) publicada depois da revisão F1, com auto-update provado a partir da v1.0.0 publicada | evita publicar e republicar a mesma fase (mesma lógica da decisão 46) |
+
+### R1–R3 — roadmap
+
+| # | Bloco | Decisão | Motivo |
+|---|---|---|---|
+| 79 | R1 | Esquema v4 (catálogo, uso de skill, supervisões) numa migração só, com backup | uma migração por fase |
+| 80 | R1 | Instruções do repositório (AGENTS.md, ALFRED.md, CLAUDE.md) entram habilitadas como "instruções do projeto"; skills e agentes nascem desabilitados; conteúdo alterado depois de habilitado volta para "revisar" | skill é vetor de instrução: uso só com decisão do usuário sobre aquele conteúdo (hash) |
+| 81 | R1 | Campos de frontmatter que pedem poder (`allowed-tools`, `model`, `permissions`, `network`, `preset`…) são registrados e ignorados | "skill nunca afrouxa preset, modo, orçamento ou diretórios" |
+| 82 | R1 | Seleção por turno: instruções do projeto + fixadas (projeto/conversa) + até 2 skills relevantes (termos do pedido × nome/descrição); só de diretórios incluídos | G42 sem chamada extra de modelo |
+| 83 | R1 | Adaptação por destino: Claude recebe `<skill … authority="none">`, Codex uma seção markdown, local uma versão compacta (20 linhas); cabeçalho de precedência sempre junto | G42 |
+| 84 | R1 | Scripts de skill nunca rodam no host: só existem como arquivos copiados para o sandbox (sem rede) quando um passo de sandbox os chama | "scripts de skill só no sandbox" |
+| 85 | R2 | Embeddings só de endpoints locais (loopback) já configurados no harness; modelo detectado pelo nome (`embed`, `bge`, `nomic`…); nada é baixado; sem modelo → FTS5 com motivo e sugestão | D4/G43 |
+| 86 | R2 | Busca híbrida por fusão de posições recíprocas (RRF, k=60) entre bm25 e cosseno; vetores float32 no SQLite; ligar embeddings depois vetoriza trechos existentes sem repartir arquivos | G43 |
+| 87 | R3 | Juiz automático = outro destino disponível; sem alternativa (modo privado) o juiz é o mesmo modelo e isso fica sinalizado | "juiz de modelo diferente quando disponível" |
+| 88 | R3 | Aprovação exige `aprovado=true` e todos os critérios listados `ok`; julgamento inválido conta como reprovação | julgamento auditável e conservador |
+| 89 | R3 | Duas reprovações seguidas do mesmo trabalhador trocam o trabalhador quando há terceira opção | "troca de trabalhador" |
+| 90 | R3 | Limites: máx. 10 rodadas, teto opcional de chamadas e de US$ da supervisão, orçamento da conversa no harness; custo desconhecido impede provar que outra rodada cabe no teto em US$ → escala | sem laço nem estouro silencioso |
+| 91 | R3 | Escalação vira aprovação "a cada vez" (aceitar a última entrega ou encerrar) ou retomada com rodadas extras; pausa vale entre rodadas | decisão do usuário |

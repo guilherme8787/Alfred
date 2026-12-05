@@ -65,6 +65,8 @@ class Executor:
                 self._comando(turno)
             elif turno["tipo"] == "agente" and self.agente is not None:
                 self.agente.rodar_turno(turno, anexos)
+            elif turno["tipo"] == "supervisao" and getattr(self.ponte, "supervisora", None) is not None:
+                self.ponte.supervisora.rodar_turno(turno)
             else:
                 self._consulta(turno, anexos)
         except Erro as e:
@@ -111,8 +113,17 @@ class Executor:
 
     # ------------------------------------------------------------ consulta
     def contexto_do_turno(self, t, anexos):
+        extras = ()
+        cat = getattr(self.ponte, "catalogo", None)
+        if cat is not None:
+            import alfred_skills
+            conv = self.e.conversa(t["conversa_id"])
+            extras = cat.itens_de_contexto(conv, t, alfred_skills.destino_efetivo(self.ponte, t))
+            if extras:
+                self.e.atualizar_trabalho(t["id"], skills=[{"id": i["ref"], "titulo": i["titulo"],
+                                                            "sha256": i["fonte"]["sha256"][:12]} for i in extras])
         pacote = self.e.montar_contexto(t["conversa_id"], t["pedido"], turno_id=t["id"], anexos=anexos,
-                                        recuperar=self.recuperador())
+                                        recuperar=self.recuperador(), extras=extras)
         snap = self.e.fixar_snapshot(pacote, t["request_id"], t["id"])
         self.e.atualizar_trabalho(t["id"], contexto={
             "snapshot_id": snap["id"], "digest": snap["digest"], "itens": len(snap["pacote"]["itens"]),
@@ -246,7 +257,7 @@ class Executor:
 
 # ------------------------------------------------------------------ rotas
 PREFIXOS = ("/v1/projetos", "/v1/conversas", "/v1/memoria", "/v1/busca", "/v1/contexto/", "/v1/artefatos/",
-            "/v1/aprovacoes", "/v1/agente", "/v1/turnos")
+            "/v1/aprovacoes", "/v1/agente", "/v1/turnos", "/v1/catalogo", "/v1/supervisao")
 
 
 def montar(ponte, log):
@@ -267,6 +278,12 @@ def montar(ponte, log):
                 ponte.executor.agente = alfred_agente.Agente(ponte, ponte.estudio, ponte.executor, log)
             except ImportError:
                 pass
+            import alfred_skills
+            ponte.catalogo = alfred_skills.Catalogo(ponte.estudio, log)
+            import alfred_rag
+            ponte.rag = alfred_rag.Rag(ponte, ponte.estudio, log)
+            import alfred_supervisao
+            ponte.supervisora = alfred_supervisao.Supervisora(ponte, ponte.estudio, ponte.executor, log)
     return ponte.estudio
 
 
@@ -401,6 +418,20 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
             pacote["texto"] = e.texto_do_contexto(pacote)
             pacote["previa"] = True
             return pacote
+        if sub == "skills" and len(p) == 3:
+            cat = h.ponte.catalogo
+            if metodo == "GET":
+                conv = e.conversa(cid)
+                return {"object": "list", "data": cat.listar(conv["escopo"], cid), "uso": cat.uso(cid)}
+            if metodo == "PUT":
+                return {"object": "list", "data": cat.fixar_conversa(cid, _corpo(h).get("fixadas"))}
+        if sub == "supervisao" and len(p) == 3 and metodo == "POST":
+            sup, novo = h.ponte.supervisora.criar(cid, _corpo(h))
+            if novo:
+                ex.despachar(e.turno(sup["turno_id"]))
+            return (202 if novo else 200), {**sup, "novo": novo}
+        if sub == "supervisoes" and len(p) == 3 and metodo == "GET":
+            return {"object": "list", "data": h.ponte.supervisora.da_conversa(cid)}
         if sub == "handoff" and metodo == "GET":
             return e.handoff(cid)
         if sub == "artefatos" and metodo == "GET":
@@ -480,6 +511,12 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
         escopo = _escopo(e, consulta)
         return {"object": "list", "q": q, "data": e.buscar(q, escopo=escopo, conversa_id=_q(consulta, "conversa"),
                                                            tipos=tipos, limite=int(_q(consulta, "limite") or 30))}
+    if raiz == "supervisao":
+        import alfred_supervisao
+        return alfred_supervisao.rotas(h, e, h.ponte.supervisora, metodo, p, _corpo)
+    if raiz == "catalogo":
+        import alfred_skills
+        return alfred_skills.rotas(h, e, h.ponte.catalogo, metodo, p, consulta, _corpo)
     if raiz in ("aprovacoes", "agente") and ex.agente is not None:
         return ex.agente.rotas_globais(h, p, metodo, consulta, _corpo)
     return None

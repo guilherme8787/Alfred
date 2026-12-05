@@ -31,7 +31,7 @@ def redact(texto):
     from harness.execution.minimize import redact as _r
     return _r(texto)
 
-VERSAO_ESQUEMA = 3
+VERSAO_ESQUEMA = 4
 MODOS_CONVERSA = ("local", "worktree")
 PERMISSOES_CONVERSA = ("perguntar", "agente", "conversar")
 DESTINOS = ("auto", "local", "claude", "codex")
@@ -217,6 +217,79 @@ CREATE VIRTUAL TABLE IF NOT EXISTS busca USING fts5(
     tokenize='unicode61 remove_diacritics 2'
 );
 """
+# v4 (roadmap): catálogo de skills/agentes (G41/G42) e supervisão (G44).
+ESQUEMA_V4 = """
+CREATE TABLE IF NOT EXISTS catalogo (
+    id TEXT PRIMARY KEY,
+    escopo TEXT NOT NULL,
+    raiz TEXT NOT NULL,
+    caminho TEXT NOT NULL,
+    tipo TEXT NOT NULL,
+    nome TEXT NOT NULL,
+    descricao TEXT NOT NULL DEFAULT '',
+    hash TEXT NOT NULL,
+    hash_habilitado TEXT,
+    corpo TEXT NOT NULL,
+    recursos TEXT NOT NULL DEFAULT '[]',
+    scripts TEXT NOT NULL DEFAULT '[]',
+    meta TEXT NOT NULL DEFAULT '{}',
+    estado TEXT NOT NULL,
+    fixado_projeto INTEGER NOT NULL DEFAULT 0,
+    presente INTEGER NOT NULL DEFAULT 1,
+    descoberto REAL NOT NULL,
+    atualizado REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS catalogo_escopo ON catalogo(escopo);
+CREATE TABLE IF NOT EXISTS catalogo_fixos (
+    conversa_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    criado REAL NOT NULL,
+    PRIMARY KEY (conversa_id, item_id)
+);
+CREATE TABLE IF NOT EXISTS skill_uso (
+    turno_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    conversa_id TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    destino TEXT NOT NULL,
+    motivo TEXT NOT NULL,
+    criado REAL NOT NULL,
+    PRIMARY KEY (turno_id, item_id)
+);
+CREATE TABLE IF NOT EXISTS supervisoes (
+    id TEXT PRIMARY KEY,
+    conversa_id TEXT NOT NULL,
+    turno_id TEXT NOT NULL,
+    estado TEXT NOT NULL,
+    objetivo TEXT NOT NULL,
+    criterios TEXT NOT NULL,
+    trabalhador TEXT NOT NULL,
+    juiz TEXT NOT NULL,
+    max_rodadas INTEGER NOT NULL,
+    rodada INTEGER NOT NULL DEFAULT 0,
+    teto_chamadas INTEGER,
+    teto_usd REAL,
+    gasto TEXT NOT NULL DEFAULT '{}',
+    motivo TEXT,
+    criado REAL NOT NULL,
+    atualizado REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS supervisao_rodadas (
+    id TEXT PRIMARY KEY,
+    supervisao_id TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    trabalhador TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    entrega TEXT,
+    juiz TEXT,
+    julgamento TEXT,
+    veredito TEXT,
+    feedback TEXT,
+    criado REAL NOT NULL,
+    UNIQUE (supervisao_id, n)
+);
+"""
+
 COLUNAS_CONVERSA = (
     ("projeto_id", "TEXT"), ("modo", "TEXT NOT NULL DEFAULT 'local'"), ("estado", "TEXT NOT NULL DEFAULT 'ociosa'"),
     ("preset", "TEXT"), ("destino", "TEXT NOT NULL DEFAULT 'auto'"),
@@ -293,6 +366,20 @@ class Estudio:
         if tem_dados:
             # Banco com histórico: cópia consistente antes de alterar o esquema (restaurável pelo app).
             self.backup_migracao = self.m.backup(prefixo=f"antes-migracao-v{VERSAO_ESQUEMA}")
+        if versao < 3:
+            self._migrar_v3()
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                for stmt in [s for s in ESQUEMA_V4.split(";") if s.strip()]:
+                    self.db.execute(stmt)
+                self.db.execute("PRAGMA user_version=4")
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+
+    def _migrar_v3(self):
         with self.lock:
             self.db.execute("BEGIN")
             try:
@@ -307,7 +394,7 @@ class Estudio:
                     texto = "\n".join(r[0] for r in self.db.execute(
                         "SELECT conteudo FROM mensagens WHERE conversa_id=? ORDER BY id", (c["id"],)))
                     self._fts_add("conversa", c["id"], "avulsa:" + c["id"], c["id"], c["titulo"], limpar(texto)[0])
-                self.db.execute(f"PRAGMA user_version={VERSAO_ESQUEMA}")
+                self.db.execute("PRAGMA user_version=3")
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")
@@ -557,6 +644,7 @@ class Estudio:
                     self._fts_del("memoria", r[0])
                 self.db.execute("DELETE FROM memoria WHERE escopo=?", (pid,))
                 self.db.execute("DELETE FROM projeto_diretorios WHERE projeto_id=?", (pid,))
+                self.db.execute("DELETE FROM catalogo WHERE escopo=?", (pid,))
                 self._fts_del("projeto", pid)
                 self.db.execute("DELETE FROM projetos WHERE id=?", (pid,))
                 self.db.execute("COMMIT")
@@ -795,7 +883,10 @@ class Estudio:
             self.db.execute("BEGIN")
             try:
                 for t in ("turnos", "contexto_snapshots", "artefatos", "conversa_diretorios", "aprovacoes",
-                          "permissoes_conversa", "planos"):
+                          "permissoes_conversa", "planos", "catalogo_fixos", "skill_uso", "supervisoes"):
+                    if t == "supervisoes":
+                        self.db.execute("DELETE FROM supervisao_rodadas WHERE supervisao_id IN (SELECT id FROM"
+                                        " supervisoes WHERE conversa_id=?)", (cid,))
                     if t == "planos":
                         self.db.execute("DELETE FROM passos WHERE plano_id IN (SELECT id FROM planos"
                                         " WHERE conversa_id=?)", (cid,))
@@ -806,6 +897,7 @@ class Estudio:
                 self.db.execute("DELETE FROM busca WHERE conversa_id=?", (cid,))
                 if escopo.startswith("avulsa:"):
                     self._limpar_indice(escopo)
+                    self.db.execute("DELETE FROM catalogo WHERE escopo=?", (escopo,))
                 self.db.execute("DELETE FROM conversas WHERE id=?", (cid,))
                 self.db.execute("DELETE FROM mensagens WHERE conversa_id=?", (cid,))
                 self.db.execute("DELETE FROM chamadas WHERE conversa_id=?", (cid,))
@@ -853,6 +945,8 @@ class Estudio:
                 raise Erro(400, f"permissao deve ser uma de {PERMISSOES_CONVERSA}")
             tipo = "comando" if texto.lstrip().startswith("/") else (
                 "agente" if permissao == "agente" else "consulta")
+            if doc.get("tipo") == "supervisao":
+                tipo = "supervisao"
             if ativo is not None and tipo != "comando":
                 raise Erro(409, "já há um turno executando nesta conversa; aguarde ou cancele", "conflict")
             n = self.db.execute("SELECT COALESCE(MAX(n),0)+1 FROM turnos WHERE conversa_id=?", (cid,)).fetchone()[0]
@@ -1131,7 +1225,7 @@ class Estudio:
             with self.lock:
                 atuais = {r["arquivo"]: r["hash"] for r in self.db.execute(
                     "SELECT arquivo, hash FROM fontes WHERE escopo=? AND raiz=?", (escopo, raiz))}
-            novos = alterados = removidos = trechos_n = 0
+            novos = alterados = removidos = trechos_n = vetorizados = 0
             vistos = set()
             for rel in arquivos:
                 texto = fontes.ler_texto(raiz, rel)
@@ -1140,6 +1234,20 @@ class Estudio:
                 vistos.add(rel)
                 h = fontes.hash_texto(texto)
                 if atuais.get(rel) == h:
+                    rotulo = getattr(vetorizar, "rotulo", None)
+                    if rotulo:  # embeddings ligados depois: vetoriza trechos sem vetor deste modelo, sem repartir
+                        with self.lock:
+                            faltam = self.db.execute(
+                                "SELECT id, texto FROM trechos WHERE escopo=? AND raiz=? AND arquivo=? AND"
+                                " (vetor IS NULL OR vetor_modelo IS NOT ?)", (escopo, raiz, rel, rotulo)).fetchall()
+                        if faltam:
+                            vs = vetorizar([f["texto"] for f in faltam])
+                            if vs:
+                                with self.lock:
+                                    for f, v in zip(faltam, vs):
+                                        self.db.execute("UPDATE trechos SET vetor=?, vetor_modelo=? WHERE id=?",
+                                                        (v[0], v[1], f["id"]))
+                                vetorizados += len(faltam)
                     continue
                 pedacos = fontes.trechos(texto)
                 limpos = [(a, b, limpar(t)[0]) for a, b, t in pedacos]
@@ -1180,7 +1288,7 @@ class Estudio:
                     self.db.execute("DELETE FROM fontes WHERE escopo=? AND raiz=? AND arquivo=?", (escopo, raiz, rel))
                     removidos += 1
             return {"arquivos": len(vistos), "novos": novos, "alterados": alterados, "removidos": removidos,
-                    "trechos_gravados": trechos_n, "omitidos": len(omitidos),
+                    "trechos_gravados": trechos_n, "vetorizados": vetorizados, "omitidos": len(omitidos),
                     "omitidos_segredo": sum(1 for _, m in omitidos if m == "segredo")}
         finally:
             with self._idx_lock:
@@ -1213,7 +1321,7 @@ class Estudio:
 
     # ------------------------------------------------- pacote de contexto
     def montar_contexto(self, cid, texto, *, turno_id=None, anexos=(), orcamento_tokens=ORCAMENTO_TOKENS,
-                        recuperar=None):
+                        recuperar=None, extras=()):
         """G31: seleciona fontes no orçamento, redige segredos, registra omitidos. Não grava nada:
         `fixar_snapshot` grava. `recuperar(escopo, raizes, texto, limite)` troca a busca de trechos (RAG, G43)."""
         with self.lock:
@@ -1251,6 +1359,9 @@ class Estudio:
             por("memoria", m["id"], f"{rot} #{m['id']}",
                 f"[{rot}] {m['texto']}" + (f" (fonte: turno {onde})" if onde else " (fonte: registrada pelo usuário)"),
                 m["fonte"], 1)
+        # 1b. Instruções do projeto e skills selecionadas (G42), já adaptadas ao destino, com proveniência.
+        for it in extras or ():
+            por(it["tipo"], it["ref"], it["titulo"], it["texto"], it["fonte"], 1)
         # 2. Resumo rolante + turnos recentes (até ~40% do orçamento para conversa).
         cota = restante - int(orcamento_tokens * 0.6)
         compactados = []
@@ -1322,10 +1433,15 @@ class Estudio:
     @staticmethod
     def texto_do_contexto(pacote):
         """O clean_context enviado ao harness: função pura do pacote (reprodutível)."""
-        blocos = {"memoria": [], "resumo": [], "turno": [], "mensagem": [], "arquivo": [], "trecho": []}
+        blocos = {"memoria": [], "resumo": [], "turno": [], "mensagem": [], "arquivo": [], "trecho": [],
+                  "instrucoes": [], "skill": []}
         for it in pacote["itens"]:
             blocos.setdefault(it["tipo"], []).append(it)
         partes = []
+        if blocos["instrucoes"] or blocos["skill"]:
+            import alfred_skills
+            partes.append("## Instruções do projeto e skills\n" + alfred_skills.CABECALHO + "\n\n" +
+                          "\n\n".join(i["texto"] for i in blocos["instrucoes"] + blocos["skill"]))
         if blocos["memoria"]:
             partes.append("## Memória do projeto (fatos e decisões, com fonte)\n" +
                           "\n".join("- " + i["texto"] for i in blocos["memoria"]))

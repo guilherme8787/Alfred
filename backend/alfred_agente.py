@@ -24,7 +24,7 @@ TIPOS_PASSO = ("ler", "analisar", "sandbox", "escrever", "esteira", "externo")
 PERMISSAO_DO_PASSO = {"ler": "ler_fontes", "sandbox": "executar_sandbox", "escrever": "escrever_worktree",
                       "esteira": "iniciar_esteira", "externo": "efeito_externo"}
 # "Aprovar nesta conversa" não vale para o que sai da máquina nem para mexer no repositório do usuário.
-SEM_APROVACAO_DURAVEL = ("efeito_externo", "aplicar_diff")
+SEM_APROVACAO_DURAVEL = ("efeito_externo", "aplicar_diff", "supervisao")
 MAX_PASSOS = 8
 MAX_SANDBOX_BYTES = 64 * 1024 * 1024
 MAX_SANDBOX_ARQUIVOS = 5000
@@ -311,6 +311,8 @@ class Agente:
 
     def _efeito_da_aprovacao(self, ap, estado):
         conv = self.e.conversa(ap["conversa_id"])
+        if ap["acao"] == "supervisao" and getattr(self.ponte, "supervisora", None) is not None:
+            return self.ponte.supervisora.apos_aprovacao(ap, estado)
         if ap["acao"] == "aplicar_diff":
             return self._aplicar_no_principal(conv) if estado == "aprovada" else {"aplicado": False}
         if ap["acao"] == "commit":
@@ -640,6 +642,22 @@ class Agente:
             raise Erro(403, f"{rel} fora dos padrões incluídos do diretório principal", "permission_error")
         return rel
 
+    @staticmethod
+    def caminho_seguro(wt, rel):
+        """Destino dentro da worktree: nenhum componente existente do caminho pode sair dela por symlink
+        (inclusive diretórios intermediários ainda não criados) e o arquivo final não pode ser symlink."""
+        destino = os.path.join(wt, rel)
+        if os.path.islink(destino):
+            raise Erro(403, f"escrita recusada: {rel} é symlink", "permission_error")
+        atual = os.path.dirname(destino)
+        while not os.path.exists(atual) and atual not in ("", "/") and atual != wt:
+            atual = os.path.dirname(atual)
+        if not fontes.dentro(wt, atual):
+            raise Erro(403, f"escrita fora da worktree recusada: {rel}", "permission_error")
+        if os.path.exists(destino) and not fontes.dentro(wt, destino):
+            raise Erro(403, f"escrita fora da worktree recusada: {rel}", "permission_error")
+        return destino
+
     def _passo_escrever(self, conv, t, p):
         wt = self.worktree(conv)  # modo Local → recusado aqui
         instr = p["args"].get("instrucao") or p["descricao"]
@@ -661,11 +679,11 @@ class Agente:
             _, red = limpar(conteudo)
             if red:
                 raise Erro(403, f"o conteúdo proposto para {rel} contém segredo; escrita recusada", "permission_error")
-            destino = os.path.join(wt, rel)
-            if not fontes.dentro(wt, os.path.dirname(destino) if os.path.exists(os.path.dirname(destino)) else wt):
-                raise Erro(403, f"escrita fora da worktree recusada: {rel}", "permission_error")
+            destino = self.caminho_seguro(wt, rel)
             os.makedirs(os.path.dirname(destino), exist_ok=True)
-            with open(destino, "w", encoding="utf-8") as f:
+            # O_NOFOLLOW: nem o próprio arquivo pode ser symlink (versionado no repositório) para fora.
+            fd = os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(conteudo)
             escritos.append(rel)
         git(["add", "-N", "--", *escritos], wt)
@@ -921,6 +939,9 @@ def importar_projeto(e, ponte, doc):
     if consent:
         import alfred_conversas
         alfred_conversas.indexar_escopo(ponte, e, proj["id"])
+    cat = getattr(ponte, "catalogo", None)
+    if cat is not None:  # G41: descoberta é só leitura; skills entram desabilitadas
+        cat.varrer(proj["id"], e.projeto(proj["id"])["diretorios"])
     # Instruções do repositório viram memória com fonte (D3), sem executar nada.
     for nome_arq in ("AGENTS.md", "ALFRED.md"):
         if nome_arq in det["instrucoes"]:

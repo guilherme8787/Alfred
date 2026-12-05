@@ -142,6 +142,21 @@ try {
   await esperar(async () => !(await win.getByTestId("composer").innerText()).includes("envio externo"), 5000);
   ok("conversa: turno com contexto usado (juros.py), recusa inline encerrada sem nova chamada, selo externo some com destino local");
 
+  // 4b. supervisão pela conversa: trabalhador (claude falso) entrega, juiz (codex falso) aprova com critério registrado
+  fs.writeFileSync(info.fila_codex, JSON.stringify([{ kind: "ok", text: JSON.stringify({ aprovado: true, feedback: "",
+    criterios: [{ criterio: "tem a palavra soma", ok: true, motivo: "ok" }] }) }]));
+  fila([{ kind: "ok", text: "def soma(a, b): return a + b", cost: 0.001 }]);
+  await win.getByTestId("topo-supervisionar").click();
+  await win.getByTestId("sv-objetivo").fill("Escreva uma função soma");
+  await win.getByTestId("sv-criterios").fill("tem a palavra soma");
+  await win.getByTestId("sv-criar").click();
+  await win.getByTestId("supervisao").waitFor({ timeout: 20000 });
+  await esperar(async () => (await win.getByTestId("supervisao").innerText()).includes("concluida"), 30000)
+    .catch(async () => { throw new Error("supervisão não concluiu: " + await win.getByTestId("supervisao").innerText()); });
+  const sup = await win.getByTestId("supervisao").innerText();
+  if (!sup.includes("juiz codex") || !sup.includes("aprovado")) throw new Error("supervisão sem juiz/veredito: " + sup.slice(0, 300));
+  ok("supervisão na conversa: trabalhador claude entregou, juiz codex (outro modelo) aprovou com critério registrado");
+
   // 5. consulta direta (harness) com preset JSON estrito, nas Ferramentas
   await win.locator(".ferramentas summary").click();
   fila([{ kind: "ok", text: '{"ok": true}', cost: 0.002 }]);

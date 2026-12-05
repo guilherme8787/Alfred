@@ -760,6 +760,9 @@ class Ponte:
         self.resultado_de_harness = resultado_de_harness
         self.estudio = None
         self.executor = None
+        self.catalogo = None
+        self.rag = None
+        self.supervisora = None
 
     def media(self, chave):
         with self.medias_lock:

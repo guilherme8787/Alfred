@@ -330,7 +330,7 @@ class MigracaoBackup(unittest.TestCase):
             self.assertIsNotNone(e.backup_migracao)
             bk = e.backup_migracao["caminho"]
             self.assertEqual(os.stat(bk).st_mode & 0o777, 0o600)
-            self.assertEqual(m.db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(m.db.execute("PRAGMA user_version").fetchone()[0], 4)
             c = e.conversa("antiga")
             self.assertEqual((c["modo"], c["projeto_id"], c["mensagens"][0]["conteudo"]), ("local", None,
                                                                                             "pergunta antiga"))

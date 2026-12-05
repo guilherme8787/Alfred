@@ -21,6 +21,7 @@ import Onboarding from "./telas/Onboarding";
 import Privacidade from "./telas/Privacidade";
 import Projeto from "./telas/Projeto";
 import Projetos, { NovaConversa } from "./telas/Projetos";
+import Skills from "./telas/Skills";
 import Sobre from "./telas/Sobre";
 import Validadores from "./telas/Validadores";
 import VisaoGeral from "./telas/VisaoGeral";
@@ -30,6 +31,7 @@ export const TELAS: { id: string; nome: string; atalho?: string; C: () => React.
   { id: "jobs", nome: "Jobs", atalho: "Ctrl+J", C: Jobs },
   { id: "historico", nome: "Busca e histórico", atalho: "Ctrl+H", C: Historico },
   { id: "memoria", nome: "Contexto e memória", atalho: "Ctrl+M", C: Memoria },
+  { id: "skills", nome: "Skills e agentes", C: Skills },
   { id: "esteiras", nome: "Esteiras", C: Esteiras },
   { id: "visao", nome: "Visão geral", C: VisaoGeral },
   { id: "nova", nome: "Consulta direta", C: NovaConsulta },

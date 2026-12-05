@@ -60,3 +60,19 @@ app/ (Electron)                         backend/ (Python, só biblioteca padrão
 Tamanho em disco não prova que o modelo cabe na VRAM: o seletor considera contexto, KV cache,
 quantização, margem e reservas concorrentes. Sem memória estimada declarada, o modelo local é
 recusado com o motivo visível em Modelos.
+
+## Módulos da fase conversacional (backend)
+
+| Módulo | Responsabilidade |
+|---|---|
+| `alfred_fontes.py` | diretórios alvo (validação, proibidos), listagem com `.gitignore`/globs, texto vs. binário, segredo, trechos |
+| `alfred_projetos.py` | esquema v3/v4 com backup, projetos, conversas, diretórios, turnos, snapshots, memória, artefatos, índice, busca FTS5, pacote de contexto |
+| `alfred_conversas.py` | rotas HTTP, executor de turnos (idempotente, retomada após reinício), decisão de recusa inline, eventos |
+| `alfred_agente.py` | plano e passos, papéis, reservas, aprovações, worktree, diff por trecho, terminal no sandbox, importação |
+| `alfred_skills.py` | catálogo de instruções/skills/agentes, seleção por turno, adaptação por destino, uso registrado |
+| `alfred_rag.py` | detecção de embedding local, vetores, busca híbrida e degradação para FTS5 |
+| `alfred_supervisao.py` | supervisora: delegação, juiz, retrabalho, limites, escalação, pausa e intervenção |
+
+Isolamento: memória, índice, catálogo e busca de contexto filtram pelo **escopo** (projeto, ou
+`avulsa:<conversa>`) e pelas **raízes incluídas** na conversa. Escrita só na worktree do diretório
+principal; sandbox recebe só a cópia do diretório principal (ou da worktree), sem segredos e sem rede.

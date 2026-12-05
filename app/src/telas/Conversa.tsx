@@ -136,6 +136,7 @@ function Aprovacao({ ap, recarregar, abrirDiff }: { ap: any; recarregar: () => v
       {ap.acao === "plano" && <ol>{(det.passos ?? []).map((p: any) => <li key={p[0]}><Selo>{p[1]}</Selo> {p[2]}</li>)}</ol>}
       {ap.acao === "diff" && <div className="nota">+{det.mais ?? 0} −{det.menos ?? 0} em {(det.arquivos ?? []).join(", ")} <button className="link" onClick={abrirDiff}>revisar diff</button></div>}
       {ap.acao === "externo" && det.comandos && <><Faixa tipo="aviso">Efeito externo: o Alfred não executa; aprovado, mostra os comandos.</Faixa>{det.comandos.map((c: string) => <code key={c} className="chip">{c}</code>)}</>}
+      {ap.acao === "supervisao" && <span className="nota">{det.motivo}. Aprovar = aceitar a última entrega sem o aval do juiz; Recusar = encerrar; ou retome com mais rodadas no bloco da supervisão.</span>}
       {ap.acao === "aplicar_diff" && <span className="nota">Aplica os commits da worktree como alterações no seu diretório principal (sem commit).</span>}
       <div className="acoes">
         <button onClick={() => decidir("aprovar_uma_vez")} data-testid="aprovar-uma-vez">Aprovar uma vez</button>
@@ -144,6 +145,113 @@ function Aprovacao({ ap, recarregar, abrirDiff }: { ap: any; recarregar: () => v
       </div>
       <Erro erro={erro} />
     </div>
+  );
+}
+
+function Supervisao({ sid, recarregar }: { sid: string; recarregar: () => void }) {
+  const { eventos } = useAlfred();
+  const [s, setS] = useState<any>(null);
+  const [fb, setFb] = useState("");
+  const [extra, setExtra] = useState(1);
+  const [erro, setErro] = useState<string | null>(null);
+  const carregar = useCallback(async () => { try { setS(await api.get(`/v1/supervisao/${sid}`)); } catch (e) { setErro((e as ErroApi).message); } }, [sid]);
+  useEffect(() => { carregar(); }, [carregar, eventos.length]);
+  useEffect(() => { if (s?.estado !== "executando") return; const t = setInterval(carregar, 1500); return () => clearInterval(t); }, [s?.estado, carregar]);
+  const acao = async (a: string, corpo: any = {}) => {
+    setErro(null);
+    try { setS(await api.post(`/v1/supervisao/${sid}/${a}`, { command_id: novoId("sv"), ...corpo })); recarregar(); }
+    catch (e) { setErro((e as ErroApi).message); }
+  };
+  if (!s) return null;
+  const g = s.gasto ?? {};
+  return (
+    <div className="cartao-acao" data-testid="supervisao">
+      <div><Selo tipo="info">supervisão</Selo> <b>{s.estado}</b> · trabalhador {s.trabalhador} · juiz {s.juiz}
+        {g.juiz_mesmo_modelo && <Selo tipo="aviso">juiz = trabalhador (sem alternativa)</Selo>}</div>
+      <div className="nota">rodada {s.rodada}/{s.max_rodadas} · {g.chamadas ?? 0} chamada(s){s.teto_chamadas ? ` de ${s.teto_chamadas}` : ""} ·
+        {" "}{fmtCusto(g.sem_custo ? null : g.usd_conhecido ?? 0, g.usd_conhecido, g.sem_custo)}{s.teto_usd ? ` (teto US$ ${s.teto_usd})` : ""} · orçamento da conversa compartilhado</div>
+      <details><summary>Critérios de aceite ({s.criterios.length})</summary><ol>{s.criterios.map((c: string) => <li key={c}>{c}</li>)}</ol></details>
+      {s.rodadas.map((r: any) => (
+        <details key={r.id} className="trabalho">
+          <summary>Rodada {r.n}: {r.trabalhador} → {r.veredito ?? "julgando…"} {r.juiz ? `(juiz ${r.juiz})` : ""}</summary>
+          <div className="evid">
+            {(r.julgamento?.criterios ?? []).map((c: any, i: number) => <div key={i}>{c.ok ? "✓" : "✗"} {c.criterio} <span className="nota">{c.motivo}</span></div>)}
+            {r.feedback && <div className="nota">Feedback: {r.feedback}</div>}
+            <pre className="json pequeno">{r.entrega}</pre>
+          </div>
+        </details>))}
+      {s.motivo && <span className="nota">{s.motivo}</span>}
+      <div className="acoes">
+        {s.estado === "executando" && <button className="sec pequeno" onClick={() => acao("pausar")} data-testid="sv-pausar">Pausar</button>}
+        {["executando", "pausada", "escalada"].includes(s.estado) && <>
+          <input value={fb} onChange={(e) => setFb(e.target.value)} placeholder="orientação para a próxima rodada" style={{ flex: 1 }} />
+          <button className="sec pequeno" disabled={!fb.trim()} onClick={() => { acao("intervir", { feedback: fb }); setFb(""); }}>Intervir</button></>}
+        {["pausada", "escalada"].includes(s.estado) && <>
+          <input type="number" min={0} max={5} value={extra} onChange={(e) => setExtra(Number(e.target.value))} style={{ width: 60 }} aria-label="Rodadas extras" />
+          <button className="pequeno" onClick={() => acao("retomar", { rodadas_extra: extra })}>Retomar</button></>}
+        {!["concluida", "encerrada", "aceita_pelo_usuario"].includes(s.estado) && <button className="sec pequeno" onClick={() => acao("cancelar")}>Cancelar</button>}
+      </div>
+      <Erro erro={erro} />
+    </div>
+  );
+}
+
+function NovaSupervisao({ cid, aberto, fechar, recarregar }: { cid: string; aberto: boolean; fechar: () => void; recarregar: () => void }) {
+  const { config } = useAlfred();
+  const [objetivo, setObjetivo] = useState("");
+  const [criterios, setCriterios] = useState("");
+  const [trab, setTrab] = useState("auto");
+  const [juiz, setJuiz] = useState("auto");
+  const [rodadas, setRodadas] = useState(3);
+  const [tetoCh, setTetoCh] = useState("");
+  const [tetoUsd, setTetoUsd] = useState("");
+  const [erro, setErro] = useState<string | null>(null);
+  const normal = (config?.modo ?? "normal") === "normal";
+  const criar = async () => {
+    setErro(null);
+    try {
+      await api.post(`/v1/conversas/${cid}/supervisao`, { command_id: novoId("sup"), objetivo, criterios: criterios.split("\n").map((c) => c.trim()).filter(Boolean),
+        trabalhador: trab, juiz, max_rodadas: rodadas, teto_chamadas: tetoCh ? Number(tetoCh) : undefined, teto_usd: tetoUsd ? Number(tetoUsd.replace(",", ".")) : undefined });
+      fechar(); recarregar();
+    } catch (e) { setErro((e as ErroApi).message); }
+  };
+  const opcoes = normal ? ["auto", "claude", "codex", "local"] : ["auto", "local"];
+  return (
+    <Modal titulo="Supervisionar um trabalho" aberto={aberto} fechar={fechar} rodape={<>
+      <button className="sec" onClick={fechar}>Cancelar</button>
+      <button onClick={criar} disabled={!objetivo.trim() || !criterios.trim()} data-testid="sv-criar">Delegar</button></>}>
+      <label>Objetivo<textarea rows={3} value={objetivo} onChange={(e) => setObjetivo(e.target.value)} data-testid="sv-objetivo" /></label>
+      <label>Critérios de aceite (um por linha)<textarea rows={4} value={criterios} onChange={(e) => setCriterios(e.target.value)} data-testid="sv-criterios" /></label>
+      <div className="grade3">
+        <label>Trabalhador<select value={trab} onChange={(e) => setTrab(e.target.value)}>{opcoes.map((o) => <option key={o}>{o}</option>)}</select></label>
+        <label>Juiz (outro modelo quando houver)<select value={juiz} onChange={(e) => setJuiz(e.target.value)}>{opcoes.map((o) => <option key={o}>{o}</option>)}</select></label>
+        <label>Rodadas (máx.)<input type="number" min={1} max={10} value={rodadas} onChange={(e) => setRodadas(Number(e.target.value))} /></label>
+        <label>Teto de chamadas<input value={tetoCh} onChange={(e) => setTetoCh(e.target.value)} placeholder="sem teto próprio" /></label>
+        <label>Teto em US$<input value={tetoUsd} onChange={(e) => setTetoUsd(e.target.value)} placeholder="sem teto próprio" /></label>
+      </div>
+      <p className="nota">Esgotou rodadas ou orçamento: a decisão volta para você. Tudo usa o orçamento desta conversa.</p>
+      <Erro erro={erro} />
+    </Modal>
+  );
+}
+
+function SkillsDaConversa({ conv, ultimo }: { conv: any; ultimo: any }) {
+  const [itens, setItens] = useState<any[]>([]);
+  const carregar = useCallback(() => { api.get(`/v1/conversas/${conv.id}/skills`).then((r) => setItens(r.data ?? [])).catch(() => setItens([])); }, [conv.id]);
+  useEffect(() => { carregar(); }, [carregar]);
+  const usadas: any[] = ultimo?.trabalho?.skills ?? [];
+  const habilitadas = itens.filter((i) => i.estado === "habilitado" && i.tipo !== "instrucoes");
+  const fixar = async (id: string, on: boolean) => {
+    const fixadas = itens.filter((i) => i.fixado_conversa && i.id !== id).map((i) => i.id).concat(on ? [id] : []);
+    await api.put(`/v1/conversas/${conv.id}/skills`, { fixadas }); carregar();
+  };
+  return (
+    <>
+      <h4>Skills</h4>
+      {usadas.length > 0 && <div className="nota">No último turno: {usadas.map((u) => <span key={u.id} className="chip">{u.titulo}</span>)}</div>}
+      {habilitadas.length === 0 ? <p className="nota">Nenhuma skill habilitada no escopo (veja Skills e agentes).</p> :
+        habilitadas.map((i) => <label key={i.id} className="opcao" style={{ margin: 0 }}><input type="checkbox" checked={i.fixado_conversa} onChange={(e) => fixar(i.id, e.target.checked)} />fixar {i.nome}</label>)}
+    </>
   );
 }
 
@@ -171,6 +279,7 @@ function PainelContexto({ conv, ultimo, recarregar, textoAtual }: { conv: any; u
         <button className="sec pequeno" onClick={async () => { try { setPrevia(await api.post(`/v1/conversas/${conv.id}/contexto`, { texto: textoAtual })); } catch (e) { setErro((e as ErroApi).message); } }} data-testid="previa-contexto">Prévia do contexto</button>
       </div>
       <Erro erro={erro} />
+      <SkillsDaConversa conv={conv} ultimo={ultimo} />
       <h4>{previa ? "Prévia (não enviada)" : "Contexto usado no último turno"}</h4>
       {!pac ? <p className="nota">Envie um turno ou peça a prévia.</p> : (
         <div data-testid="contexto-usado">
@@ -290,6 +399,7 @@ export default function Conversa() {
   const [aba, setAba] = useState("contexto");
   const [enviando, setEnviando] = useState(false);
   const [handoff, setHandoff] = useState<string | null>(null);
+  const [supervisionar, setSupervisionar] = useState(false);
   const fim = useRef<HTMLDivElement>(null);
   const carregar = useCallback(async () => {
     try {
@@ -332,6 +442,7 @@ export default function Conversa() {
           <Selo tipo="info">{conv.modo === "worktree" ? "Worktree" : "Local"}</Selo>
           <button className="sec pequeno" onClick={() => setAba("diff")} data-testid="topo-diff">Diff</button>
           <button className="sec pequeno" onClick={() => setAba("terminal")} data-testid="topo-terminal">Terminal</button>
+          <button className="sec pequeno" onClick={() => setSupervisionar(true)} data-testid="topo-supervisionar">Supervisionar</button>
           <button className="fantasma pequeno" onClick={async () => setHandoff((await api.get(`/v1/conversas/${cid}/handoff`)).markdown)}>Handoff</button>
         </header>
         <div className="fio">
@@ -355,6 +466,7 @@ export default function Conversa() {
                     {t.estado === "falhou" && <Faixa tipo="erro">{t.erro}</Faixa>}
                     {t.estado === "cancelado" && <span className="nota">{t.erro}</span>}
                     {t.estado === "aguardando_decisao" && <Decisao cid={cid} t={t} recarregar={carregar} />}
+                    {t.tipo === "supervisao" && t.trabalho?.supervisao_id && <Supervisao sid={t.trabalho.supervisao_id} recarregar={carregar} />}
                     {(t.trabalho?.diffs ?? []).length > 0 && <div className="cartao-acao" data-testid="cartao-diff">
                       <b>Alterações na worktree</b><span className="nota">{(t.trabalho.arquivos_editados ?? []).join(", ")}</span>
                       <div className="acoes"><button className="sec pequeno" onClick={() => setAba("diff")}>Revisar diff</button></div></div>}
@@ -407,6 +519,7 @@ export default function Conversa() {
         {aba === "arquivos" && <PainelArquivos conv={conv} ultimo={ultimo} />}
         {aba === "terminal" && <PainelTerminal conv={conv} />}
       </aside>
+      <NovaSupervisao cid={cid} aberto={supervisionar} fechar={() => setSupervisionar(false)} recarregar={carregar} />
       <Modal titulo="Handoff da conversa" aberto={handoff !== null} fechar={() => setHandoff(null)}
         rodape={<button className="sec" onClick={async () => { await ponte().copiar(handoff ?? ""); aviso("Handoff copiado"); }}>Copiar</button>}>
         <pre className="json">{handoff}</pre>
