@@ -70,6 +70,8 @@ class ModoPrivadoTest(unittest.TestCase):
                                       executables={"claude": str(self.claude.path)})
             self.assertEqual(deps.frontier.executable, str(self.claude.path))
             self.assertTrue(any("excluído" in d for d in deps.registry.discover(deadline=time.monotonic() + 5).diagnostics))
+            adapter = deps.target_router.frontier_factory(cfg.choice_targets[0].cli, "gpt-6-luna")
+            self.assertEqual((type(adapter).__name__, adapter.model), ("CodexCliAdapter", "gpt-6-luna"))
 
 
 if __name__ == "__main__":

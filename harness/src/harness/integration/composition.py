@@ -83,7 +83,10 @@ class DefaultTargetRouter:
     def consult(self, target: ChoiceTargetConfig, context: SubtaskContext, *, deadline: float,
                 cancel: CancelToken) -> FrontierResponse:
         if target.kind == "frontier_cli":
-            return self.frontier_factory(target.cli).run(context, deadline=deadline, cancel=cancel)
+            # o modelo do destino (ex.: codex gpt-6-luna) vale só para esta consulta filha
+            adapter = self.frontier_factory(target.cli, target.model_id) if target.model_id \
+                else self.frontier_factory(target.cli)
+            return adapter.run(context, deadline=deadline, cancel=cancel)
         endpoint = self.config.endpoint(target.endpoint_id or "")
         runtime = self.runtimes.get(endpoint.endpoint_id)
         if runtime is None:
@@ -103,14 +106,15 @@ class DefaultTargetRouter:
 
 
 def make_frontier(cli: CliKind, runner: SubprocessRunner, detector: RefusalDetectorPipeline, config: HarnessConfig,
-                  cwd: Optional[str], executables: Optional[Mapping[str, str]] = None) -> FrontierAdapter:
+                  cwd: Optional[str], executables: Optional[Mapping[str, str]] = None,
+                  model: Optional[str] = None) -> FrontierAdapter:
     kind = CliKind(cli)
     cls = ClaudeCliAdapter if kind is CliKind.CLAUDE else CodexCliAdapter
     exe = (executables or {}).get(kind.value) or kind.value
-    return cls(runner, detector, executable=exe, cwd=cwd, max_output_bytes=config.max_output_bytes)
+    return cls(runner, detector, executable=exe, cwd=cwd, model=model, max_output_bytes=config.max_output_bytes)
 
 
-def _no_external_frontier(cli: CliKind) -> FrontierAdapter:
+def _no_external_frontier(cli: CliKind, model: Optional[str] = None) -> FrontierAdapter:
     raise HarnessError.of(ErrorCode.POLICY_BLOCKED, "modo privado/offline: destino externo bloqueado")
 
 
@@ -186,8 +190,8 @@ def build_dependencies(config: HarnessConfig, state_dir: Path, *, verified_actor
         authenticator=TrustedActorAuthenticator(verified_actor_id),
         presentation_adapter=presentation_adapter,
         target_router=DefaultTargetRouter(config, runner, detector, runtimes, clock, cwd=cwd,
-                                          frontier_factory=(lambda cli: make_frontier(cli, runner, detector, config,
-                                                                                      cwd, exes))
+                                          frontier_factory=(lambda cli, model=None: make_frontier(
+                                              cli, runner, detector, config, cwd, exes, model))
                                           if frontier_enabled else _no_external_frontier),
     )
 
