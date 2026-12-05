@@ -44,7 +44,7 @@ export function Erro({ erro, tentar }: { erro: string | null; tentar?: () => voi
 export function Pagina({ titulo, sub, acoes, children }: { titulo: string; sub?: ReactNode; acoes?: ReactNode; children: ReactNode }) {
   return (
     <div className="pagina">
-      <header className="pagina-cab">
+      <header className="pagina-cab" style={titulo ? undefined : { display: "none" }}>
         <div>
           <h1>{titulo}</h1>
           {sub && <p className="sub">{sub}</p>}
@@ -111,4 +111,15 @@ export function Json({ valor }: { valor: unknown }) {
 export function OkNao({ ok, sim = "ok", nao = "falta" }: { ok: boolean | null | undefined; sim?: string; nao?: string }) {
   if (ok === null || ok === undefined) return <Selo tipo="neutro">desconhecido</Selo>;
   return ok ? <Selo tipo="ok">{sim}</Selo> : <Selo tipo="erro">{nao}</Selo>;
+}
+
+/** Logo do Alfred (docs/logo.svg preservado, copiado para public/ pelo build/icones.mjs). */
+export function Logo({ tamanho = 28, rotulo = "Alfred" }: { tamanho?: number; rotulo?: string }) {
+  return <img className="logo" src="/logo.svg" width={tamanho} height={tamanho} alt={rotulo} data-testid="logo" />;
+}
+
+/** Bolinha de estado da conversa: rodando, aguardando decisão/aprovação, concluída. */
+export function Estado({ estado }: { estado?: string }) {
+  const rot: Record<string, string> = { rodando: "rodando", aguardando: "aguardando decisão", concluida: "concluída", ociosa: "sem turnos" };
+  return <span className={`estado estado-${estado ?? "ociosa"}`} title={rot[estado ?? "ociosa"] ?? estado} aria-label={rot[estado ?? "ociosa"] ?? estado} />;
 }

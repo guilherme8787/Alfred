@@ -1,0 +1,63 @@
+{
+  "origem": "docs/logo.svg",
+  "sha256_origem": "83e562e524d0c4e9cf9d390fc7704355ca6c3f793b55fedfc0d11d9294caee0b",
+  "viewBox": "0 0 512 512",
+  "nota": "rasterizado do SVG original pelo Chromium do Electron; nenhum redesenho, recorte ou troca de cor",
+  "icones": [
+    {
+      "tamanho": 16,
+      "arquivo": "16x16.png",
+      "sha256": "6ae9235d44273e37225dbc68e7d605fb2dbb056c474231b99714fc3be68bf6fc"
+    },
+    {
+      "tamanho": 22,
+      "arquivo": "22x22.png",
+      "sha256": "e829d763cb56016791869ae27b13a350383280b900991ec6cd35522b5d9acb92"
+    },
+    {
+      "tamanho": 24,
+      "arquivo": "24x24.png",
+      "sha256": "f8f4f8e0509fb822af8c535c97b9902ae2f2979c4f87e888c7f68a63d573dd0d"
+    },
+    {
+      "tamanho": 32,
+      "arquivo": "32x32.png",
+      "sha256": "19b10a3ee7692cd552e5279d7f671f4ab665325be10c587c26088bc9d4b117ee"
+    },
+    {
+      "tamanho": 44,
+      "arquivo": "44x44.png",
+      "sha256": "592391f6c288ecd04144358bc6bd3e1530665ebb12fdf9cff738e73341526b62"
+    },
+    {
+      "tamanho": 48,
+      "arquivo": "48x48.png",
+      "sha256": "b7af8bef112c73ecd80196060348f4615ae72a68d0afb49c3d10d3739c6ad4a7"
+    },
+    {
+      "tamanho": 64,
+      "arquivo": "64x64.png",
+      "sha256": "8cc701f2a65679647b25e6179bcadbe8af78985cfad148c562296c4eb0552893"
+    },
+    {
+      "tamanho": 128,
+      "arquivo": "128x128.png",
+      "sha256": "6e6d02809114f69fdba5e4dfc488cc57e77bfcbcde9b23c1bff0b0316861e827"
+    },
+    {
+      "tamanho": 256,
+      "arquivo": "256x256.png",
+      "sha256": "432db4356fc03f4853866d11a6014e7e0e08740a3bcb6ae45524604e9d33f937"
+    },
+    {
+      "tamanho": 512,
+      "arquivo": "512x512.png",
+      "sha256": "54f0fc3ab86e62404fdaaee3cef05a279d64c1d122f8c9d4ecfd2788e95cdd1e"
+    },
+    {
+      "tamanho": 1024,
+      "arquivo": "1024x1024.png",
+      "sha256": "fb6a2d83d62e13a47e1b360b6d3ffd951417b956604dd7859ccd46c8f69ec53f"
+    }
+  ]
+}

@@ -6,6 +6,11 @@ const CHOICE = "ch-[a-f0-9]{32}";
 const JOB = "[a-f0-9]{16}";
 const CONVERSA = "[A-Za-z0-9._-]{1,64}";
 const PERFIL = "[a-z0-9][a-z0-9_-]{0,39}";
+const PROJ = "p-[a-f0-9]{12}";
+const TURNO = "t[a-f0-9]{15}";
+const ART = "a[a-f0-9]{15}";
+const APROV = "ap-[a-f0-9]{12}";
+const SNAP = "[A-Za-z0-9._:-]{1,160}";
 
 type Regra = { metodo: "GET" | "POST" | "PUT" | "DELETE"; rota: RegExp; consulta?: string[] };
 
@@ -40,9 +45,40 @@ export const REGRAS: Regra[] = [
   r("GET", "/v1/backup"),
   r("POST", "/v1/backup"),
   r("GET", "/v1/historico", FILTROS),
-  r("GET", "/v1/conversas", ["limite"]),
+  // Fase C: projetos, conversas, turnos, contexto, memória, busca, agente (G29–G40)
+  r("GET", "/v1/projetos", ["arquivados"]),
+  r("POST", "/v1/projetos"),
+  r("POST", "/v1/projetos/importar"),
+  r("GET", `/v1/projetos/${PROJ}`),
+  r("PUT", `/v1/projetos/${PROJ}`),
+  r("DELETE", `/v1/projetos/${PROJ}`),
+  r("GET", `/v1/projetos/${PROJ}/(conversas|indice)`),
+  r("POST", `/v1/projetos/${PROJ}/indexar`),
+  r("GET", "/v1/conversas", ["limite", "projeto", "avulsas"]),
+  r("POST", "/v1/conversas"),
   r("GET", `/v1/conversas/${CONVERSA}`),
+  r("PUT", `/v1/conversas/${CONVERSA}`),
   r("DELETE", `/v1/conversas/${CONVERSA}`),
+  r("GET", `/v1/conversas/${CONVERSA}/(diretorios|handoff|artefatos|turnos|diff|planos|permissoes)`),
+  r("GET", `/v1/conversas/${CONVERSA}/aprovacoes`, ["pendentes"]),
+  r("PUT", `/v1/conversas/${CONVERSA}/diretorios`),
+  r("POST", `/v1/conversas/${CONVERSA}/(indexar|contexto|turnos|terminal)`),
+  r("POST", `/v1/conversas/${CONVERSA}/diff/(trecho|commit|aplicar|pr)`),
+  r("DELETE", `/v1/conversas/${CONVERSA}/permissoes`),
+  r("GET", `/v1/conversas/${CONVERSA}/turnos/${TURNO}`),
+  r("GET", `/v1/conversas/${CONVERSA}/turnos/${TURNO}/contexto`),
+  r("POST", `/v1/conversas/${CONVERSA}/turnos/${TURNO}/decisao`),
+  r("GET", "/v1/turnos", ["estado", "projeto", "limite"]),
+  r("GET", `/v1/contexto/${SNAP}`),
+  r("GET", `/v1/artefatos/${ART}`),
+  r("GET", "/v1/memoria", ["projeto", "conversa", "tipo"]),
+  r("POST", "/v1/memoria"),
+  r("PUT", "/v1/memoria/[0-9]{1,12}"),
+  r("DELETE", "/v1/memoria/[0-9]{1,12}"),
+  r("GET", "/v1/busca", ["q", "projeto", "conversa", "tipos", "limite"]),
+  r("GET", "/v1/aprovacoes", ["todas"]),
+  r("POST", `/v1/aprovacoes/${APROV}`),
+  r("GET", "/v1/agente/(papeis|reservas)"),
   r("GET", "/v1/exportar", FILTROS),
   r("GET", "/v1/backlog/status", ["repo"]),
   r("POST", "/v1/backlog/(iniciar|pausar|retomar|concluir)"),

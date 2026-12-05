@@ -1,0 +1,416 @@
+// Conversa estilo Codex (layout v3): fio central limpo, trabalho do turno recolhível, aprovações e
+// decisão de recusa inline, composer com diretórios/anexos/preset/modelo/permissão e selo de envio
+// externo; painel direito com Contexto, Diff, Arquivos e Terminal. Sem UI otimista: a mensagem só
+// aparece depois que o serviço local confirma o turno.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, ErroApi, fmtCusto, fmtDur, novoId, ponte } from "../api";
+import { Carregando, Erro, Faixa, Logo, Modal, Selo, Vazio } from "../componentes";
+import { useAlfred } from "../contexto";
+
+type Dir = { caminho: string; papel: string; globs: string[]; indexar: boolean; origem?: string; incluido?: boolean };
+const PAPEIS: Record<string, string> = { trabalho: "Trabalho (principal)", leitura: "Leitura", referencia: "Referência" };
+const COMANDOS: [string, string][] = [["/lembrar", "grava um fato na memória"], ["/decisao", "grava uma decisão"],
+  ["/esquecer", "apaga uma memória pelo número"], ["/memoria", "lista a memória"], ["/handoff", "resumo para continuar depois"]];
+
+export function Diretorios({ itens, salvar, comOrigem = true }: { itens: Dir[]; salvar: (d: Dir[]) => Promise<void> | void; comOrigem?: boolean }) {
+  const [lista, setLista] = useState<Dir[]>(itens);
+  const [sujo, setSujo] = useState(false);
+  useEffect(() => { setLista(itens); setSujo(false); }, [itens]);
+  const mudar = (i: number, m: Partial<Dir>) => { setLista((l) => l.map((d, j) => (j === i ? { ...d, ...m } : m.papel === "trabalho" && d.papel === "trabalho" ? { ...d, papel: "leitura" } : d))); setSujo(true); };
+  const adicionar = async () => {
+    const r = await ponte().escolher("diretorio");
+    if (!r.ok || !r.caminhos[0]) return;
+    setLista((l) => [...l, { caminho: r.caminhos[0], papel: l.some((d) => d.papel === "trabalho") ? "leitura" : "trabalho", globs: ["**/*"], indexar: true, origem: "conversa", incluido: true }]);
+    setSujo(true);
+  };
+  return (
+    <div className="painel-corpo" style={{ padding: 0 }} data-testid="diretorios">
+      {lista.length === 0 && <p className="nota">Nenhum diretório alvo: a conversa só usa memória e o que você escrever.</p>}
+      {lista.map((d, i) => (
+        <div key={d.caminho} className={`dir-item ${d.incluido === false ? "excluido" : ""}`}>
+          <div className="caminho">{d.caminho}</div>
+          <div className="acoes">
+            <select value={d.papel} onChange={(e) => mudar(i, { papel: e.target.value })} aria-label="Papel">
+              {Object.entries(PAPEIS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+            {comOrigem && <Selo>{d.origem === "projeto" ? "do projeto" : "da conversa"}</Selo>}
+            <label className="opcao" style={{ margin: 0 }}><input type="checkbox" checked={d.indexar} onChange={(e) => mudar(i, { indexar: e.target.checked })} />indexar</label>
+            {comOrigem && <label className="opcao" style={{ margin: 0 }}><input type="checkbox" checked={d.incluido !== false} onChange={(e) => mudar(i, { incluido: e.target.checked })} data-testid={`incluir-${i}`} />incluído</label>}
+            <button className="fantasma pequeno" onClick={() => { setLista((l) => l.filter((_, j) => j !== i)); setSujo(true); }} aria-label="Remover">remover</button>
+          </div>
+          <label style={{ margin: 0 }}>padrões (globs, ! exclui)
+            <input value={d.globs.join(", ")} onChange={(e) => mudar(i, { globs: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} />
+          </label>
+        </div>
+      ))}
+      <div className="acoes">
+        <button className="sec pequeno" onClick={adicionar} data-testid="dir-adicionar">Adicionar diretório</button>
+        <button className="pequeno" disabled={!sujo} onClick={() => salvar(lista)} data-testid="dir-salvar">Salvar diretórios</button>
+      </div>
+    </div>
+  );
+}
+
+function linhaTrabalho(t: any): string {
+  const w = t.trabalho ?? {};
+  const partes = [`Trabalhou por ${fmtDur(t.dur_ms ?? w.duracao_ms ?? 0)}`];
+  const lidos = (w.arquivos_lidos ?? []).length, editados = (w.arquivos_editados ?? []).length, cmds = (w.comandos ?? []).length;
+  const det = [lidos && `leu ${lidos} arquivo(s)`, editados && `editou ${editados}`, cmds && `rodou ${cmds} comando(s)`].filter(Boolean);
+  if (det.length) partes.push(det.join(", "));
+  if (w.contexto) partes.push(`${w.contexto.itens} fonte(s) no contexto`);
+  return partes.join(" · ");
+}
+
+function Trabalho({ t }: { t: any }) {
+  const w = t.trabalho ?? {};
+  if (t.tipo === "comando") return null;
+  return (
+    <details className="trabalho" data-testid={`trabalho-${t.n}`}>
+      <summary>{t.estado === "executando" ? <><span className="girando" /> Trabalhando…</> : linhaTrabalho(t)}</summary>
+      <div className="evid">
+        {w.contexto && <div>Contexto: {w.contexto.itens} item(ns), {w.contexto.omitidos} omitido(s), {w.contexto.tokens}/{w.contexto.orcamento} tokens · busca {w.contexto.busca ?? "fts5"}</div>}
+        {(w.arquivos_lidos ?? []).length > 0 && <div>Arquivos lidos: {(w.arquivos_lidos ?? []).map((a: string) => <span key={a} className="chip">{a}</span>)}</div>}
+        {(w.arquivos_editados ?? []).length > 0 && <div>Editados: {(w.arquivos_editados ?? []).map((a: string) => <span key={a} className="chip">{a}</span>)}</div>}
+        {(w.comandos ?? []).length > 0 && <div>Comandos (sandbox, sem rede): {(w.comandos ?? []).map((a: string, i: number) => <code key={i} className="chip">{a}</code>)}</div>}
+        {w.fonte && <div>Fonte: {w.fonte}{w.modelo ? ` · ${w.modelo}` : ""} · {w.tentativas ?? 0} tentativa(s){w.reparo ? " · reparo local" : ""} · validação {w.validacao}</div>}
+        {(w.fases ?? []).length > 0 && <div>Fases: {(w.fases ?? []).map((f: any, i: number) => <span key={i} className="chip">{f.etapa ?? f.n}: {f.resultado ?? f.status} ({f.fonte})</span>)}</div>}
+        {w.sandbox && !Array.isArray(w.sandbox) && <div>Sandbox: {w.sandbox.estado}</div>}
+        <div>Custo: {t.custo_conhecido === false ? fmtCusto(null, t.custo_usd, 1) : fmtCusto(t.custo_usd ?? 0)}{w.destino && w.destino !== "auto" ? ` · destino ${w.destino}` : ""}</div>
+        {w.erros?.length > 0 && <div className="nota">Erros: {w.erros.join("; ")}</div>}
+      </div>
+    </details>
+  );
+}
+
+function Decisao({ cid, t, recarregar }: { cid: string; t: any; recarregar: () => void }) {
+  const d = t.trabalho?.decisao ?? {};
+  const [alvo, setAlvo] = useState("");
+  const [conf, setConf] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+  const [ocupado, setOcupado] = useState(false);
+  const info = (d.alvos ?? []).find((a: any) => a.target_id === alvo);
+  const enviar = async (action: string) => {
+    setErro(null); setOcupado(true);
+    try {
+      await api.post(`/v1/conversas/${cid}/turnos/${t.id}/decisao`, { action, selected_target: action === "consult_other" ? alvo : undefined, confirmar_envio_externo: conf });
+      recarregar();
+    } catch (e) { setErro((e as ErroApi).message); } finally { setOcupado(false); }
+  };
+  return (
+    <div className="cartao-acao" data-testid="decisao-inline">
+      <b>O provedor recusou este pedido.</b>
+      {d.recusa && <span className="nota">{d.recusa}</span>}
+      <span className="nota">Nada foi reenviado. Escolha: encerrar, reformular, ou consultar outra IA (uma chamada, no mesmo saldo da conversa).</span>
+      <div className="acoes">
+        {(d.alvos ?? []).map((a: any) => (
+          <label key={a.target_id} className="opcao" style={{ margin: 0 }}>
+            <input type="radio" name={`alvo-${t.id}`} checked={alvo === a.target_id} onChange={() => { setAlvo(a.target_id); setConf(false); }} data-testid={`alvo-inline-${a.target_id}`} />
+            {a.rotulo ?? a.target_id} {a.envio_externo ? <Selo tipo="aviso">envia para fora</Selo> : <Selo>local</Selo>}
+          </label>
+        ))}
+      </div>
+      {info?.envio_externo && <label className="opcao confirmar"><input type="checkbox" checked={conf} onChange={(e) => setConf(e.target.checked)} data-testid="confirmar-externo" />
+        Confirmo enviar este pedido para {info.provedor ?? info.target_id} (fora da máquina; custo {info.custo_usd == null ? "desconhecido" : fmtCusto(info.custo_usd)}).</label>}
+      <div className="acoes">
+        <button className="sec" onClick={() => enviar("stop")} disabled={ocupado} data-testid="decidir-encerrar">Encerrar</button>
+        <button className="sec" onClick={() => enviar("rephrase")} disabled={ocupado}>Reformular</button>
+        <button onClick={() => enviar("consult_other")} disabled={ocupado || !alvo || (info?.envio_externo && !conf)} data-testid="decidir-consultar">Consultar outra IA</button>
+      </div>
+      <Erro erro={erro} />
+    </div>
+  );
+}
+
+function Aprovacao({ ap, recarregar, abrirDiff }: { ap: any; recarregar: () => void; abrirDiff: () => void }) {
+  const [erro, setErro] = useState<string | null>(null);
+  const [cmd] = useState(() => novoId("apr"));
+  const decidir = async (decisao: string) => {
+    setErro(null);
+    try { await api.post(`/v1/aprovacoes/${ap.id}`, { decisao, command_id: `${cmd}-${decisao}` }); recarregar(); }
+    catch (e) { setErro((e as ErroApi).message); }
+  };
+  const det = ap.detalhe ?? {};
+  return (
+    <div className="cartao-acao" data-testid={`aprovacao-${ap.acao}`}>
+      <div><Selo tipo="aviso">aprovação</Selo> <b>{ap.resumo}</b></div>
+      {ap.acao === "plano" && <ol>{(det.passos ?? []).map((p: any) => <li key={p[0]}><Selo>{p[1]}</Selo> {p[2]}</li>)}</ol>}
+      {ap.acao === "diff" && <div className="nota">+{det.mais ?? 0} −{det.menos ?? 0} em {(det.arquivos ?? []).join(", ")} <button className="link" onClick={abrirDiff}>revisar diff</button></div>}
+      {ap.acao === "externo" && det.comandos && <><Faixa tipo="aviso">Efeito externo: o Alfred não executa; aprovado, mostra os comandos.</Faixa>{det.comandos.map((c: string) => <code key={c} className="chip">{c}</code>)}</>}
+      {ap.acao === "aplicar_diff" && <span className="nota">Aplica os commits da worktree como alterações no seu diretório principal (sem commit).</span>}
+      <div className="acoes">
+        <button onClick={() => decidir("aprovar_uma_vez")} data-testid="aprovar-uma-vez">Aprovar uma vez</button>
+        {ap.duravel_permitido && <button className="sec" onClick={() => decidir("aprovar_conversa")} data-testid="aprovar-conversa">Aprovar nesta conversa</button>}
+        <button className="sec" onClick={() => decidir("recusar")} data-testid="recusar">Recusar</button>
+      </div>
+      <Erro erro={erro} />
+    </div>
+  );
+}
+
+function PainelContexto({ conv, ultimo, recarregar, textoAtual }: { conv: any; ultimo: any; recarregar: () => void; textoAtual: string }) {
+  const { aviso } = useAlfred();
+  const [snap, setSnap] = useState<any>(null);
+  const [previa, setPrevia] = useState<any>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  useEffect(() => {
+    setSnap(null);
+    if (ultimo && ultimo.tipo !== "comando" && ultimo.trabalho?.contexto)
+      api.get(`/v1/conversas/${conv.id}/turnos/${ultimo.id}/contexto`).then(setSnap).catch(() => setSnap(null));
+  }, [conv.id, ultimo?.id, ultimo?.estado]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pac = previa ?? snap?.pacote;
+  return (
+    <div className="painel-corpo" data-testid="painel-contexto">
+      <h4 style={{ marginTop: 0 }}>Diretórios alvo</h4>
+      <Diretorios itens={conv.diretorios} salvar={async (d) => {
+        setErro(null);
+        try { await api.put(`/v1/conversas/${conv.id}/diretorios`, { diretorios: d }); aviso("Diretórios salvos"); recarregar(); }
+        catch (e) { setErro((e as ErroApi).message); }
+      }} />
+      <div className="acoes">
+        <button className="sec pequeno" onClick={async () => { try { await api.post(`/v1/conversas/${conv.id}/indexar`, {}); aviso("Indexando os diretórios incluídos"); } catch (e) { setErro((e as ErroApi).message); } }}>Indexar diretórios</button>
+        <button className="sec pequeno" onClick={async () => { try { setPrevia(await api.post(`/v1/conversas/${conv.id}/contexto`, { texto: textoAtual })); } catch (e) { setErro((e as ErroApi).message); } }} data-testid="previa-contexto">Prévia do contexto</button>
+      </div>
+      <Erro erro={erro} />
+      <h4>{previa ? "Prévia (não enviada)" : "Contexto usado no último turno"}</h4>
+      {!pac ? <p className="nota">Envie um turno ou peça a prévia.</p> : (
+        <div data-testid="contexto-usado">
+          <div className="nota">{pac.usados_tokens}/{pac.orcamento_tokens} tokens · busca {pac.busca ?? "fts5"}{pac.redacoes ? ` · ${pac.redacoes} segredo(s) redigido(s)` : ""}</div>
+          <div className="barra-tokens"><span style={{ width: `${Math.min(100, (100 * pac.usados_tokens) / pac.orcamento_tokens)}%` }} /></div>
+          {pac.itens.map((i: any, k: number) => <div key={k} className="fonte-item"><span><Selo>{i.tipo}</Selo> {i.titulo}</span><span className="nota">{i.tokens} tk</span></div>)}
+          {pac.omitidos.length > 0 && <details><summary>{pac.omitidos.length} omitido(s)</summary>
+            {pac.omitidos.map((o: any, k: number) => <div key={k} className="fonte-item"><span>{o.titulo}</span><span className="nota">{o.motivo}</span></div>)}</details>}
+          {snap && !previa && <div className="nota">snapshot {snap.id} · {snap.reproduzivel ? "reproduzível" : "divergente"} · digest {String(snap.digest).slice(0, 12)}…</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function linhasDiff(texto: string) {
+  return texto.split("\n").map((l, i) => <div key={i} className={l.startsWith("+") ? "mais" : l.startsWith("-") ? "menos" : l.startsWith("@@") ? "cab" : ""}>{l}</div>);
+}
+
+function PainelDiff({ conv, recarregar }: { conv: any; recarregar: () => void }) {
+  const [d, setD] = useState<any>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  const [msg, setMsg] = useState("");
+  const carregar = useCallback(async () => { try { setD(await api.get(`/v1/conversas/${conv.id}/diff`)); } catch (e) { setErro((e as ErroApi).message); } }, [conv.id]);
+  useEffect(() => { carregar(); }, [carregar, conv.atualizada]);
+  const trecho = async (h: any, acao: string) => {
+    setErro(null);
+    try { setD(await api.post(`/v1/conversas/${conv.id}/diff/trecho`, { acao, arquivo: h.arquivo, indice: h.indice, command_id: novoId("tr") })); }
+    catch (e) { setErro((e as ErroApi).message); }
+  };
+  const pedir = async (rota: string, corpo: any = {}) => {
+    setErro(null);
+    try { await api.post(`/v1/conversas/${conv.id}/diff/${rota}`, corpo); recarregar(); } catch (e) { setErro((e as ErroApi).message); }
+  };
+  if (conv.modo !== "worktree") return <div className="painel-corpo"><Faixa tipo="info">Conversa em modo Local: o agente não escreve; diffs só em conversas Worktree.</Faixa></div>;
+  if (!d) return <div className="painel-corpo"><Carregando /></div>;
+  if (!d.worktree) return <div className="painel-corpo"><p className="nota">A worktree é criada no primeiro passo de escrita aprovado do agente.</p></div>;
+  return (
+    <div className="painel-corpo" data-testid="painel-diff">
+      <div className="nota">ramo {d.ramo} · {d.commits.length} commit(s)</div>
+      {d.trechos.length === 0 && d.preparados.length === 0 && <p className="nota">Sem alterações pendentes.</p>}
+      {d.trechos.map((h: any, i: number) => (
+        <div key={`n${i}`}><div className="acoes"><b className="nota">{h.arquivo} #{h.indice + 1}</b>
+          <button className="sec pequeno" onClick={() => trecho(h, "preparar")}>preparar</button>
+          <button className="sec pequeno" onClick={() => trecho(h, "reverter")}>reverter</button></div>
+          <pre className="diff">{linhasDiff(h.texto)}</pre></div>))}
+      {d.preparados.length > 0 && <h4>Preparados</h4>}
+      {d.preparados.map((h: any, i: number) => (
+        <div key={`p${i}`}><div className="acoes"><b className="nota">{h.arquivo} #{h.indice + 1}</b>
+          <button className="sec pequeno" onClick={() => trecho(h, "despreparar")}>despreparar</button></div>
+          <pre className="diff">{linhasDiff(h.texto)}</pre></div>))}
+      <label>Mensagem do commit<input value={msg} onChange={(e) => setMsg(e.target.value)} /></label>
+      <div className="acoes">
+        <button className="pequeno" onClick={() => pedir("commit", { mensagem: msg })}>Commit (pede aprovação)</button>
+        <button className="sec pequeno" onClick={() => pedir("aplicar")} disabled={!d.commits.length}>Aplicar no principal</button>
+        <button className="sec pequeno" onClick={() => pedir("pr")} disabled={!d.commits.length}>PR (efeito externo)</button>
+      </div>
+      {d.commits.map((c: any) => <div key={c.hash} className="fonte-item"><code>{c.hash.slice(0, 8)}</code><span>{c.mensagem}</span></div>)}
+      <Erro erro={erro} />
+    </div>
+  );
+}
+
+function PainelArquivos({ conv, ultimo }: { conv: any; ultimo: any }) {
+  const [arts, setArts] = useState<any[]>([]);
+  const [ver, setVer] = useState<any>(null);
+  useEffect(() => { api.get(`/v1/conversas/${conv.id}/artefatos`).then((r) => setArts(r.data)).catch(() => setArts([])); }, [conv.id, conv.atualizada]);
+  const lidos: string[] = ultimo?.trabalho?.arquivos_lidos ?? [];
+  return (
+    <div className="painel-corpo" data-testid="painel-arquivos">
+      <h4 style={{ marginTop: 0 }}>Fontes do último turno</h4>
+      {lidos.length ? lidos.map((a) => <div key={a} className="fonte-item"><span>{a}</span></div>) : <p className="nota">Nenhum arquivo entrou no último contexto.</p>}
+      <h4>Artefatos (versionados com hash)</h4>
+      {arts.length === 0 ? <p className="nota">Nenhum artefato.</p> : arts.map((a) => (
+        <div key={a.id} className="fonte-item"><button className="link" onClick={async () => setVer(await api.get(`/v1/artefatos/${a.id}`))}>{a.nome}</button>
+          <span className="nota">v{a.versao} · {a.tipo} · {String(a.hash).slice(0, 8)}</span></div>))}
+      <Modal titulo={ver?.nome ?? ""} aberto={!!ver} fechar={() => setVer(null)}>
+        {ver && <><p className="nota">sha256 {ver.hash} · {ver.tamanho} bytes</p>{ver.tipo === "diff" ? <pre className="diff">{linhasDiff(ver.conteudo)}</pre> : <pre className="json">{ver.conteudo}</pre>}</>}
+      </Modal>
+    </div>
+  );
+}
+
+function PainelTerminal({ conv }: { conv: any }) {
+  const [cmd, setCmd] = useState("");
+  const [saidas, setSaidas] = useState<any[]>([]);
+  const [erro, setErro] = useState<string | null>(null);
+  const [ocupado, setOcupado] = useState(false);
+  const rodar = async () => {
+    setErro(null); setOcupado(true);
+    try { const r = await api.post(`/v1/conversas/${conv.id}/terminal`, { comando: cmd, command_id: novoId("term") }); setSaidas((s) => [...s, { cmd, ...r }]); setCmd(""); }
+    catch (e) { setErro((e as ErroApi).message); } finally { setOcupado(false); }
+  };
+  return (
+    <div className="painel-corpo" data-testid="painel-terminal">
+      <p className="nota">Roda no sandbox (rede desligada, sem privilégio) com uma cópia do diretório principal{conv.worktree ? " (worktree)" : ""}. Nada roda no seu sistema.</p>
+      {saidas.map((s, i) => <div key={i} className="terminal-saida">$ {s.cmd}{"\n"}{s.stdout}{s.stderr}{"\n"}[exit {s.exit_code}{s.timeout ? ", tempo esgotado" : ""}]</div>)}
+      <div className="acoes"><input style={{ flex: 1 }} value={cmd} onChange={(e) => setCmd(e.target.value)} onKeyDown={(e) => e.key === "Enter" && cmd.trim() && rodar()} placeholder="python -m unittest" />
+        <button className="pequeno" onClick={rodar} disabled={!cmd.trim() || ocupado}>Rodar</button></div>
+      <Erro erro={erro} />
+    </div>
+  );
+}
+
+export default function Conversa() {
+  const { params, config, eventos, aviso, recarregarLateral, projetos, irPara } = useAlfred();
+  const cid = params.id as string;
+  const [conv, setConv] = useState<any>(null);
+  const [aprovs, setAprovs] = useState<any[]>([]);
+  const [erro, setErro] = useState<string | null>(null);
+  const [texto, setTexto] = useState("");
+  const [anexos, setAnexos] = useState<string[]>([]);
+  const [presets, setPresets] = useState<any[]>([]);
+  const [preset, setPreset] = useState("");
+  const [destino, setDestino] = useState("auto");
+  const [permissao, setPermissao] = useState("perguntar");
+  const [aba, setAba] = useState("contexto");
+  const [enviando, setEnviando] = useState(false);
+  const [handoff, setHandoff] = useState<string | null>(null);
+  const fim = useRef<HTMLDivElement>(null);
+  const carregar = useCallback(async () => {
+    try {
+      const [c, a] = await Promise.all([api.get(`/v1/conversas/${cid}`), api.get(`/v1/conversas/${cid}/aprovacoes`)]);
+      setConv(c); setAprovs(a.data);
+    } catch (e) { setErro((e as ErroApi).message); }
+  }, [cid]);
+  useEffect(() => { carregar(); api.get("/v1/harness/presets").then((r) => setPresets(r.data ?? [])).catch(() => null); }, [carregar]);
+  useEffect(() => { if (conv) { setDestino(conv.destino ?? "auto"); setPermissao(conv.permissao ?? "perguntar"); setPreset(conv.preset ?? ""); } }, [conv?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { carregar(); }, [eventos.length, carregar]);
+  const executando = conv?.turnos?.some((t: any) => t.estado === "executando");
+  useEffect(() => { if (!executando) return; const t = setInterval(carregar, 1200); return () => clearInterval(t); }, [executando, carregar]);
+  useEffect(() => { fim.current?.scrollIntoView({ block: "end" }); }, [conv?.turnos?.length, conv?.turnos?.at?.(-1)?.estado]);
+  const modo = config?.modo ?? "normal";
+  const pres = presets.find((p) => p.id === preset);
+  const externo = modo === "normal" && destino !== "local" && !(pres && pres.frontier === false);
+  const enviar = async () => {
+    const t = texto.trim();
+    if (!t || enviando) return;
+    setEnviando(true); setErro(null);
+    try {
+      await api.post(`/v1/conversas/${cid}/turnos`, { command_id: novoId("turno"), texto: t, destino, permissao, preset: preset || undefined, anexos });
+      setTexto(""); setAnexos([]); await carregar(); recarregarLateral();
+    } catch (e) { setErro((e as ErroApi).message); } finally { setEnviando(false); }
+  };
+  const anexar = async () => { const r = await ponte().escolher("arquivo"); if (r.ok) setAnexos((a) => [...new Set([...a, ...r.caminhos])].slice(0, 20)); };
+  const salvarConversa = async (m: any) => { try { await api.put(`/v1/conversas/${cid}`, m); await carregar(); } catch (e) { setErro((e as ErroApi).message); } };
+  const ultimo = useMemo(() => [...(conv?.turnos ?? [])].reverse().find((t: any) => t.tipo !== "comando"), [conv]);
+  if (!conv) return <div className="conversa"><div className="fio">{erro ? <Erro erro={erro} /> : <Carregando />}</div></div>;
+  const proj = projetos.find((p) => p.id === conv.projeto_id);
+  const incluidos = conv.diretorios.filter((d: any) => d.incluido !== false);
+  const aprovPorTurno = (tid: string) => aprovs.filter((a) => a.turno_id === tid && a.estado === "pendente");
+  const soltas = aprovs.filter((a) => !a.turno_id && a.estado === "pendente");
+  return (
+    <>
+      <div className="conversa" data-testid="conversa">
+        <header className="conversa-topo">
+          <h2 title={conv.titulo}>{conv.titulo || "Nova conversa"}</h2>
+          {proj ? <button className="fantasma pequeno" onClick={() => irPara("projeto", { id: proj.id })}>{proj.nome}</button> : <Selo>Avulsa</Selo>}
+          <Selo tipo="info">{conv.modo === "worktree" ? "Worktree" : "Local"}</Selo>
+          <button className="sec pequeno" onClick={() => setAba("diff")} data-testid="topo-diff">Diff</button>
+          <button className="sec pequeno" onClick={() => setAba("terminal")} data-testid="topo-terminal">Terminal</button>
+          <button className="fantasma pequeno" onClick={async () => setHandoff((await api.get(`/v1/conversas/${cid}/handoff`)).markdown)}>Handoff</button>
+        </header>
+        <div className="fio">
+          <div className="fio-dentro">
+            {conv.turnos.length === 0 && conv.mensagens?.length === 0 && (
+              <Vazio><Logo tamanho={56} /><b>Como posso ajudar?</b>
+                <span>O contexto vem dos diretórios alvo ({incluidos.length}) e da memória do {proj ? "projeto" : "Alfred"}. Use / para comandos.</span></Vazio>
+            )}
+            {conv.turnos.length === 0 && (conv.mensagens ?? []).map((m: any, i: number) => m.papel === "user"
+              ? <div key={i} className="msg-usuario">{m.conteudo}</div>
+              : <div key={i} className="msg-alfred"><Logo tamanho={26} /><div className="corpo">{m.conteudo}</div></div>)}
+            {conv.turnos.map((t: any) => (
+              <div key={t.id} style={{ display: "grid", gap: 10 }} data-testid={`turno-${t.n}`}>
+                <div className="msg-usuario">{t.pedido}</div>
+                <div className="msg-alfred">
+                  <Logo tamanho={26} />
+                  <div className="corpo">
+                    <Trabalho t={t} />
+                    {t.estado === "executando" && !t.resposta && <span className="nota">…</span>}
+                    {t.resposta && <div data-testid={`resposta-${t.n}`}>{t.resposta}</div>}
+                    {t.estado === "falhou" && <Faixa tipo="erro">{t.erro}</Faixa>}
+                    {t.estado === "cancelado" && <span className="nota">{t.erro}</span>}
+                    {t.estado === "aguardando_decisao" && <Decisao cid={cid} t={t} recarregar={carregar} />}
+                    {(t.trabalho?.diffs ?? []).length > 0 && <div className="cartao-acao" data-testid="cartao-diff">
+                      <b>Alterações na worktree</b><span className="nota">{(t.trabalho.arquivos_editados ?? []).join(", ")}</span>
+                      <div className="acoes"><button className="sec pequeno" onClick={() => setAba("diff")}>Revisar diff</button></div></div>}
+                    {aprovPorTurno(t.id).map((a) => <Aprovacao key={a.id} ap={a} recarregar={carregar} abrirDiff={() => setAba("diff")} />)}
+                  </div>
+                </div>
+              </div>
+            ))}
+            {soltas.map((a) => <Aprovacao key={a.id} ap={a} recarregar={carregar} abrirDiff={() => setAba("diff")} />)}
+            <div ref={fim} />
+          </div>
+        </div>
+        <div className="composer-area">
+          <div className="composer" data-testid="composer">
+            <div className="chips">
+              {incluidos.map((d: any) => <span key={d.caminho} className="chip" title={d.caminho}>{d.papel === "trabalho" ? "● " : ""}{d.caminho.split("/").pop()}</span>)}
+              {anexos.map((a) => <span key={a} className="chip" title={a}>📎 {a.split("/").pop()} <button className="fantasma pequeno" onClick={() => setAnexos((x) => x.filter((y) => y !== a))}>×</button></span>)}
+              <button className="fantasma pequeno" onClick={() => setAba("contexto")} data-testid="definir-diretorios">Definir diretórios</button>
+            </div>
+            {texto.startsWith("/") && <div className="comandos-barra">{COMANDOS.map(([c, d]) => <span key={c} className="chip"><b>{c}</b> {d}</span>)}</div>}
+            <textarea rows={2} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Peça algo ao Alfred — / para comandos"
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); enviar(); } }} data-testid="composer-texto" aria-label="Mensagem" />
+            <div className="composer-barra">
+              <button className="fantasma pequeno" onClick={anexar} title="Anexar arquivo dos diretórios alvo">Anexar</button>
+              <select value={preset} onChange={(e) => setPreset(e.target.value)} aria-label="Preset" data-testid="composer-preset">
+                <option value="">preset: padrão</option>{presets.map((p) => <option key={p.id} value={p.id}>{p.nome}</option>)}
+              </select>
+              <select value={destino} onChange={(e) => { setDestino(e.target.value); salvarConversa({ destino: e.target.value }); }} aria-label="Modelo" data-testid="composer-destino">
+                <option value="auto">modelo: automático (preset)</option><option value="local">local</option>
+                <option value="claude" disabled={modo !== "normal"}>Claude CLI</option><option value="codex" disabled={modo !== "normal"}>Codex CLI</option>
+              </select>
+              <select value={permissao} onChange={(e) => { setPermissao(e.target.value); salvarConversa({ permissao: e.target.value }); }} aria-label="Permissão" data-testid="composer-permissao">
+                <option value="perguntar">perguntar antes de escrever</option><option value="agente">agente com plano aprovado</option><option value="conversar">só conversar</option>
+              </select>
+              {externo ? <Selo tipo="aviso" titulo="Este turno pode enviar o pedido e o contexto para fora da máquina">↗ envio externo</Selo>
+                : <Selo titulo="Nada sai da máquina">local</Selo>}
+              <button className="enviar" onClick={enviar} disabled={!texto.trim() || enviando} aria-label="Enviar" data-testid="composer-enviar">↑</button>
+            </div>
+          </div>
+          <Erro erro={erro} />
+        </div>
+      </div>
+      <aside className="painel-dir" aria-label="Painel da conversa">
+        <div className="abas" role="tablist">
+          {[["contexto", "Contexto"], ["diff", "Diff"], ["arquivos", "Arquivos"], ["terminal", "Terminal"]].map(([k, v]) => (
+            <button key={k} role="tab" aria-selected={aba === k} className={aba === k ? "ativo" : ""} onClick={() => setAba(k)} data-testid={`aba-${k}`}>{v}</button>))}
+        </div>
+        {aba === "contexto" && <PainelContexto conv={conv} ultimo={ultimo} recarregar={carregar} textoAtual={texto} />}
+        {aba === "diff" && <PainelDiff conv={conv} recarregar={carregar} />}
+        {aba === "arquivos" && <PainelArquivos conv={conv} ultimo={ultimo} />}
+        {aba === "terminal" && <PainelTerminal conv={conv} />}
+      </aside>
+      <Modal titulo="Handoff da conversa" aberto={handoff !== null} fechar={() => setHandoff(null)}
+        rodape={<button className="sec" onClick={async () => { await ponte().copiar(handoff ?? ""); aviso("Handoff copiado"); }}>Copiar</button>}>
+        <pre className="json">{handoff}</pre>
+      </Modal>
+    </>
+  );
+}

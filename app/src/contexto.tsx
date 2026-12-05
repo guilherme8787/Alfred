@@ -14,6 +14,13 @@ type Ctx = {
   diario: any;
   decisoes: any[];
   jobs: any[];
+  projetos: any[];
+  conversas: any[];
+  aprovacoes: any[];
+  turnosAtivos: any[];
+  tema: "claro" | "escuro";
+  definirTema: (t: "claro" | "escuro" | "sistema") => void;
+  recarregarLateral: () => Promise<void>;
   degradacoes: Degradacao[];
   eventos: { tipo: string; dados: any; em: number }[];
   recarregar: () => Promise<void>;
@@ -61,8 +68,16 @@ export function ProvedorAlfred({ children }: { children: ReactNode }) {
   const [diario, setDiario] = useState<any>(null);
   const [decisoes, setDecisoes] = useState<any[]>([]);
   const [jobs, setJobs] = useState<any[]>([]);
+  const [projetos, setProjetos] = useState<any[]>([]);
+  const [conversas, setConversas] = useState<any[]>([]);
+  const [aprovacoes, setAprovacoes] = useState<any[]>([]);
+  const [turnosAtivos, setTurnosAtivos] = useState<any[]>([]);
+  const escolhaTema = () => (localStorage.getItem("alfred.tema") as any) || "sistema";
+  const resolverTema = (t: string): "claro" | "escuro" =>
+    t === "claro" || t === "escuro" ? t : (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "escuro" : "claro");
+  const [tema, setTema] = useState<"claro" | "escuro">(resolverTema(escolhaTema()));
   const [eventos, setEventos] = useState<Ctx["eventos"]>([]);
-  const [tela, setTela] = useState("visao");
+  const [tela, setTela] = useState("projetos");
   const [params, setParams] = useState<Record<string, any>>({});
   const [avisos, setAvisos] = useState<Ctx["avisos"]>([]);
   const seq = useRef(0);
@@ -72,6 +87,15 @@ export function ProvedorAlfred({ children }: { children: ReactNode }) {
     const id = ++seq.current;
     setAvisos((a) => [...a.slice(-3), { id, texto, tipo }]);
     setTimeout(() => setAvisos((a) => a.filter((x) => x.id !== id)), tipo === "erro" ? 9000 : 4000);
+  }, []);
+
+  const recarregarLateral = useCallback(async () => {
+    const [p, c, a, t] = await Promise.allSettled([api.get("/v1/projetos"), api.get("/v1/conversas?projeto=*"),
+      api.get("/v1/aprovacoes"), api.get("/v1/turnos?estado=executando")]);
+    if (p.status === "fulfilled") setProjetos(p.value.data ?? []);
+    if (c.status === "fulfilled") setConversas(c.value.data ?? []);
+    if (a.status === "fulfilled") setAprovacoes(a.value.data ?? []);
+    if (t.status === "fulfilled") setTurnosAtivos(t.value.data ?? []);
   }, []);
 
   const recarregar = useCallback(async () => {
@@ -93,8 +117,9 @@ export function ProvedorAlfred({ children }: { children: ReactNode }) {
       pega("/v1/harness/orcamento-diario", setDiario),
       pega("/v1/harness/decisoes", (v) => setDecisoes(v.data ?? [])),
       pega("/v1/jobs", (v) => setJobs(v.data ?? [])),
+      recarregarLateral(),
     ]);
-  }, []);
+  }, [recarregarLateral]);
 
   const leve = useCallback(async () => {
     if (rodando.current) return;
@@ -108,10 +133,21 @@ export function ProvedorAlfred({ children }: { children: ReactNode }) {
         if (d.status === "fulfilled") setDecisoes(d.value.data ?? []);
         if (j.status === "fulfilled") setJobs(j.value.data ?? []);
         if (o.status === "fulfilled") setDiario(o.value);
+        await recarregarLateral();
       }
     } finally {
       rodando.current = false;
     }
+  }, [recarregarLateral]);
+
+  useEffect(() => {
+    document.documentElement.dataset.tema = tema;
+  }, [tema]);
+
+  const definirTema = useCallback((t: "claro" | "escuro" | "sistema") => {
+    localStorage.setItem("alfred.tema", t);
+    setTema(resolverTema(t));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -121,19 +157,23 @@ export function ProvedorAlfred({ children }: { children: ReactNode }) {
       ponte().aoEvento((e) => {
         setEventos((ev) => [...ev.slice(-99), { ...e, em: Date.now() }]);
         if (e.tipo === "config_alterada" || e.tipo === "sidecar_reiniciado") recarregar();
+        else if (["turno", "aprovacao", "indice", "passo", "artefato", "supervisao"].includes(e.tipo)) recarregarLateral();
         else leve();
       }),
       ponte().aoSidecar((s) => {
         setApp((a) => (a ? { ...a, sidecar: s } : a));
         if (s.fase === "rodando") recarregar();
       }),
-      ponte().aoNavegar((t) => setTela(t)),
+      ponte().aoNavegar((t) => {
+        if (t.startsWith("conversa:")) { setParams({ id: t.slice(9) }); setTela("conversa"); }
+        else setTela(t);
+      }),
     ];
     return () => {
       clearInterval(t);
       fora.forEach((f) => f());
     };
-  }, [recarregar, leve]);
+  }, [recarregar, leve, recarregarLateral]);
 
   const irPara = useCallback((t: string, p: Record<string, any> = {}) => {
     setParams(p);
@@ -143,6 +183,7 @@ export function ProvedorAlfred({ children }: { children: ReactNode }) {
   return (
     <Contexto.Provider value={{
       app, saude, config, provedores, validadores, diario, decisoes, jobs, eventos, recarregar, tela, irPara, params,
+      projetos, conversas, aprovacoes, turnosAtivos, tema, definirTema, recarregarLateral,
       aviso, avisos, degradacoes: degradacoes(provedores, validadores, app, config),
     }}>
       {children}

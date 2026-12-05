@@ -45,6 +45,40 @@ function Comparar({ ids }: { ids: string[] }) {
   );
 }
 
+function BuscaGlobal() {
+  const { irPara, projetos } = useAlfred();
+  const [q, setQ] = useState("");
+  const [tipos, setTipos] = useState("");
+  const [projeto, setProjeto] = useState("");
+  const [res, setRes] = useState<any[] | null>(null);
+  const buscar = async () => {
+    const p = new URLSearchParams({ q, limite: "50" });
+    if (tipos) p.set("tipos", tipos);
+    if (projeto) p.set("projeto", projeto);
+    try { setRes((await api.get(`/v1/busca?${p}`)).data); } catch { setRes([]); }
+  };
+  return (
+    <Cartao titulo="Busca global (FTS5 local)" id="busca-global-historico">
+      <div className="filtros">
+        <label>Termos<input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && q.trim() && buscar()} data-testid="historico-busca" /></label>
+        <label>Tipo<select value={tipos} onChange={(e) => setTipos(e.target.value)}>
+          <option value="">tudo</option><option value="turno">conversas</option><option value="memoria">memória</option>
+          <option value="trecho">fontes</option><option value="artefato">artefatos</option><option value="conversa,projeto">títulos</option></select></label>
+        <label>Projeto<select value={projeto} onChange={(e) => setProjeto(e.target.value)}>
+          <option value="">todos</option>{projetos.map((p) => <option key={p.id} value={p.id}>{p.nome}</option>)}</select></label>
+        <button onClick={buscar} disabled={!q.trim()}>Buscar</button>
+      </div>
+      {res && (res.length === 0 ? <Vazio>Nada encontrado.</Vazio> : (
+        <table className="tabela"><tbody>{res.map((r, i) => (
+          <tr key={i}><td><Selo>{r.tipo}</Selo></td>
+            <td>{r.conversa_id ? <button className="link" onClick={() => irPara("conversa", { id: r.conversa_id })}>{r.titulo || r.ref}</button>
+              : r.tipo === "projeto" ? <button className="link" onClick={() => irPara("projeto", { id: r.ref })}>{r.titulo}</button> : r.titulo}</td>
+            <td className="nota">{r.trecho}</td></tr>))}</tbody></table>
+      ))}
+    </Cartao>
+  );
+}
+
 export default function Historico() {
   const { aviso, recarregar } = useAlfred();
   const [f, setF] = useState<Record<string, string>>({ conversa: "", rota: "", provedor: "", ok: "", desde: "", ate: "" });
@@ -91,9 +125,10 @@ export default function Historico() {
   const harnessIds = (l: any) => l.rota === "/v1/harness/run" && l.id?.startsWith("harness-") ? l.id.slice(8) : null;
 
   return (
-    <Pagina titulo="Histórico e auditoria" sub="Tudo fica nesta máquina. Custo desconhecido aparece como desconhecido."
+    <Pagina titulo="Busca e histórico" sub="Busca em conversas, memória, fontes e artefatos; histórico completo de chamadas. Tudo fica nesta máquina."
       acoes={<><button className="sec" onClick={exportar}>Exportar JSON</button>
         <button disabled={marcados.length < 2} onClick={() => setComparando(true)} data-testid="comparar">Comparar ({marcados.length})</button></>}>
+      <BuscaGlobal />
       <Cartao titulo="Filtros" id="filtros-historico">
         <div className="filtros">
           <input placeholder="conversa" value={f.conversa} onChange={(e) => setF({ ...f, conversa: e.target.value })} />

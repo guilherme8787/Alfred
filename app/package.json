@@ -2,7 +2,7 @@
   "name": "alfred-app",
   "productName": "Alfred",
   "version": "1.0.0",
-  "description": "Alfred: interface local para o harness (frontier CLI, modelos locais, decisões e custos).",
+  "description": "Alfred — ambiente conversacional local: projetos, conversas, contexto, memória e agente",
   "author": "Guilherme Mendes",
   "homepage": "https://github.com/guilherme8787/Alfred",
   "private": true,
@@ -16,7 +16,8 @@
     "start": "npm run build && electron .",
     "smoke": "node test/smoke.mjs",
     "dist": "npm run build && npm run build:sidecar && electron-builder --linux AppImage deb --publish never",
-    "build:sidecar": "./build/build-sidecar.sh"
+    "build:sidecar": "./build/build-sidecar.sh",
+    "icones": "electron build/icones.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.6.2"
@@ -56,6 +57,13 @@
       {
         "from": "build/icon.png",
         "to": "icon.png"
+      },
+      {
+        "from": "build/icons",
+        "to": "icons",
+        "filter": [
+          "*.png"
+        ]
       }
     ],
     "asar": true,
@@ -65,10 +73,10 @@
         "deb"
       ],
       "category": "Utility",
-      "icon": "build/icon.png",
+      "icon": "build/icons",
       "executableName": "alfred",
       "artifactName": "Alfred-${version}-${arch}.${ext}",
-      "synopsis": "Interface local do Alfred (harness, decisões e custos)",
+      "synopsis": "Ambiente conversacional local para trabalhar com suas IAs",
       "maintainer": "Guilherme Mendes <guilherme8787@users.noreply.github.com>",
       "syncDesktopName": true
     },

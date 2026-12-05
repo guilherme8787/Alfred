@@ -361,10 +361,50 @@ function Backup() {
   );
 }
 
+function ProjetosConversas() {
+  const { projetos, conversas, irPara, definirTema, tema } = useAlfred();
+  const [papeis, setPapeis] = useState<any>(null);
+  useEffect(() => { api.get("/v1/agente/papeis").then((r) => setPapeis(r.papeis)).catch(() => null); }, []);
+  return (
+    <>
+      <Cartao titulo="Projetos" id="cfg-projetos">
+        {projetos.length === 0 ? <p className="nota">Nenhum projeto.</p> : (
+          <table className="tabela"><tbody>{projetos.map((p) => (
+            <tr key={p.id}><td><button className="link" onClick={() => irPara("projeto", { id: p.id })}>{p.nome}</button></td>
+              <td>{p.modo_padrao}</td><td>{p.indexacao ? "indexado" : "sem índice"}</td>
+              <td className="nota">{Object.entries(p.permissoes).filter(([, v]) => v !== "perguntar").map(([k, v]) => `${k}: ${v}`).join(" · ")}</td></tr>))}</tbody></table>
+        )}
+        <p className="nota">Permissões, diretórios padrão, índice e esteira ficam na página de cada projeto.</p>
+      </Cartao>
+      <Cartao titulo="Conversas" id="cfg-conversas">
+        <p className="nota">{conversas.length} conversa(s) ({conversas.filter((c) => !c.projeto_id).length} avulsas). O modo Local/Worktree é escolhido na criação e fica fixo;
+          diretórios alvo, modelo e permissão ficam no composer e no painel Contexto de cada conversa.</p>
+      </Cartao>
+      <Cartao titulo="Agente" id="cfg-agente">
+        <p className="nota">Leitura, análise e sandbox automáticos; escrita só em worktree com diff aprovado; aplicar no principal e efeitos externos pedem aprovação a cada vez.
+          Papéis com instrução, destino e orçamento de contexto próprios (pacote compacto):</p>
+        {papeis && <table className="tabela"><tbody>{Object.entries(papeis).map(([k, v]: any) => (
+          <tr key={k}><td><b>{k}</b></td><td>{v.destino}</td><td>{v.tokens} tokens</td><td className="nota">{v.instrucao}</td></tr>))}</tbody></table>}
+      </Cartao>
+      <Cartao titulo="Memória" id="cfg-memoria">
+        <p className="nota">Fatos e decisões são gravados com fonte (linhas "Decisão: …", "Fato: …", /lembrar, /decisao e decisões após recusa), sempre editáveis e apagáveis. Segredos nunca entram.</p>
+        <button className="sec" onClick={() => irPara("memoria")}>Abrir Contexto e memória</button>
+      </Cartao>
+      <Cartao titulo="Aparência" id="cfg-tema">
+        <div className="acoes"><span className="nota">Tema atual: {tema}</span>
+          <button className="sec pequeno" onClick={() => definirTema("claro")}>claro</button>
+          <button className="sec pequeno" onClick={() => definirTema("escuro")}>escuro</button>
+          <button className="sec pequeno" onClick={() => definirTema("sistema")}>do sistema</button></div>
+      </Cartao>
+    </>
+  );
+}
+
 export default function Configuracoes() {
   const { config } = useAlfred();
   return (
     <Pagina titulo="Configurações" sub={<>Gravadas na pasta de dados do app. <Selo>modo: {config?.modo}</Selo></>}>
+      <ProjetosConversas />
       <Modo />
       <Orcamento />
       <Harness />

@@ -366,8 +366,10 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
     if raiz == "conversas":
         if len(p) == 1:
             if metodo == "GET":
-                return {"object": "list", "data": e.conversas(projeto_id=_q(consulta, "projeto"),
-                                                                avulsas=bool(_q(consulta, "avulsas")))}
+                proj = _q(consulta, "projeto")
+                return {"object": "list", "data": e.conversas(projeto_id=None if proj == "*" else proj,
+                                                                avulsas=bool(_q(consulta, "avulsas")),
+                                                                limite=int(_q(consulta, "limite") or 200))}
             if metodo == "POST":
                 doc = _corpo(h)
                 return 201, e.criar_conversa(doc, doc.get("command_id"))

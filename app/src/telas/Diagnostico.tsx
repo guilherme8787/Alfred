@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ponte } from "../api";
 import { Carregando, Cartao, Comando, Erro, Kv, OkNao, Pagina } from "../componentes";
 import { useAlfred, useRota } from "../contexto";
@@ -8,6 +8,29 @@ const NOMES: Record<string, string> = {
   sandbox: "Sandbox", pasta_estado: "Pasta de estado", pasta_config: "Pasta de configuração", modo: "Modo",
   orcamento_diario: "Orçamento diário",
 };
+
+function SaudeContexto() {
+  const { projetos } = useAlfred();
+  const [ind, setInd] = useState<Record<string, any>>({});
+  const [busca, setBusca] = useState<string>("…");
+  useEffect(() => {
+    Promise.all(projetos.map((p) => api.get(`/v1/projetos/${p.id}/indice`).then((r) => [p.id, r]).catch(() => [p.id, null])))
+      .then((pares) => setInd(Object.fromEntries(pares)));
+    api.get("/v1/busca?q=alfred&limite=1").then(() => setBusca("ok")).catch((e) => setBusca(`falhou: ${(e as Error).message}`));
+  }, [projetos.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <Cartao titulo="Saúde do contexto" id="diag-contexto">
+      <p className="nota">Busca local (FTS5): {busca}</p>
+      {projetos.length === 0 ? <p className="nota">Nenhum projeto.</p> : (
+        <table className="tabela"><thead><tr><th>Projeto</th><th>Consentimento</th><th>Arquivos</th><th>Trechos</th><th>Embeddings</th></tr></thead>
+          <tbody>{projetos.map((p) => { const i = ind[p.id]; const arq = (i?.raizes ?? []).reduce((a: number, r: any) => a + r.arquivos, 0);
+            const tr = (i?.raizes ?? []).reduce((a: number, r: any) => a + r.trechos, 0);
+            return <tr key={p.id}><td>{p.nome}</td><td>{p.indexacao ? "sim" : "não"}</td><td>{arq}</td><td>{tr}</td>
+              <td>{i?.rag?.embeddings ? i.rag.modelo : <span className="nota">{i?.rag?.motivo ?? "desligado"}</span>}</td></tr>; })}</tbody></table>
+      )}
+    </Cartao>
+  );
+}
 
 export default function Diagnostico() {
   const { app, recarregar, aviso } = useAlfred();
@@ -27,6 +50,7 @@ export default function Diagnostico() {
     <Pagina titulo="Diagnóstico" sub="Resolver “não funciona” sem abrir o terminal. Nada aqui instala ou executa comandos sugeridos."
       acoes={<><button className="sec" onClick={async () => { try { await api.post("/v1/harness/diagnostico"); } catch { /* */ } d.carregar(); }}>Rodar de novo</button>
         <button className="sec" onClick={reiniciar} disabled={reiniciando}>Reiniciar serviço local</button></>}>
+      <SaudeContexto />
       <Cartao titulo="App" id="diag-app">
         <Kv itens={[["Versão do app", app?.versao], ["Serviço local", <>{app?.sidecar.fase} {app?.sidecar.erro && <em>— {app.sidecar.erro}</em>}</>],
           ["Reinícios", app?.sidecar.reinicios], ["Dados", <code>{app?.dados}</code>],

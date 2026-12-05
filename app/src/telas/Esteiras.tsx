@@ -4,9 +4,9 @@ import { api } from "../api";
 import { Carregando, Cartao, Erro, Faixa, Modal, Pagina, Vazio } from "../componentes";
 import { useAlfred } from "../contexto";
 
-export default function Esteiras() {
+export default function Esteiras({ repoFixo, embutida }: { repoFixo?: string; embutida?: boolean } = {}) {
   const { config, aviso, irPara } = useAlfred();
-  const repos: string[] = config?.app?.esteiras ?? [];
+  const repos: string[] = repoFixo ? [repoFixo] : config?.app?.esteiras ?? [];
   const [repo, setRepo] = useState<string>(repos[0] ?? "");
   const [status, setStatus] = useState<any>(null);
   const [saida, setSaida] = useState<string>("");
@@ -50,7 +50,7 @@ export default function Esteiras() {
 
   const ativa = status?.active ?? status?.ativa ?? null;
   return (
-    <Pagina titulo="Esteiras" sub="Execuções do controlador de backlog. Só repositórios listados nas Configurações.">
+    <Pagina titulo={embutida ? "" : "Esteiras"} sub={embutida ? undefined : "Execuções do controlador de backlog. Só repositórios listados nas Configurações; também aparecem dentro do projeto."}>
       {!repos.length ? (
         <Cartao><Vazio>Nenhum repositório de esteira configurado. <button className="link" onClick={() => irPara("config")}>Adicionar em Configurações</button></Vazio></Cartao>
       ) : (

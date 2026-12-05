@@ -1,7 +1,7 @@
 // Primeiro uso: detectar -> modo -> destinos -> orçamento -> gravar (reinicia) -> consulta de teste.
 import { useEffect, useMemo, useState } from "react";
 import { api, fmtCusto, MODOS, novoId, ponte } from "../api";
-import { Carregando, Cartao, Comando, Erro, Faixa, Kv, OkNao, Pagina, Selo } from "../componentes";
+import { Carregando, Cartao, Comando, Erro, Faixa, Kv, OkNao, Pagina, Selo, Logo } from "../componentes";
 import { useAlfred } from "../contexto";
 
 const PASSOS = ["Detectar", "Modo", "Destinos", "Orçamento", "Gravar", "Consulta de teste"];
@@ -127,6 +127,7 @@ export default function Onboarding() {
 
   return (
     <Pagina titulo="Bem-vindo ao Alfred" sub="Seis passos até a primeira consulta, sabendo o que sai da máquina e quanto custa.">
+      <div className="home-topo" style={{ paddingTop: 0 }}><Logo tamanho={72} /></div>
       <ol className="passos" data-testid="onboarding-passos">
         {PASSOS.map((p, i) => <li key={p} className={i === passo ? "ativo" : i < passo ? "feito" : ""}>{i + 1}. {p}</li>)}
       </ol>

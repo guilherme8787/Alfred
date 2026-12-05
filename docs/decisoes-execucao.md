@@ -118,3 +118,16 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 67 | C2 | Permissões do projeto: `auto`/`perguntar`/`negar`; `escrever_worktree`, `aplicar_diff`, `efeito_externo` e `iniciar_esteira` nunca aceitam `auto` | D2 |
 | 68 | C2 | Papéis do agente (planejador, executor, revisor) com instrução, destino e orçamento de tokens próprios (pacote compacto), configuráveis em `app.agente_papeis` sem poder afrouxar | G34 |
 | 69 | C2 | Importação nunca instala nem executa: detecta repositório, instruções, TASKS.md e skills; consentimento de indexação é pergunta obrigatória; instruções viram memória com fonte; esteira só sugerida | G38 |
+
+### C3 — Electron no layout v3
+
+| # | Bloco | Decisão | Motivo |
+|---|---|---|---|
+| 70 | C3 | Tema monocromático claro/escuro por variáveis CSS (`data-tema`), padrão do sistema, escolha guardada no `localStorage` do renderer; cor só em estados (ok/aviso/erro) e no logo | D7 |
+| 71 | C3 | Telas do harness (B4) viram o grupo "Ferramentas" da sidebar; a entrada é a home de Projetos (D1) e `Ctrl+N` abre Nova conversa | conversa no centro, ferramentas à mão |
+| 72 | C3 | Sem UI otimista: a mensagem do usuário só aparece depois do 202 do turno; o estado vem do backend (SSE + polling enquanto há turno executando) | G34 |
+| 73 | C3 | Selo "envio externo" no composer quando o modo é normal, o destino não é local e o preset não desliga o frontier; destinos Claude/Codex ficam desabilitados fora do modo normal | D5 e "selo antes de qualquer envio" |
+| 74 | C3 | Seletor nativo de arquivo/diretório pelo processo principal (`app:escolher`) devolve só caminhos; o backend valida diretórios proibidos, globs e segredos | o renderer não lê disco |
+| 75 | C3 | Ícones (G39) rasterizados do `docs/logo.svg` pelo Chromium do Electron (`npm run icones`), 16–1024 px + bandeja 22/44; `app/public/logo.svg` é cópia byte a byte; manifesto com SHA-256 da origem conferido em teste | logo preservado sem redesenho |
+| 76 | C3 | `GET /v1/turnos` (filtro por projeto/estado) alimenta Jobs e a Caixa de decisões global, com link de volta à conversa | "Jobs com filtro por projeto e volta à conversa" |
+| 77 | C3 | Sair conta turnos executando como trabalho ativo e avisa; turnos retomam do mesmo ponto na próxima abertura | TC7 |

@@ -16,6 +16,7 @@ type Ponte = {
   importarBackup(): Promise<{ ok: boolean; arquivo?: string }>;
   abrirPastaBackups(): Promise<{ ok: boolean }>;
   registro(): Promise<string[]>;
+  escolher(tipo: "arquivo" | "diretorio"): Promise<{ ok: boolean; caminhos: string[] }>;
   verificarAtualizacao(): Promise<Atualizacao>;
   instalarAtualizacao(): Promise<{ ok: boolean }>;
   aoEvento(f: (e: { tipo: string; dados: any }) => void): () => void;

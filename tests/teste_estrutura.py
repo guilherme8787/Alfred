@@ -75,3 +75,32 @@ class Estrutura(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class G39Logo(unittest.TestCase):
+    """O logo de docs/logo.svg é a origem de todos os ícones, sem redesenho nem troca de cor."""
+
+    def test_icones_gerados_do_svg_original(self):
+        import hashlib
+        import struct
+        svg = os.path.join(RAIZ, "docs", "logo.svg")
+        with open(svg, "rb") as f:
+            original = f.read()
+        h = hashlib.sha256(original).hexdigest()
+        man = json.loads(ler("app/build/icons/manifesto.json"))
+        self.assertEqual(man["sha256_origem"], h, "ícones desatualizados: rode npm run icones")
+        self.assertEqual(man["viewBox"], "0 0 512 512")
+        with open(os.path.join(RAIZ, "app", "public", "logo.svg"), "rb") as f:
+            self.assertEqual(f.read(), original)  # a interface usa o SVG idêntico
+        tamanhos = {i["tamanho"] for i in man["icones"]}
+        self.assertTrue({16, 22, 32, 44, 48, 64, 128, 256, 512, 1024} <= tamanhos)
+        for i in man["icones"]:
+            with open(os.path.join(RAIZ, "app", "build", "icons", i["arquivo"]), "rb") as f:
+                png = f.read()
+            self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(struct.unpack(">II", png[16:24]), (i["tamanho"], i["tamanho"]))
+            self.assertEqual(hashlib.sha256(png).hexdigest(), i["sha256"])
+        for cor in ("#1B2A4A", "#0E1628", "#F2C46B", "#C98A2B", "#E2A947"):  # paleta registrada no C0
+            self.assertIn(cor.encode(), original)
+        pkg = json.loads(ler("app/package.json"))
+        self.assertEqual(pkg["build"]["linux"]["icon"], "build/icons")

@@ -37,6 +37,7 @@ let bandeja: Tray | null = null;
 let saindo = false;
 let pararEventos: (() => void) | null = null;
 let decisoesPendentes = 0;
+let aprovacoesPendentes = 0;
 const notificacoes: { tipo: string; titulo: string; em: number }[] = [];
 let atualizacao: { estado: string; versao?: string; erro?: string; progresso?: number } = { estado: "desligada" };
 let instalarAoSair: (() => void) | null = null;
@@ -84,13 +85,13 @@ function enviar(canal: string, dados: unknown) {
   if (janela && !janela.isDestroyed()) janela.webContents.send(canal, dados);
 }
 
-function notificar(tipo: string, titulo: string, corpo: string) {
+function notificar(tipo: string, titulo: string, corpo: string, destino?: string) {
   notificacoes.push({ tipo, titulo, em: Date.now() });
   if (notificacoes.length > 50) notificacoes.shift();
   if (TESTE || !Notification.isSupported()) return;
   if (janela?.isVisible() && janela.isFocused()) return;
   const n = new Notification({ title: titulo, body: corpo, silent: false });
-  n.on("click", () => mostrar(tipo === "decisao_nova" ? "decisoes" : tipo === "ticket_pronto" ? "jobs" : undefined));
+  n.on("click", () => mostrar(destino ?? (tipo === "decisao_nova" ? "decisoes" : tipo === "ticket_pronto" ? "jobs" : undefined)));
   n.show();
 }
 
@@ -98,6 +99,8 @@ async function atualizarDecisoes() {
   try {
     const r = await sidecar.pedir("GET", "/v1/harness/decisoes", undefined, undefined, 5000);
     if (r.status === 200) decisoesPendentes = (r.corpo?.data ?? []).length;
+    const a = await sidecar.pedir("GET", "/v1/aprovacoes", undefined, undefined, 5000);
+    if (a.status === 200) aprovacoesPendentes = (a.corpo?.data ?? []).length;
   } catch {
     /* fora do ar */
   }
@@ -109,6 +112,15 @@ function aoEvento(tipo: string, dados: any) {
   if (tipo === "decisao_nova") {
     notificar(tipo, "Alfred: decisão pendente", "Um provedor recusou. Escolha o que fazer na Caixa de decisões.");
     atualizarDecisoes();
+  } else if (tipo === "aprovacao" && dados?.estado === "pendente") {
+    notificar(tipo, "Alfred: aprovação pendente", "Uma ação do agente espera sua aprovação na conversa.",
+      typeof dados?.conversa_id === "string" ? `conversa:${dados.conversa_id}` : undefined);
+    atualizarDecisoes();
+  } else if (tipo === "aprovacao") {
+    atualizarDecisoes();
+  } else if (tipo === "turno" && (dados?.estado === "concluido" || dados?.estado === "falhou")) {
+    notificar(tipo, dados.estado === "concluido" ? "Alfred: turno concluído" : "Alfred: turno falhou",
+      "Abra a conversa para ver o resultado.", typeof dados?.conversa_id === "string" ? `conversa:${dados.conversa_id}` : undefined);
   } else if (tipo === "ticket_pronto") {
     notificar(tipo, "Alfred: consulta pronta", dados?.ok ? "O trabalho terminou." : "O trabalho terminou com erro.");
   } else if (tipo === "orcamento_alerta") {
@@ -130,17 +142,30 @@ sidecar.on("reiniciado", (d) => {
 async function jobsAtivos(): Promise<number> {
   try {
     const r = await sidecar.pedir("GET", "/v1/jobs", undefined, undefined, 5000);
-    return (r.corpo?.data ?? []).filter((j: any) => j.status === "executando").length;
+    const t = await sidecar.pedir("GET", "/v1/turnos?estado=executando", undefined, undefined, 5000);
+    return (r.corpo?.data ?? []).filter((j: any) => j.status === "executando").length + (t.corpo?.data ?? []).length;
   } catch {
     return 0;
   }
 }
 
 // ---------------------------------------------------------------- janela e bandeja
+// G39: ícones gerados de docs/logo.svg (build/icones.mjs), sem redesenho.
+function pastaIcones() {
+  return app.isPackaged ? path.join(process.resourcesPath, "icons") : path.join(app.getAppPath(), "build", "icons");
+}
 function icone() {
   const base = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "build");
   const p = path.join(base, "icon.png");
   return fs.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
+}
+function iconeBandeja() {
+  const i22 = path.join(pastaIcones(), "22x22.png");
+  if (!fs.existsSync(i22)) return icone().resize({ width: 22, height: 22 });
+  const img = nativeImage.createFromPath(i22);
+  const i44 = path.join(pastaIcones(), "44x44.png");
+  if (fs.existsSync(i44)) img.addRepresentation({ scaleFactor: 2, buffer: fs.readFileSync(i44) });
+  return img;
 }
 
 function mostrar(tela?: string) {
@@ -154,10 +179,12 @@ function montarBandeja() {
   if (!bandeja) return;
   const e = sidecar.estado;
   const status = e.fase === "rodando" ? "rodando" : e.fase;
-  bandeja.setToolTip(`Alfred — ${status}${decisoesPendentes ? ` · ${decisoesPendentes} decisão(ões)` : ""}`);
+  bandeja.setToolTip(`Alfred — ${status}${decisoesPendentes ? ` · ${decisoesPendentes} decisão(ões)` : ""}` +
+    `${aprovacoesPendentes ? ` · ${aprovacoesPendentes} aprovação(ões)` : ""}`);
   bandeja.setContextMenu(Menu.buildFromTemplate([
     { label: "Abrir Alfred", click: () => mostrar() },
     { label: `Decisões pendentes: ${decisoesPendentes}`, click: () => mostrar("decisoes") },
+    { label: `Aprovações pendentes: ${aprovacoesPendentes}`, click: () => mostrar("decisoes") },
     { label: `Serviço local: ${status}`, enabled: false },
     { type: "separator" },
     { label: "Sair", click: () => sairComAviso() },
@@ -167,7 +194,7 @@ function montarBandeja() {
 function criarJanela() {
   janela = new BrowserWindow({
     width: 1280, height: 820, minWidth: 960, minHeight: 600, show: false, title: "Alfred", icon: icone(),
-    backgroundColor: "#0f1115",
+    backgroundColor: "#0b0b0c",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
@@ -424,6 +451,17 @@ function registrarIpc() {
     return { ok: true };
   });
   tratar("app:registro", async () => sidecar.registro());
+  // Seletor nativo (anexar arquivo, definir diretórios): devolve só caminhos; o backend valida o resto.
+  tratar("app:escolher", async (tipo: unknown) => {
+    const dir = tipo === "diretorio";
+    if (TESTE && process.env.ALFRED_APP_ESCOLHA_TESTE) return { ok: true, caminhos: [process.env.ALFRED_APP_ESCOLHA_TESTE] };
+    if (!janela) return { ok: false, caminhos: [] };
+    const r = await dialog.showOpenDialog(janela, {
+      title: dir ? "Escolher diretório alvo" : "Anexar arquivo",
+      properties: dir ? ["openDirectory"] : ["openFile", "multiSelections"],
+    });
+    return { ok: !r.canceled, caminhos: r.canceled ? [] : r.filePaths.slice(0, 20) };
+  });
   tratar("app:copiar", async (texto: unknown) => {
     if (typeof texto !== "string" || texto.length > 200_000) throw new Error("texto inválido");
     clipboard.writeText(texto);
@@ -478,7 +516,7 @@ app.whenReady().then(async () => {
     });
   });
   registrarIpc();
-  bandeja = new Tray(icone().resize({ width: 22, height: 22 }));
+  bandeja = new Tray(iconeBandeja());
   bandeja.on("click", () => mostrar());
   montarBandeja();
   criarJanela();

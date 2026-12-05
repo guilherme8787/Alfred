@@ -893,7 +893,7 @@ class Estudio:
         args.append(max(1, min(int(limite), 1000)))
         with self.lock:
             ls = self.db.execute(
-                "SELECT t.id, t.conversa_id, t.n, t.tipo, t.estado, t.destino, t.criado, t.atualizado, t.custo_usd,"
+                "SELECT t.id, t.conversa_id, t.n, t.tipo, t.estado, t.destino, t.criado, t.atualizado, t.custo_usd, t.choice_id,"
                 " t.custo_conhecido, t.dur_ms, substr(t.pedido, 1, 160) AS pedido, c.titulo AS conversa_titulo,"
                 " c.projeto_id, p.nome AS projeto_nome FROM turnos t JOIN conversas c ON c.id=t.conversa_id"
                 " LEFT JOIN projetos p ON p.id=c.projeto_id" + (" WHERE " + " AND ".join(onde) if onde else "") +

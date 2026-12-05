@@ -1,6 +1,6 @@
 // Caixa de decisões: recusas (escolha explícita) e aumento do teto diário (G25).
 import { useEffect, useState } from "react";
-import { api, fmtCusto, fmtData } from "../api";
+import { api, fmtCusto, fmtData, novoId } from "../api";
 import { Carregando, Cartao, Erro, Faixa, Kv, Modal, Pagina, Selo, Vazio } from "../componentes";
 import { useAlfred } from "../contexto";
 import Resultado from "./Resultado";
@@ -148,12 +148,43 @@ function AumentoTeto() {
   );
 }
 
-export default function Decisoes() {
-  const { decisoes, params } = useAlfred();
-  const [aberta, setAberta] = useState<string | null>(params.choice ?? null);
-  useEffect(() => { if (params.choice) setAberta(params.choice); }, [params.choice]);
+function Aprovacoes() {
+  const { aprovacoes, irPara, recarregarLateral, aviso } = useAlfred();
+  const [erro, setErro] = useState<string | null>(null);
+  const decidir = async (a: any, decisao: string) => {
+    setErro(null);
+    try { await api.post(`/v1/aprovacoes/${a.id}`, { decisao, command_id: novoId("apr") }); aviso("Decisão registrada"); recarregarLateral(); }
+    catch (e) { setErro((e as Error).message); }
+  };
   return (
-    <Pagina titulo="Caixa de decisões" sub="Recusas aguardando sua escolha e pedidos de aumento de teto. Decisões pendentes não expiram.">
+    <Cartao titulo={`Aprovações do agente (${aprovacoes.length})`} id="lista-aprovacoes">
+      {!aprovacoes.length ? <Vazio>Nenhuma aprovação pendente.</Vazio> : (
+        <table className="tabela"><thead><tr><th>Criada</th><th>Ação</th><th>Resumo</th><th /></tr></thead>
+          <tbody>{aprovacoes.map((a) => (
+            <tr key={a.id}><td>{fmtData(a.criado)}</td><td><Selo tipo="aviso">{a.acao}</Selo></td><td>{a.resumo}</td>
+              <td className="acoes">
+                <button className="pequeno" onClick={() => decidir(a, "aprovar_uma_vez")}>Aprovar uma vez</button>
+                {a.duravel_permitido && <button className="sec pequeno" onClick={() => decidir(a, "aprovar_conversa")}>Nesta conversa</button>}
+                <button className="sec pequeno" onClick={() => decidir(a, "recusar")}>Recusar</button>
+                <button className="link" onClick={() => irPara("conversa", { id: a.conversa_id })}>abrir conversa</button>
+              </td></tr>))}</tbody></table>
+      )}
+      <Erro erro={erro} />
+    </Cartao>
+  );
+}
+
+export default function Decisoes() {
+  const { decisoes, params, irPara, eventos } = useAlfred();
+  const [aberta, setAberta] = useState<string | null>(params.choice ?? null);
+  const [daConversa, setDaConversa] = useState<Record<string, string>>({});
+  useEffect(() => { if (params.choice) setAberta(params.choice); }, [params.choice]);
+  useEffect(() => {
+    api.get("/v1/turnos?estado=aguardando_decisao").then((r) => setDaConversa(Object.fromEntries((r.data ?? []).filter((t: any) => t.choice_id).map((t: any) => [t.choice_id, t.conversa_id])))).catch(() => null);
+  }, [decisoes.length, eventos.length]);
+  return (
+    <Pagina titulo="Caixa de decisões" sub="Recusas aguardando sua escolha, aprovações do agente e aumento de teto. Decisões pendentes não expiram; as de conversas também aparecem inline.">
+      <Aprovacoes />
       <AumentoTeto />
       <Cartao titulo={`Recusas pendentes (${decisoes.length})`} id="lista-decisoes">
         {!decisoes.length ? <Vazio>Nenhuma decisão pendente.</Vazio> : (
@@ -163,7 +194,8 @@ export default function Decisoes() {
                 <td>{fmtData(d.criada_em)}</td><td>{d.provedor}</td>
                 <td>{d.sinal === "detected" ? <Selo tipo="aviso">detectada</Selo> : <Selo>incerta</Selo>}</td>
                 <td>{d.resumo_recusa}</td><td>{d.destinos.length}</td>
-                <td><button className="pequeno" onClick={() => setAberta(d.choice_id)} data-testid="abrir-decisao">Abrir</button></td>
+                <td className="acoes"><button className="pequeno" onClick={() => setAberta(d.choice_id)} data-testid="abrir-decisao">Abrir</button>
+                  {daConversa[d.choice_id] && <button className="link" onClick={() => irPara("conversa", { id: daConversa[d.choice_id] })}>abrir conversa</button>}</td>
               </tr>
             ))}</tbody></table>
         )}

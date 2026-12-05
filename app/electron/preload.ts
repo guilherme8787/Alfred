@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld("alfred", {
   abrirPastaBackups: () => ipcRenderer.invoke("app:backup:pasta"),
   copiar: (texto: string) => ipcRenderer.invoke("app:copiar", texto),
   registro: () => ipcRenderer.invoke("app:registro"),
+  escolher: (tipo: "arquivo" | "diretorio") => ipcRenderer.invoke("app:escolher", tipo),
   verificarAtualizacao: () => ipcRenderer.invoke("app:atualizacao:verificar"),
   instalarAtualizacao: () => ipcRenderer.invoke("app:atualizacao:instalar"),
   aoEvento: (f: Ouvinte) => ouvir("app:evento", f),
