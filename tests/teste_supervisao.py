@@ -127,6 +127,15 @@ class TD6Privado(BaseSup):
             "command_id": "pv", "objetivo": "x", "criterios": ["y"], "trabalhador": "claude"})
         self.assertEqual(st, 403)
         self.assertEqual(self.claude.calls(), [])
+        # padrão no privado: trabalhador e juiz locais; o juiz igual ao trabalhador fica sinalizado
+        self.ollama.enqueue({"text": "def soma(a, b): return a + b"},
+                            {"text": json.dumps({"aprovado": True, "feedback": "", "criterios": [
+                                {"criterio": c, "ok": True, "motivo": "ok"} for c in CRITERIOS]})})
+        s = self.supervisionar("pv-2")
+        self.assertEqual((s["trabalhador"], s["juiz"], s["gasto"]["juiz_mesmo_modelo"]), ("local", "local", True))
+        fim = self.esperar_estado(s["id"], "concluida")
+        self.assertEqual(fim["rodadas"][0]["veredito"], "aprovado")
+        self.assertEqual((self.claude.calls(), self.codex.calls()), ([], []))
 
 
 if __name__ == "__main__":
