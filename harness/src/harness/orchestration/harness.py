@@ -26,7 +26,7 @@ from harness.contracts.errors import (
 )
 from harness.contracts.protocols import Budget, CancelToken, HarnessDependencies, StoredChoice
 from harness.contracts.result import (
-    Artifact, ChoiceTarget, DecisionRequest, EvidenceCode, FrontierResponse, HarnessResult, RefusalAssessment,
+    AttemptRecord, Artifact, ChoiceTarget, DecisionRequest, EvidenceCode, FrontierResponse, HarnessResult, RefusalAssessment,
     Selection, SubtaskContext, UserChoice, UserChoiceRequest, ValidationReport, canonical_digest,
 )
 from harness.orchestration.decision_engine import DecisionHookRunner
@@ -71,6 +71,7 @@ class _Run:
         self.free_vram: Optional[int] = None
         self.costs: List[Optional[float]] = []
         self.suggestions: List[str] = []
+        self.attempts: List[dict] = []
 
     # -- utilidades -----------------------------------------------------------
     def log(self, event: str, **fields: Any) -> None:
@@ -96,6 +97,23 @@ class _Run:
 
     def go(self, phase: Phase, **guards: Any) -> None:
         self.sm.transition(phase, policy_decision=self.ctx.policy_decision, **guards)
+        self.log("phase_change", kind="phase", phase=phase.value)
+
+    def attempt(self, source: ResultSource, model: Optional[str], since: float, *,
+                artifact: Optional[Artifact] = None, error: Optional[ErrorInfo] = None) -> None:
+        """Registra uma chamada de geração; a validação atualiza o resultado depois."""
+        outcome = "artifact" if artifact is not None else (
+            "refusal" if error is not None and error.code in (ErrorCode.PROVIDER_REFUSAL,
+                                                              ErrorCode.REFUSAL_UNCERTAIN) else "error")
+        self.attempts.append({"source": source, "model": model, "outcome": outcome,
+                              "error_code": error.code.value if error is not None else None,
+                              "validation_errors": (), "duration_ms": int(max(0.0, self.clock.monotonic() - since) * 1000)})
+        self.log("attempt", kind="generation", source=source.value, model=model, error_code=outcome)
+
+    def mark_last(self, outcome: str, validation_errors: Any = ()) -> None:
+        if self.attempts:
+            self.attempts[-1]["outcome"] = outcome
+            self.attempts[-1]["validation_errors"] = tuple(validation_errors)
 
     def result(self, status: HarnessStatus, source: ResultSource, *, model: Optional[str] = None,
                output: Optional[str] = None, report: Optional[ValidationReport] = None,
@@ -123,7 +141,8 @@ class _Run:
             duration_ms=int(max(0.0, self.clock.monotonic() - self.start) * 1000),
             refusal_assessment=assessment, user_choice_request=choice_request,
             refusal_presentation=refusal_text, parent_request_id=self.ctx.parent_request_id,
-            choice_id=self.ctx.choice_id, cost_usd=cost)
+            choice_id=self.ctx.choice_id, cost_usd=cost,
+            attempt_log=tuple(AttemptRecord(**a) for a in self.attempts))
         self.log("request_finished", status=status.value, source=source.value, attempts=res.attempts,
                  frontier_attempts=self.frontier, local_attempts=self.local, decision_attempts=self.decision,
                  duration_ms=res.duration_ms, valid=valid)
@@ -161,6 +180,7 @@ class _Run:
     def await_choice(self, assessment: RefusalAssessment, provider_id: str, refusal_text: Optional[str],
                      source: ResultSource) -> HarnessResult:
         self.go(Phase.AWAITING_USER_CHOICE, refusal_signal=assessment.signal)
+        self.mark_last("refusal")
         r, c, k = choice_digests(self.ctx)
         targets = tuple(ChoiceTarget(t.target_id, t.label, _target_provider(t, self.config), t.model_id,
                                      t.external_send, t.cost_per_call_usd)
@@ -223,11 +243,14 @@ class _Run:
                          model: Optional[str]) -> Optional[HarnessResult]:
         """SUCCESS/PRODUCED_UNCHECKED, ou None se reprovado (erro técnico registrado)."""
         if report.validates:
+            self.mark_last("validated")
             return self.result(HarnessStatus.SUCCESS, source, model=model, output=artifact.content, report=report)
         if report.level is ValidationLevel.UNCHECKED and (report.passed or all(
                 e.startswith(("validation_unavailable", "sandbox_unavailable")) for e in report.errors)):
+            self.mark_last("unchecked", report.errors)
             self.validation_errors.extend(report.errors)
             return self.result(HarnessStatus.PRODUCED_UNCHECKED, source, model=model, output=artifact.content)
+        self.mark_last("rejected", report.errors)
         self.validation_errors.extend(report.errors)
         self.errors.append(ErrorInfo.of(ErrorCode.INVALID_ARTIFACT, "; ".join(report.errors)[:300] or "inválido"))
         return None
@@ -242,15 +265,19 @@ def _budget_for(deps: HarnessDependencies, conversation_id: str, config: Harness
 
 def execute_harness(subtask: str, clean_context: str, config: HarnessConfig, deps: HarnessDependencies, *,
                     request_id: str, cancel_token: CancelToken, conversation_id: Optional[str] = None,
-                    actor_id: Optional[str] = None) -> HarnessResult:
-    """API pública. request_id controla deduplicação quando deps.idempotency existe."""
+                    actor_id: Optional[str] = None, idempotency_extra: Optional[Any] = None) -> HarnessResult:
+    """API pública. request_id controla deduplicação quando deps.idempotency existe.
+
+    ``idempotency_extra`` (ex.: preset aplicado) entra na impressão digital: o mesmo
+    request_id com outro preset é conflito, não o resultado do preset anterior."""
     conv = conversation_id or request_id
 
     def run() -> HarnessResult:
         return _execute(subtask, clean_context, config, deps, request_id=request_id, cancel=cancel_token,
                         conversation_id=conv, actor_id=actor_id)
     if deps.idempotency is not None and isinstance(request_id, str) and request_id:
-        fingerprint = canonical_digest({"subtask": subtask, "clean_context": clean_context, "conversation_id": conv})
+        fingerprint = canonical_digest({"subtask": subtask, "clean_context": clean_context, "conversation_id": conv,
+                                        **({"extra": idempotency_extra} if idempotency_extra is not None else {})})
         try:
             return deps.idempotency.run_once("req:" + request_id, run, fingerprint=fingerprint)
         except HarnessError as exc:
@@ -318,6 +345,8 @@ def _execute(subtask: str, clean_context: str, config: HarnessConfig, deps: Harn
         response = FrontierResponse(None, ErrorInfo.of(ErrorCode.UNKNOWN, f"falha no frontier: {type(exc).__name__}"),
                                     PolicyDecision.CLEAR, None, {})
     run.charge(t0)
+    run.attempt(ResultSource.FRONTIER_CLI, response.artifact.model if response.artifact else None, t0,
+                artifact=response.artifact, error=response.error)
     run.costs.append(response.cost_usd)
     run.budget.record_cost(response.cost_usd)
     provider = config.cli.value
@@ -423,6 +452,7 @@ def _local_loop(run: _Run, selection: Selection, inventory: Any, models: list,
         except Exception as exc:
             error = ErrorInfo.of(ErrorCode.UNKNOWN, f"falha local: {type(exc).__name__}")
         run.charge(t0)
+        run.attempt(ResultSource.LOCAL_SUBAGENT, selection.model.model_id, t0, artifact=artifact, error=error)
         run.costs.append(0.0)  # runtime local: sem custo monetário
         if run.cancel.cancelled or (error and error.code is ErrorCode.CANCELLED):
             return run.cancelled(ResultSource.LOCAL_SUBAGENT)
@@ -509,6 +539,10 @@ def _decision_path(run: _Run, last_artifact: Optional[Artifact]) -> HarnessResul
             run.errors.append(outcome.error)
         return run.result(HarnessStatus.FAILED, ResultSource.LOCAL_SUBAGENT)
     run.decision = 1
+    run.attempts.append({"source": ResultSource.DECISION_ENGINE, "model": outcome.artifact.model if outcome.artifact
+                         else None, "outcome": "artifact" if outcome.artifact else "error",
+                         "error_code": outcome.error.code.value if outcome.error else None,
+                         "validation_errors": (), "duration_ms": 0})
     run.metric("generation_calls", source="decision_engine")
     run.go(Phase.CLASSIFY)
     if outcome.error is not None or outcome.artifact is None or outcome.report is None:
@@ -694,6 +728,8 @@ def _child_consult(choice: UserChoice, stored: StoredChoice, target: ChoiceTarge
         response = FrontierResponse(None, ErrorInfo.of(ErrorCode.UNKNOWN, f"falha no destino: {type(exc).__name__}"),
                                     PolicyDecision.CLEAR, None, {})
     run.charge(t0)
+    run.attempt(source, response.artifact.model if response.artifact else target.model_id, t0,
+                artifact=response.artifact, error=response.error)
     cost = response.cost_usd if response.cost_usd is not None else target.cost_per_call_usd
     run.costs.append(cost)
     run.budget.record_cost(cost)

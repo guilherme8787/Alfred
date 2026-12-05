@@ -14,10 +14,17 @@
 # não chama CLI frontier, não oferece destino com envio externo e nunca usa modelo
 # remoto (Ollama `:cloud`) como fallback: nada da pergunta sai da máquina.
 import dataclasses
+import hashlib
 import ipaddress
+import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import threading
+import time
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +42,9 @@ from harness.integration.bridge import present  # noqa: E402
 from harness.integration.composition import build_dependencies  # noqa: E402
 from harness.integration.store import FileChoiceStore  # noqa: E402
 from harness.orchestration.harness import cancel_choice, execute_harness, resume_with_choice  # noqa: E402
+from alfred_config import (  # noqa: E402
+    CEM_ANOS_S, ConfigLocal, ErroConfig, OrcamentoDiario, aplicar_preset, depende_reparo_local, gravar_atomico,
+)
 
 ROTA = "/v1/harness/run"
 ROTA_ESCOLHAS = "/v1/harness/escolhas/"
@@ -92,17 +102,21 @@ def aplicar_modo(config, modo):
     return dataclasses.replace(config, choice_targets=tuple(t for t in config.choice_targets if not t.external_send))
 
 
-def carregar_config(cfg):
-    """A configuração do operador; sem arquivo, o padrão com o Ollama do alfred."""
+def carregar_config(cfg, harness_doc=None, modo=None):
+    """A configuração do operador: --harness-config, senão <config>/harness.json, senão
+    o padrão com o Ollama do alfred. Decisões pendentes nunca expiram (política A5)."""
     if getattr(cfg, "harness_config", ""):
         with open(cfg.harness_config, encoding="utf-8") as f:
             config = HarnessConfig.from_json(f.read())
+    elif harness_doc is not None:
+        config = HarnessConfig.from_dict(harness_doc)
     else:
         endpoints = ()
         if _loopback(cfg.ollama):
             endpoints = (RuntimeEndpoint("ollama-local", "ollama", cfg.ollama.rstrip("/")),)
         config = HarnessConfig(runtime_endpoints=endpoints)
-    return aplicar_modo(config, getattr(cfg, "modo", "normal"))
+    config = dataclasses.replace(config, choice_ttl_s=float(CEM_ANOS_S))
+    return aplicar_modo(config, modo or getattr(cfg, "modo", "normal"))
 
 
 def principal(res):
@@ -112,9 +126,11 @@ def principal(res):
     return res.errors[-1].code if res.errors else ErrorCode.UNKNOWN
 
 
-def http_de(res):
+def http_de(res, extra=None):
     """(status HTTP, corpo, cabeçalhos extras) de um HarnessResult."""
     corpo = present(res)
+    if extra:
+        corpo.update(extra)
     if res.status in (HarnessStatus.SUCCESS, HarnessStatus.PRODUCED_UNCHECKED):
         corpo["object"] = "alfred.harness.resultado"
         return 200, corpo, {}
@@ -135,47 +151,116 @@ def http_de(res):
     return status, {"error": erro, "alfred_harness": corpo}, cabecalhos
 
 
-class _LogHarness:
-    """Os logs JSON (já com allowlist) do harness vão para o log do alfred."""
+class Andamento:
+    """Fase atual e tentativas de cada pedido em execução (G02), a partir do log."""
 
-    def __init__(self, log):
-        self.log = log
+    def __init__(self, barramento=None):
+        self._lock = threading.Lock()
+        self._d = {}
+        self.barramento = barramento
+
+    def registrar(self, rid, *, fase=None, tentativa=None):
+        with self._lock:
+            a = self._d.setdefault(rid, {"fase": "received", "tentativas": 0, "ultima": None})
+            if fase:
+                a["fase"] = fase
+            if tentativa:
+                a["tentativas"] += 1
+                a["ultima"] = tentativa
+            a["atualizado"] = time.time()
+            copia = dict(a)
+            if len(self._d) > 2000:  # memória limitada: some o mais antigo
+                del self._d[min(self._d, key=lambda k: self._d[k].get("atualizado", 0))]
+        if self.barramento is not None:
+            self.barramento.publicar("fase", {"request_id": rid, **{k: copia[k] for k in ("fase", "tentativas")}})
+
+    def get(self, rid):
+        with self._lock:
+            a = self._d.get(rid)
+            return dict(a) if a else None
+
+
+class _LogHarness:
+    """Os logs JSON (já com allowlist) do harness vão para o log do alfred; fases e
+    tentativas alimentam o andamento ao vivo."""
+
+    def __init__(self, log, andamento=None):
+        self.log, self.andamento = log, andamento
 
     def write(self, texto):
         for linha in texto.splitlines():
-            if linha.strip():
-                self.log("harness:", linha)
+            if not linha.strip():
+                continue
+            if self.andamento is not None:
+                try:
+                    ev = json.loads(linha)
+                    if ev.get("event") == "phase_change":
+                        self.andamento.registrar(ev.get("correlation_id", ""), fase=ev.get("phase"))
+                        continue  # fase vai para o andamento, não polui o log
+                    if ev.get("event") == "attempt":
+                        self.andamento.registrar(ev.get("correlation_id", ""),
+                                                 tentativa={"fonte": ev.get("source"), "modelo": ev.get("model"),
+                                                            "resultado": ev.get("error_code")})
+                except ValueError:
+                    pass
+            self.log("harness:", linha)
 
     def flush(self):
         pass
 
 
+RE_TESTE = re.compile(r"^test_[a-z0-9_]{1,40}\.py$")
+
+
+def _chave(rid):
+    return hashlib.sha256(rid.encode("utf-8")).hexdigest()[:40]
+
+
 class HarnessHTTP:
-    def __init__(self, cfg, ponte, log):
+    def __init__(self, cfg, ponte, log, barramento=None):
         self.cfg, self.ponte, self.log = cfg, ponte, log
         self.modo = getattr(cfg, "modo", "normal")
         if self.modo not in MODOS:
             raise ValueError(f"ALFRED_MODO deve ser um de {MODOS}")
-        self.config = carregar_config(cfg)
         base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
         self.estado = getattr(cfg, "harness_estado", "") or os.path.join(base, "alfred", "harness")
         os.makedirs(self.estado, mode=0o700, exist_ok=True)
         os.chmod(self.estado, 0o700)
+        pasta_cfg = getattr(cfg, "config_dir", "") or os.path.join(
+            os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "alfred")
+        self.local = ConfigLocal(pasta_cfg, self.estado)
+        self.app = self.local.app()
+        self.presets = self.local.presets()
+        self.config = carregar_config(cfg, self.local.harness_doc(), self.modo)
+        self.barramento = barramento
+        self.andamento = Andamento(barramento)
+        self.diario = OrcamentoDiario(self.estado)
+        self.sandbox_factory = None  # testes injetam um sandbox falso
         self._deps = {}
         self._lock = threading.Lock()
 
-    def deps(self, ator):
-        """Dependências por ator, criadas uma vez: reservas de memória, cache de
-        hardware e budget precisam ser os mesmos entre pedidos concorrentes."""
+    def recarregar(self):
+        """Presets, orçamento diário e política do sandbox valem sem reiniciar."""
+        self.app = self.local.app()
+        self.presets = self.local.presets()
+
+    def deps(self, ator, frontier=True):
+        """Dependências por ator (e com/sem frontier), criadas uma vez: reservas de
+        memória, cache de hardware e budget são os mesmos entre pedidos concorrentes."""
+        frontier = frontier and self.modo == "normal"
         with self._lock:
-            d = self._deps.get(ator)
+            d = self._deps.get((ator, frontier))
             if d is None:
+                config = self.config if frontier else aplicar_modo(self.config, "privado")
                 d = build_dependencies(
-                    self.config, self.estado, verified_actor_id=ator, cwd=self.ponte.dir,
-                    log_stream=_LogHarness(self.log), frontier_enabled=self.modo == "normal",
+                    config, self.estado, verified_actor_id=ator, cwd=self.ponte.dir,
+                    log_stream=_LogHarness(self.log, self.andamento), frontier_enabled=frontier,
                     executables={"claude": self.cfg.claude, "codex": self.cfg.codex})
-                self._deps[ator] = d
+                self._deps[(ator, frontier)] = d
             return d
+
+    def preset(self, ident):
+        return next((p for p in self.presets if p["id"] == ident), None)
 
     # ------------------------------------------------------------- execução
     @staticmethod
@@ -198,11 +283,228 @@ class HarnessHTTP:
             raise ErroPedido(400, "conversation_id inválido")
         return rid.strip(), tarefa, contexto, conversa
 
+    @staticmethod
+    def testes_do_pedido(doc):
+        testes = doc.get("testes") or []
+        if not isinstance(testes, list) or len(testes) > 20:
+            raise ErroPedido(400, "testes deve ser lista (até 20 arquivos)")
+        out = {}
+        for t in testes:
+            if not isinstance(t, dict) or not RE_TESTE.match(str(t.get("nome", ""))) \
+                    or not isinstance(t.get("conteudo"), str) or len(t["conteudo"]) > 65536:
+                raise ErroPedido(400, "cada teste: {nome: test_*.py, conteudo: texto até 64 KiB}")
+            out[t["nome"]] = t["conteudo"]
+        return out
+
+    def verificar_diario(self):
+        est = self.diario.estado(self.app)
+        if est["bloqueado"]:
+            raise ErroPedido(429, f"orçamento diário esgotado ({est['percentual']}%): aumente o teto pela Caixa de "
+                                  "decisões ou aguarde o próximo dia (UTC); nada foi enviado", "insufficient_quota")
+        return est
+
+    def contabilizar(self, rid, res):
+        """Soma no orçamento diário uma vez por request_id (replay idempotente não conta)."""
+        if res is None or not res.attempts:
+            return
+        marca = os.path.join(self.diario.pasta, "ids-" + datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+        os.makedirs(marca, mode=0o700, exist_ok=True)
+        try:
+            os.close(os.open(os.path.join(marca, _chave(rid)), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            return
+        antes = self.diario.estado(self.app)["percentual"]
+        depois = self.diario.registrar(res.attempts, res.cost_usd)
+        est = self.diario.estado(self.app)
+        if self.barramento is not None and est["percentual"] is not None:
+            for limiar in (80, 100):
+                if (antes or 0) < limiar <= est["percentual"]:
+                    self.barramento.publicar("orcamento_alerta", {"escopo": "diario", "limiar": limiar,
+                                                                  "percentual": est["percentual"]})
+        return depois
+
     def executar(self, doc, ator, cancel=None):
+        """(HarnessResult, extras) — extras = prova/execução no sandbox, preset aplicado."""
         rid, tarefa, contexto, conversa = self.pedido(doc)
-        return execute_harness(tarefa, contexto, self.config, self.deps(ator), request_id=rid,
-                               cancel_token=cancel or CancelToken(), conversation_id=conversa or rid,
-                               actor_id=ator)
+        preset = None
+        if doc.get("preset") is not None:
+            preset = self.preset(str(doc["preset"]))
+            if preset is None:
+                raise ErroPedido(400, f"preset desconhecido: {doc['preset']}")
+        testes = self.testes_do_pedido(doc)
+        self.verificar_diario()
+        config, frontier = (aplicar_preset(self.config, preset, self.modo) if preset
+                            else (self.config, self.modo == "normal"))
+        extra_fp = {"preset": preset, "testes": testes} if (preset or testes) else None
+        res = execute_harness(tarefa, contexto, config, self.deps(ator, frontier), request_id=rid,
+                              cancel_token=cancel or CancelToken(), conversation_id=conversa or rid,
+                              actor_id=ator, idempotency_extra=extra_fp)
+        self.contabilizar(rid, res)
+        extras = self.extras(rid)
+        if extras is None:
+            extras = {"preset": preset["id"] if preset else None}
+            if preset and preset.get("prova") and res.valid and res.output is not None:
+                extras["prova"] = self.provar(rid, res.output, testes, bool(preset.get("executar")))
+            self.salvar_extras(rid, extras, testes, res.output if res.valid else None)
+        else:
+            extras.pop("_testes", None)
+            extras.pop("_artefato", None)
+        if res.status is HarnessStatus.AWAITING_USER_CHOICE and self.barramento is not None:
+            self.barramento.publicar("decisao_nova", {"choice_id": res.user_choice_request.choice_id,
+                                                      "request_id": rid})
+        return res, extras
+
+    # --------------------------------------------------- extras persistidos
+    def _arq_extras(self, rid):
+        pasta = os.path.join(self.estado, "extras")
+        os.makedirs(pasta, mode=0o700, exist_ok=True)
+        return os.path.join(pasta, _chave(rid) + ".json")
+
+    def salvar_extras(self, rid, extras, testes, artefato):
+        gravar_atomico(self._arq_extras(rid), {**extras, "_testes": testes, "_artefato": artefato})
+
+    def extras(self, rid, internos=False):
+        try:
+            with open(self._arq_extras(rid), encoding="utf-8") as f:
+                doc = json.load(f)
+        except FileNotFoundError:
+            return None
+        return doc if internos else {k: v for k, v in doc.items() if not k.startswith("_")}
+
+    def resultado(self, rid):
+        """G17: reabrir o resultado de um pedido pelo request_id."""
+        from harness.integration.store import FileIdempotencyStore
+        if not isinstance(rid, str) or not rid or len(rid) > 128:
+            raise ErroPedido(404, "pedido não existe", "not_found")
+        res = FileIdempotencyStore(self.estado).get("req:" + rid)
+        if res is None:
+            a = self.andamento.get(rid)
+            if a is not None:
+                return 202, {"object": "alfred.harness.andamento", "request_id": rid, **a}, {}
+            raise ErroPedido(404, "pedido não existe (ou ainda não começou)", "not_found")
+        return http_de(res, self.extras(rid) or {})
+
+    # ----------------------------------------------------------- sandbox
+    def _sandbox(self):
+        if self.sandbox_factory is not None:
+            return self.sandbox_factory(self.app["sandbox"]), None
+        from harness.execution.isolation import ContainerSandbox, ExecutionLimits
+        sb = self.app["sandbox"]
+        engine = sb["engine"] or next((e for e in ("podman", "docker") if shutil.which(e)), None)
+        if engine is None or not shutil.which(engine):
+            return None, {"estado": "indisponivel", "motivo": "nenhum engine de container (podman ou docker)",
+                          "sugestao": "instale o podman (rootless) — não é instalado automaticamente"}
+        try:
+            ok = subprocess.run([engine, "image", "inspect", sb["imagem"]], capture_output=True,
+                                timeout=20).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if not ok:
+            return None, {"estado": "indisponivel", "motivo": f"imagem {sb['imagem']} não está baixada",
+                          "sugestao": f"{engine} pull {sb['imagem']} (não executado automaticamente)"}
+        return ContainerSandbox(sb["imagem"], engine=engine,
+                                limits=ExecutionLimits(timeout_s=sb["timeout_s"], memory_mib=sb["memoria_mib"])), None
+
+    def provar(self, rid, artefato, testes, executar, aprovado=False):
+        """Testes do usuário contra o artefato, no sandbox isolado (rede desligada,
+        sem privilégio). Política: manual exige aprovação; testes_verdes só executa o
+        artefato se os testes passarem; automática executa direto."""
+        politica = self.app["sandbox"]["politica"]
+        if politica == "manual" and not aprovado:
+            return {"estado": "aguardando_aprovacao", "politica": politica,
+                    "aprovar_em": f"/v1/harness/run/{rid}/provar"}
+        if not testes:
+            return {"estado": "sem_testes", "politica": politica}
+        sandbox, problema = self._sandbox()
+        if problema is not None:
+            return {**problema, "politica": politica}
+        import time as _t
+        limite = self.app["sandbox"]["timeout_s"] + 10
+        arquivos = {"artefato.py": artefato.encode("utf-8"), **{n: c.encode("utf-8") for n, c in testes.items()}}
+        r = sandbox.run(["python", "-m", "unittest", "discover", "-s", "/work", "-p", "test_*.py"], arquivos,
+                        deadline=_t.monotonic() + limite, cancel=CancelToken())
+        verde = r.exit_code == 0 and not r.timed_out
+        prova = {"estado": "verde" if verde else "vermelho", "politica": politica, "timeout": r.timed_out,
+                 "saida": sanitize_text((r.stderr or r.stdout)[-2000:], 2000)}
+        if executar:
+            if politica == "testes_verdes" and not verde:
+                prova["execucao"] = {"estado": "barrada", "motivo": "testes vermelhos (política: só com testes verdes)"}
+            else:
+                e = sandbox.run(["python", "/work/artefato.py"], arquivos, deadline=_t.monotonic() + limite,
+                                cancel=CancelToken())
+                prova["execucao"] = {"estado": "executada", "exit_code": e.exit_code, "timeout": e.timed_out,
+                                     "stdout": sanitize_text(e.stdout[-4000:], 4000),
+                                     "stderr": sanitize_text(e.stderr[-2000:], 2000)}
+        return prova
+
+    def provar_aprovado(self, rid):
+        """POST /v1/harness/run/<rid>/provar — aprovação humana da política manual."""
+        interno = self.extras(rid, internos=True)
+        if interno is None or not interno.get("_artefato"):
+            raise ErroPedido(404, "nada a provar para este pedido (sem artefato válido)", "not_found")
+        preset = self.preset(interno.get("preset") or "") or {}
+        prova = self.provar(rid, interno["_artefato"], interno.get("_testes") or {}, bool(preset.get("executar")),
+                            aprovado=True)
+        interno["prova"] = prova
+        gravar_atomico(self._arq_extras(rid), interno)
+        self.local.auditar({"evento": "sandbox_aprovado", "request_id_hash": _chave(rid), "estado": prova["estado"]})
+        return {"object": "alfred.harness.prova", "request_id": rid, "prova": prova}
+
+    # ------------------------------------------------------------- presets
+    def presets_info(self, ator):
+        """G01: presets com aviso de dependência de reparo local."""
+        import time as _t
+        try:
+            modelos = self.deps(ator).registry.list_models(deadline=_t.monotonic() + 5)
+        except HarnessError:
+            modelos = []
+        local = bool(modelos)
+        return {"object": "list", "data": [
+            {**p, "depende_reparo_local": depende_reparo_local(p), "reparo_local_disponivel": local,
+             "aviso": (None if local or not depende_reparo_local(p) else
+                       "este preset depende de reparo/execução local e não há modelo local compatível: "
+                       "o frontier não é chamado de novo; sem modelo local a resposta inválida não é reparada")}
+            for p in self.presets]}
+
+    # -------------------------------------------------------- configuração
+    def config_efetiva(self):
+        """G07: configuração efetiva, sem segredos."""
+        chaves = getattr(self.cfg, "chaves", None) or {}
+        return {"object": "alfred.config", "modo": self.modo, "app": self.app, "harness": self.config.to_dict(),
+                "presets": self.presets, "perfis": self.local.perfis(),
+                "token_configurado": bool(getattr(self.cfg, "token", "")),
+                "chaves_api": {k: bool(v) for k, v in chaves.items()},
+                "decisor_configurado": False,
+                "redacao_segredos": "sempre ligada (chaves, tokens, senhas, chaves privadas, JWT)",
+                "sandbox_rede": "desligada (travada)",
+                "caminhos": {"config": self.local.pasta, "estado": self.estado}}
+
+    def salvar_config(self, doc):
+        """G08: grava tudo ou nada. Modo e harness exigem reiniciar o sidecar."""
+        try:
+            mudou, reiniciar = self.local.salvar(doc, HarnessConfig.from_dict)
+        except ErroConfig as e:
+            raise ErroPedido(400, str(e)) from None
+        except HarnessError as e:
+            raise ErroPedido(400, f"harness inválido: {e.info.message_sanitized}") from None
+        if not reiniciar:
+            self.recarregar()
+        if self.barramento is not None:
+            self.barramento.publicar("config_alterada", {"secoes": mudou, "reiniciar": reiniciar})
+        return {"object": "alfred.config.gravada", "secoes": mudou, "reiniciar": reiniciar}
+
+    def perfil(self, acao, nome):
+        try:
+            if acao == "salvar":
+                self.local.salvar_perfil(nome)
+                return {"object": "alfred.config.perfil", "perfil": nome, "salvo": True}
+            mudou, reiniciar = self.local.aplicar_perfil(nome, HarnessConfig.from_dict)
+        except ErroConfig as e:
+            raise ErroPedido(400, str(e)) from None
+        if not reiniciar:
+            self.recarregar()
+        return {"object": "alfred.config.perfil", "perfil": nome, "aplicado": True, "secoes": mudou,
+                "reiniciar": reiniciar}
 
     # ------------------------------------------------------------- escolhas
     def retomar(self, choice_id, doc, ator):
@@ -217,12 +519,16 @@ class HarnessHTTP:
             raise ErroPedido(400, "selected_target inválido")
         if acao is not ChoiceAction.CONSULT_OTHER:
             alvo = None
+        if acao is ChoiceAction.CONSULT_OTHER:
+            self.verificar_diario()
         deps = self.deps(ator)
         try:
             escolha = UserChoice(choice_id, ator, acao, alvo, deps.clock.now())
         except ValueError as e:
             raise ErroPedido(400, str(e)) from None
-        return resume_with_choice(escolha, deps)
+        res = resume_with_choice(escolha, deps)
+        self.contabilizar(res.request_id, res)
+        return res
 
     def cancelar(self, choice_id, ator):
         s = FileChoiceStore(self.estado).get(choice_id)
@@ -240,6 +546,7 @@ class HarnessHTTP:
                "expira_em": s.request.expires_at.isoformat().replace("+00:00", "Z"),
                "pedido_pai": s.request.parent_request_id, "sinal": s.request.signal.value,
                "provedor": s.request.provider_id, "resumo_recusa": s.request.refusal_summary,
+               "pergunta": s.context.task,  # G18: só para o dono (checado acima)
                "destinos": [{"target_id": t.target_id, "label": t.label, "provider": t.provider,
                              "model": t.model, "external_send": t.external_send, "cost_usd": t.cost_usd,
                              "cost_known": t.cost_known} for t in s.request.available_targets]}
@@ -276,7 +583,8 @@ def provedores(h, ator, ponte):
     det = h.config.refusal_detector
     return {"object": "alfred.harness.provedores", "modo": h.modo, "cli_frontier": h.config.cli.value,
             "frontier_habilitado": h.modo == "normal",
-            "clis": {"claude": ponte.versao_claude(), "codex": ponte.versao_codex()},
+            "clis": {"claude": {"versao": ponte.versao_claude(), "login": login_cli(h.cfg.claude, "claude")},
+                     "codex": {"versao": ponte.versao_codex(), "login": login_cli(h.cfg.codex, "codex")}},
             "runtimes": runtimes,
             "destinos": [{"target_id": t.target_id, "label": t.label, "kind": t.kind, "model": t.model_id,
                           "external_send": t.external_send, "cost_usd": t.cost_per_call_usd,
@@ -343,6 +651,41 @@ def telemetria(h, ator, ponte):
     snap = metricas.snapshot() if hasattr(metricas, "snapshot") else None
     return {"object": "alfred.harness.telemetria", "processo": processo, "historico": agregado,
             "harness": {"contadores": snap["counters"], "custo": snap["cost"]} if snap else None}
+
+
+_LOGIN_CACHE = {}
+_LOGIN_LOCK = threading.Lock()
+
+
+def login_cli(exe, tipo, ttl=60):
+    """G06: o CLI está logado? True/False/None (desconhecido). Não chama modelo:
+    `claude auth status` (JSON loggedIn) e `codex login status` (código de saída)."""
+    agora = time.monotonic()
+    with _LOGIN_LOCK:
+        c = _LOGIN_CACHE.get((exe, tipo))
+        if c and agora - c[0] < ttl:
+            return c[1]
+    argv = [exe, "auth", "status"] if tipo == "claude" else [exe, "login", "status"]
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "XDG_CONFIG_HOME", "CODEX_HOME")}
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=10, env=env, stdin=subprocess.DEVNULL)
+        if tipo == "claude":
+            try:
+                valor = bool(json.loads(r.stdout).get("loggedIn"))
+            except ValueError:
+                valor = None if r.returncode not in (0, 1) else r.returncode == 0 and "logged in" in r.stdout.lower()
+        else:
+            valor = r.returncode == 0 and "logged in" in (r.stdout + r.stderr).lower()
+    except (OSError, subprocess.TimeoutExpired):
+        valor = None
+    with _LOGIN_LOCK:
+        _LOGIN_CACHE[(exe, tipo)] = (agora, valor)
+    return valor
+
+
+def rotas_extras(handler, h, ator, metodo, rota, consulta):
+    """Rotas do grupo 2 (B3): esteiras, diagnóstico, validadores, orçamento diário."""
+    return None
 
 
 def ator_de(cfg, cliente):

@@ -31,6 +31,8 @@ os.environ["ALFRED_DB"] = os.path.join(_TMP_DB, "alfred.db")
 os.environ["ALFRED_OLLAMA"] = "http://127.0.0.1:9"
 # O token obrigatório gerado pelo main() vai para a pasta temporária, nunca para ~/.config
 os.environ["ALFRED_TOKEN_ARQUIVO"] = os.path.join(_TMP_DB, "token")
+os.environ["ALFRED_CONFIG_DIR"] = os.path.join(_TMP_DB, "config")
+os.environ.pop("ALFRED_MODO", None)
 os.environ.pop("ALFRED_HISTORICO", None)
 # Nem nas chaves de API de quem roda os testes: cada teste põe a sua, falsa, e a
 # API é um servidor local.

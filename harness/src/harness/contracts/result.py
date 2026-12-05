@@ -451,6 +451,25 @@ class UserChoice(_Record):
             raise ValueError("decided_at deve ser UTC")
 
 
+@dataclasses.dataclass(frozen=True)
+class AttemptRecord(_Record):
+    """Uma chamada de geração e o que aconteceu com ela (linha do tempo do pedido)."""
+
+    source: ResultSource
+    model: Optional[str]
+    outcome: str  # artifact | error | refusal | validated | rejected | unchecked
+    error_code: Optional[str] = None
+    validation_errors: Tuple[str, ...] = ()
+    duration_ms: int = 0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "source", ResultSource(self.source))
+        object.__setattr__(self, "validation_errors", tuple(sanitize_text(e, 300) for e in self.validation_errors))
+        if self.outcome not in ("artifact", "error", "refusal", "validated", "rejected", "unchecked"):
+            raise ValueError("outcome inválido")
+        _nonneg("duration_ms", self.duration_ms)
+
+
 # ---------------------------------------------------------------------------
 @dataclasses.dataclass(frozen=True)
 class HarnessResult(_Record):
@@ -478,9 +497,11 @@ class HarnessResult(_Record):
     parent_request_id: Optional[str] = None
     choice_id: Optional[str] = None
     cost_usd: Optional[float] = None
+    attempt_log: Tuple[AttemptRecord, ...] = ()  # opcional; ausente em resultados antigos
     schema_version: int = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "attempt_log", tuple(self.attempt_log))
         object.__setattr__(self, "status", HarnessStatus(self.status))
         object.__setattr__(self, "source", ResultSource(self.source))
         object.__setattr__(self, "validation_level", ValidationLevel(self.validation_level))

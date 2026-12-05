@@ -12,6 +12,13 @@ SCRIPT = textwrap.dedent('''\
     a = sys.argv[1:]
     if a == ["--version"]:
         print("{version}"); sys.exit(0)
+    if a == ["auth", "status"]:
+        print(json.dumps({{"loggedIn": os.environ.get("FAKE_LOGIN", "1") == "1", "authMethod": "fake"}}))
+        sys.exit(0 if os.environ.get("FAKE_LOGIN", "1") == "1" else 1)
+    if a == ["login", "status"]:
+        if os.environ.get("FAKE_LOGIN", "1") == "1":
+            print("Logged in using ChatGPT"); sys.exit(0)
+        print("Not logged in"); sys.exit(1)
     if a in (["--help"], ["exec", "--help"]):
         print("  -p, --print\\n  --output-format <f>\\n  --tools <t>\\n  --no-session-persistence\\n"
               "  --strict-mcp-config\\n  --json\\n  -s, --sandbox <m>\\n  --skip-git-repo-check\\n  --ephemeral")

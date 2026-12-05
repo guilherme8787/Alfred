@@ -47,6 +47,7 @@ import hmac
 import http.client
 import ipaddress
 import json
+import queue
 import os
 import re
 import secrets
@@ -63,6 +64,8 @@ import time
 import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from alfred_eventos import Barramento
 
 VERSAO = "2.0"
 
@@ -444,6 +447,10 @@ RE_CONVERSA = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 ROTA_HARNESS = "/v1/harness/run"
 ROTA_ESCOLHAS = "/v1/harness/escolhas/"
 RE_ESCOLHA = re.compile(r"^ch-[0-9a-f]{8,64}$")
+ROTAS_APP_GET = ("/v1/config", "/v1/harness/presets", "/v1/harness/validadores", "/v1/harness/orcamento-diario",
+                 "/v1/backlog/status", "/v1/harness/diagnostico")
+ROTAS_APP_POST = ("/v1/harness/diagnostico", "/v1/harness/orcamento-diario/aumento", "/v1/backlog/iniciar",
+                  "/v1/backlog/pausar", "/v1/backlog/retomar", "/v1/backlog/concluir")
 LEITURAS_HARNESS = ("/v1/harness/provedores", "/v1/harness/reservas", "/v1/harness/orcamento",
                     "/v1/harness/decisoes", "/v1/harness/telemetria")
 
@@ -688,6 +695,7 @@ class Ponte:
         except (OSError, ValueError):
             self.medias = {}
         # O histórico local (None = desligado com --sem-historico)
+        self.barramento = Barramento()
         self.memoria = None if getattr(cfg, "sem_historico", False) or not getattr(cfg, "db", "") \
             else Memoria(cfg.db)
 
@@ -722,7 +730,7 @@ class Ponte:
         with self.lock:
             if getattr(self, "_harness", None) is None:
                 import alfred_harness
-                self._harness = alfred_harness.HarnessHTTP(self.cfg, self, log)
+                self._harness = alfred_harness.HarnessHTTP(self.cfg, self, log, self.barramento)
             return self._harness
 
     def fechar(self):
@@ -875,6 +883,8 @@ class Ponte:
                     except Exception as e:  # noqa: BLE001 — histórico não derruba a resposta
                         log(f"não consegui gravar a chamada {t.id} no histórico: {e}")
                 t.pronto.set()
+                if t.promovido:
+                    self.barramento.publicar("ticket_pronto", {"id": t.id, "rota": rota, "ok": bool(t.r.ok)})
                 # Quem já virou ticket não tem mais handler esperando por ele:
                 # sem esta linha, a trilha perderia o custo e a duração
                 # justamente das chamadas mais longas — as caras.
@@ -1804,6 +1814,15 @@ class Handler(BaseHTTPRequestHandler):
         if rota.startswith(ROTA_ESCOLHAS):
             self.harness_escolha("GET", rota[len(ROTA_ESCOLHAS):])
             return
+        if rota == "/v1/eventos":
+            self.eventos()
+            return
+        if rota == "/v1/jobs":
+            self.listar_jobs()
+            return
+        if rota.startswith(ROTA_HARNESS + "/") or rota in ROTAS_APP_GET or rota.startswith("/v1/config/"):
+            self.rotas_app("GET", rota, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query))
+            return
         if rota in LEITURAS_HARNESS:
             self.harness_leitura(rota, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query))
             return
@@ -1839,6 +1858,15 @@ class Handler(BaseHTTPRequestHandler):
         log(f"ticket {t.id} cancelado pelo cliente")
         self.responder(200, {"id": t.id, "object": "alfred.job", "status": "cancelado"})
 
+    def do_PUT(self):
+        if not self.origem_valida() or not self.autorizado():
+            return
+        rota = self.path.split("?", 1)[0].rstrip("/") or "/"
+        if rota == "/v1/config":
+            self.rotas_app("PUT", rota, {})
+        else:
+            self.erro(404, f"rota {rota} não existe (PUT só em /v1/config)")
+
     def do_POST(self):
         if not self.origem_valida() or not self.autorizado():
             return
@@ -1849,6 +1877,8 @@ class Handler(BaseHTTPRequestHandler):
             self.run()
         elif rota == ROTA_HARNESS:
             self.harness_run()
+        elif rota.startswith(ROTA_HARNESS + "/") or rota.startswith("/v1/config/") or rota in ROTAS_APP_POST:
+            self.rotas_app("POST", rota, {})
         elif rota.startswith(ROTA_ESCOLHAS):
             self.harness_escolha("POST", rota[len(ROTA_ESCOLHAS):])
         else:
@@ -2070,15 +2100,18 @@ class Handler(BaseHTTPRequestHandler):
         reg = self.registro(ROTA_HARNESS, doc, cid, "", tarefa, [("user", tarefa)], None)
         t = Trabalho(uuid.uuid4().hex[:16], ROTA_HARNESS)
         t.cancel_token = ah.CancelToken()
+        t.request_id = rid
         ponte = self.ponte
 
         def corpo():
             res = None
             try:
-                res = h.executar(doc, ator, t.cancel_token)
-                t.harness = ah.http_de(res)
+                res, extras = h.executar(doc, ator, t.cancel_token)
+                t.harness = ah.http_de(res, extras)
             except ah.HarnessError as e:
                 t.harness = (*ah.harness_erro(e), {})
+            except ah.ErroPedido as e:
+                t.harness = (e.codigo, {"error": {"message": e.msg, "type": e.tipo}}, {})
             except Exception as e:  # noqa: BLE001 — a thread não pode morrer calada
                 t.harness = (500, {"error": {"message": f"falha interna do harness: {type(e).__name__}",
                                              "type": "server_error"}}, {})
@@ -2111,6 +2144,89 @@ class Handler(BaseHTTPRequestHandler):
         n = self.ponte.promover(t)
         log(f"{ROTA_HARNESS} {rid} virou agendamento {t.id} ({n} ticket(s))")
         self.responder(202, self.corpo_ticket(t, self.ponte))
+
+    def listar_jobs(self):
+        """G05: tickets em memória (não sobrevivem a restart; o resultado do harness, sim)."""
+        if not self.harness_liberado():
+            return
+        with self.ponte.jobs_lock:
+            self.ponte._varrer()
+            jobs = list(self.ponte.jobs.values())
+        jobs.sort(key=lambda t: t.criado, reverse=True)
+        self.responder(200, {"object": "list", "data": [
+            {**self.corpo_ticket(t, self.ponte), "status": "cancelado" if t.cancelado.is_set() else
+             ("pronto" if t.pronto.is_set() else "executando"), "criado": t.criado,
+             "ok": (bool(t.r.ok) if t.pronto.is_set() and t.r is not None else None)} for t in jobs]})
+
+    def eventos(self):
+        """G14: Server-Sent Events para bandeja e notificações. Só ids e números."""
+        if not self.harness_liberado():
+            return
+        fila = self.ponte.barramento.assinar()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            self.wfile.write(b": alfred eventos\n\n")
+            self.wfile.flush()
+            while not getattr(self.server, "_BaseServer__shutdown_request", False):
+                try:
+                    ev = fila.get(timeout=15)
+                    self.wfile.write(Barramento.sse(ev))
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.ponte.barramento.cancelar(fila)
+
+    def rotas_app(self, metodo, rota, consulta):
+        """Configuração, presets, resultados e (B3) esteiras/diagnóstico/validadores."""
+        if not self.harness_liberado():
+            return
+        h = self.harness()
+        if h is None:
+            return
+        import alfred_harness as ah
+        ator = ah.ator_de(self.cfg, self.client_address[0])
+        try:
+            if metodo == "GET" and rota == "/v1/harness/presets":
+                return self.responder(200, h.presets_info(ator))
+            if metodo == "GET" and rota.startswith(ROTA_HARNESS + "/"):
+                return self.responder(*h.resultado(rota[len(ROTA_HARNESS) + 1:]))
+            if metodo == "POST" and rota.startswith(ROTA_HARNESS + "/") and rota.endswith("/provar"):
+                return self.responder(200, h.provar_aprovado(rota[len(ROTA_HARNESS) + 1:-len("/provar")]))
+            if metodo == "GET" and rota == "/v1/config":
+                return self.responder(200, h.config_efetiva())
+            if metodo == "PUT" and rota == "/v1/config":
+                doc = self.corpo()
+                if doc is None:
+                    return
+                return self.responder(200, h.salvar_config(doc))
+            if metodo == "GET" and rota == "/v1/config/perfis":
+                return self.responder(200, {"object": "list", "data": h.local.perfis()})
+            if metodo == "GET" and rota == "/v1/config/auditoria":
+                return self.responder(200, {"object": "list", "data": h.local.auditoria()})
+            if metodo == "POST" and rota.startswith("/v1/config/perfis/"):
+                doc = self.corpo()
+                if doc is None:
+                    return
+                acao = doc.get("acao")
+                if acao not in ("salvar", "aplicar"):
+                    return self.erro(400, "acao deve ser salvar ou aplicar")
+                return self.responder(200, h.perfil(acao, rota.rsplit("/", 1)[-1]))
+            extra = ah.rotas_extras(self, h, ator, metodo, rota, consulta)
+            if extra is not None:
+                return self.responder(*extra)
+            self.erro(404, f"rota {rota} não existe", tipo="not_found")
+        except ah.ErroPedido as e:
+            self.erro(e.codigo, e.msg, tipo=e.tipo)
+        except ah.HarnessError as e:
+            self.responder(*ah.harness_erro(e))
 
     def harness_leitura(self, rota, consulta):
         """Os endpoints de leitura da tela (MVP). Mesma regra de acesso do harness."""
@@ -2185,9 +2301,11 @@ class Handler(BaseHTTPRequestHandler):
                            f"(use: {', '.join(PERMISSOES_POR_CHAMADA)}; os outros só por --permissao)")
             return
         if self.cfg.modo != "normal":
-            # Rotas antigas não mudam de comportamento com o modo: só fica o registro
-            log(f"!! modo {self.cfg.modo}: {rota} segue o comportamento antigo e pode enviar ao provedor "
-                f"do modelo pedido; para garantia de privacidade use {ROTA_HARNESS}")
+            # Modo privado/offline também nas rotas antigas: só modelo local do Ollama.
+            bloqueio = bloqueio_do_modo(self.cfg, kw.get("modelo") or "", kw.get("api"))
+            if bloqueio:
+                self.erro(403, bloqueio, tipo="permission_error")
+                return
         prazo_resposta = min(kw.get("timeout") or self.cfg.timeout, self.cfg.timeout_max)
         agendar = bool(req.get("agendar") or req.get("async"))
         if agendar:
@@ -2270,7 +2388,7 @@ class Handler(BaseHTTPRequestHandler):
         caminho por pontos, sem entender de HTTP. `object` mantém a resposta
         reconhecível para quem já fala OpenAI.
         """
-        return {
+        corpo = {
             "id": t.id,
             "object": "alfred.job",
             "status": "executando",
@@ -2279,6 +2397,15 @@ class Handler(BaseHTTPRequestHandler):
             "consultar_em": f"/jobs/{t.id}",
             "progresso": t.progresso.json(ponte.media(t.progresso.chave) if ponte else None) if t.progresso else None,
         }
+        rid = getattr(t, "request_id", None)
+        if rid:
+            corpo["request_id"] = rid
+            h = getattr(ponte, "_harness", None) if ponte else None
+            andamento = h.andamento.get(rid) if h is not None else None
+            if andamento:
+                corpo["fase"] = andamento["fase"]
+                corpo["tentativas"] = andamento["tentativas"]
+        return corpo
 
     def job(self, ident):
         t = self.ponte.buscar_job(ident)
@@ -2475,6 +2602,21 @@ def lista(v):
     return []
 
 
+def bloqueio_do_modo(cfg, modelo, api):
+    """Mensagem de bloqueio se o modo privado/offline proíbe o destino do modelo pedido
+    (rotas antigas): só modelo local do Ollama passa."""
+    if getattr(cfg, "modo", "normal") == "normal":
+        return ""
+    m = (modelo or "").strip()
+    if m.lower() in MODELOS_GENERICOS:
+        m = cfg.modelo or ""
+    nome = modelo_ollama(m)
+    if nome and not api and not modelo_remoto_ollama(nome):
+        return ""
+    return (f"modo {cfg.modo}: {m or 'o modelo padrão'} envia dados para fora da máquina; "
+            "use ollama:<modelo local> ou volte ao modo normal")
+
+
 def fmt_custo(c):
     """Para log: custo desconhecido aparece como tal, nunca como 0."""
     return "desconhecido" if c is None else f"{c:.4f}"
@@ -2580,7 +2722,10 @@ http://127.0.0.1:8765/v1/chat/completions.""")
                    help="teto de um pedido, em MB, contando fotos e vídeos em base64 (padrão: 64)")
     p.add_argument("--ollama", default=os.getenv("ALFRED_OLLAMA") or "http://127.0.0.1:11434",
                    help="endereço da API do Ollama, para os modelos ollama:<nome> (padrão: http://127.0.0.1:11434)")
-    p.add_argument("--modo", default=(os.getenv("ALFRED_MODO") or "normal").strip().lower(),
+    p.add_argument("--config-dir", default=os.getenv("ALFRED_CONFIG_DIR") or os.path.join(
+                       os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "alfred"),
+                   help="pasta 0700 com app.json, harness.json, presets.json e perfis (escrita pela tela)")
+    p.add_argument("--modo", default=(os.getenv("ALFRED_MODO") or "").strip().lower() or None,
                    choices=["normal", "privado", "offline"],
                    help="privado/offline: as rotas do harness não chamam CLI frontier nem destino com envio "
                         "externo (padrão: normal)")
@@ -2610,6 +2755,15 @@ http://127.0.0.1:8765/v1/chat/completions.""")
     p.add_argument("-v", "--verboso", action="store_true", help="loga o argv de cada chamada")
     p.add_argument("-V", "--version", action="version", version=f"alfred {VERSAO}")
     cfg = p.parse_args(argv)
+    if cfg.modo is None:
+        # Sem flag nem ALFRED_MODO, vale o modo gravado pela tela em <config>/app.json
+        try:
+            with open(os.path.join(cfg.config_dir, "app.json"), encoding="utf-8") as f:
+                cfg.modo = json.load(f).get("modo") or "normal"
+        except (OSError, ValueError):
+            cfg.modo = "normal"
+        if cfg.modo not in ("normal", "privado", "offline"):
+            cfg.modo = "normal"
     cfg.origens = tuple(o.strip() for o in (cfg.origens or "").split(",") if o.strip())
     # Chave não tem flag de propósito: argv é público na máquina inteira (`ps`)
     cfg.chaves = chaves_do_ambiente()

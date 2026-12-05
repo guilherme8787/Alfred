@@ -20,6 +20,7 @@ sys.path.insert(0, AQUI)
 sys.path.insert(0, os.path.join(AQUI, "harness"))
 sys.path.insert(0, os.path.join(AQUI, "harness", "src"))
 os.environ.setdefault("ALFRED_OLLAMA", "http://127.0.0.1:9")
+os.environ.setdefault("ALFRED_CONFIG_DIR", tempfile.mkdtemp(prefix="teste-harness-config-"))
 import alfred  # noqa: E402
 from harness.hardware.cache import CachedHardwareProvider  # noqa: E402
 from tests.fixtures.fake_cli import FakeCli  # noqa: E402
@@ -59,7 +60,8 @@ class BaseHarness(unittest.TestCase):
         conf.write_text(json.dumps(config_harness(self.ollama.url, **cfg_over)))
         self.db = str(d / "alfred.db")
         args = ["--claude", str(self.claude.path), "--codex", str(self.codex.path), "--db", self.db,
-                "--harness-config", str(conf), "--harness-estado", str(d / "estado"), *extra]
+                "--harness-config", str(conf), "--harness-estado", str(d / "estado"),
+                "--config-dir", str(d / "config"), *extra]
         if token:
             args += ["--token", token]
         cfg = alfred.flags(args)
@@ -67,7 +69,8 @@ class BaseHarness(unittest.TestCase):
         alfred.Handler.ponte, alfred.Handler.cfg = self.ponte, cfg
         h = self.ponte.harness_http()
         for ator in ("local", "operador"):  # hardware fixo: nenhum nvidia-smi nos testes
-            h.deps(ator).hardware = CachedHardwareProvider(FixedHardware(), ttl_s=30)
+            for frontier in (True, False):
+                h.deps(ator, frontier).hardware = CachedHardwareProvider(FixedHardware(), ttl_s=30)
         srv = ThreadingHTTPServer(("127.0.0.1", 0), alfred.Handler)
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()

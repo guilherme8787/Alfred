@@ -46,10 +46,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Ponte alfred, rotas do harness, chaves e custo (CLIs e APIs falsos)
-        run: python -u -m unittest teste_alfred teste_harness_http teste_chaves teste_custo teste_hardening -v
+        run: python -u -m unittest teste_alfred teste_harness_http teste_chaves teste_custo teste_hardening teste_app -v
       - name: Controlador de backlog (uso original e generalizado)
         run: |
           python tools/test_alfred_backlog.py
           python tools/test_backlog_generico.py
       - name: Compilação
-        run: python -m compileall -q alfred.py alfred_harness.py tools
+        run: python -m compileall -q alfred.py alfred_harness.py alfred_config.py alfred_eventos.py tools

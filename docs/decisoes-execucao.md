@@ -17,3 +17,14 @@ preservar dados e compatibilidade → local antes de externo → consistência c
 | 10 | B1 | Bind fora do loopback exige `--permitir-rede`; o teste antigo de vários endereços passou a passar a flag | "bind loopback" preservando o uso em rede Docker de forma explícita |
 | 11 | B1 | `log()` do alfred escreve com `os.write(2, …)`; CI da ponte roda `python -u` | CI abortava no encerramento (`_enter_buffered_busy`) com threads daemon escrevendo no stderr bufferizado |
 | 12 | B1 | Timeout de socket no Ollama vira "a chamada passou de Ns" | corrida entre o timeout do socket e o vigia de prazo deixava o teste intermitente |
+| 13 | B2 | Configuração local em `--config-dir` (padrão `~/.config/alfred`): `app.json`, `harness.json`, `presets.json`, `perfis/`; `--harness-config` explícito continua tendo precedência | a tela grava; o operador de terminal mantém o que já usava |
+| 14 | B2 | Modo: flag/`ALFRED_MODO` > `app.json` > `normal` | trocar pela tela sem quebrar quem usa variável |
+| 15 | B2 | `choice_ttl_s` forçado para 100 anos | "decisões pendentes nunca expiram" sem mudar o contrato v2 (que exige expiração) |
+| 16 | B2 | Preset: `validator_mode` livre; limites (retries, tempo, chamadas, custo) = mínimo entre base e preset; constraints só somam; destinos só encolhem; `frontier` só `false`; permissões e rede fora do schema do preset | "nunca afrouxa restrições" |
+| 17 | B2 | Impressão digital de idempotência inclui o preset inteiro e os testes enviados | mesmo `request_id` com outro preset é conflito (T1) |
+| 18 | B2 | Fases ao vivo vêm do log estruturado do harness (`phase_change`, `attempt`), não de um canal novo | reaproveita a allowlist de log; nada sensível sai |
+| 19 | B2 | `attempt_log` no `HarnessResult` é campo opcional (schema v2 continua compatível) | G03 sem quebrar consumidores |
+| 20 | B2 | Orçamento diário em UTC, conta cada `request_id` uma vez (replay não soma) | idempotência também no gasto |
+| 21 | B2 | Modo privado/offline também nas rotas antigas: só `ollama:<modelo local>` passa; o resto dá 403 | "rotas antigas com modos aplicados" |
+| 22 | B2 | Login dos CLIs via `claude auth status` e `codex login status`, cache de 60 s | G06 sem chamar modelo |
+| 23 | B2 | Testes e prova de código persistidos em `<estado>/extras/` (0600) para reabrir e aprovar depois | política manual do sandbox precisa do artefato depois |
