@@ -204,8 +204,11 @@ def main(argv: Optional[list] = None, *, stdin: Optional[TextIO] = None, stdout:
     stdin, stdout, stderr = stdin or sys.stdin, stdout or sys.stdout, stderr or sys.stderr
     env = os.environ if env is None else env
     parser = argparse.ArgumentParser(prog="harness-bridge", description=__doc__.split("\n")[0])
-    parser.add_argument("--state-dir", default=env.get("HARNESS_STATE_DIR")
-                        or str(Path.home() / ".local" / "state" / "alfred-harness"))
+    # Mesmo diretório de estado do alfred por padrão: decisões criadas pela bridge
+    # aparecem na Caixa de decisões do app (G24).
+    parser.add_argument("--state-dir", default=env.get("HARNESS_STATE_DIR") or env.get("ALFRED_HARNESS_ESTADO")
+                        or str(Path(env.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+                               / "alfred" / "harness"))
     parser.add_argument("--config")
     parser.add_argument("--cwd")
     args = parser.parse_args(argv)

@@ -46,6 +46,7 @@ import errno
 import hmac
 import http.client
 import ipaddress
+from datetime import datetime
 import json
 import queue
 import os
@@ -586,10 +587,25 @@ class Memoria:
                 raise
         return n > 0
 
-    def chamadas(self, limite=50, conversa_id=""):
-        sql, args = "SELECT * FROM chamadas", []
-        if conversa_id:
-            sql, args = sql + " WHERE conversa_id=?", [conversa_id]
+    def chamadas(self, limite=50, conversa_id="", rota="", provedor="", ok=None, desde=None, ate=None,
+                 antes_de=None):
+        """G12: filtros por conversa, rota, provedor (prefixo), ok e período; antes_de pagina."""
+        onde, args = [], []
+        for cond, valor in (("conversa_id=?", conversa_id), ("rota=?", rota)):
+            if valor:
+                onde.append(cond)
+                args.append(valor)
+        if provedor:
+            onde.append("provedor LIKE ?")
+            args.append(provedor.replace("%", "") + "%")
+        if ok is not None:
+            onde.append("ok=?")
+            args.append(1 if ok else 0)
+        for cond, valor in (("criada>=?", desde), ("criada<?", ate), ("criada<?", antes_de)):
+            if valor is not None:
+                onde.append(cond)
+                args.append(float(valor))
+        sql = "SELECT * FROM chamadas" + (" WHERE " + " AND ".join(onde) if onde else "")
         with self.lock:
             linhas = self.db.execute(sql + " ORDER BY criada DESC LIMIT ?", (*args, limite)).fetchall()
         return [self._chamada(l) for l in linhas]
@@ -611,14 +627,22 @@ class Memoria:
         return {"chamadas": c[0], "conversas": n, "custo_usd": None if sem else round(c[1], 6),
                 "custo_usd_conhecido": round(c[1], 6), "chamadas_sem_custo": sem}
 
-    def agregado(self):
-        """Por rota e provedor: chamadas, falhas, custo conhecido, sem custo e duração média."""
+    def agregado(self, desde=None, ate=None):
+        """Por rota e provedor (G13: no período): chamadas, falhas, custo conhecido, sem custo e duração."""
+        onde, args = [], []
+        if desde is not None:
+            onde.append("criada>=?")
+            args.append(float(desde))
+        if ate is not None:
+            onde.append("criada<?")
+            args.append(float(ate))
         with self.lock:
             linhas = self.db.execute(
                 "SELECT rota, provedor, COUNT(*) AS chamadas, SUM(CASE WHEN ok THEN 0 ELSE 1 END) AS falhas,"
                 " COALESCE(SUM(custo_usd),0) AS conhecido,"
                 " SUM(CASE WHEN custo_usd IS NULL THEN 1 ELSE 0 END) AS sem_custo,"
-                " AVG(dur_ms) AS dur_media FROM chamadas GROUP BY rota, provedor ORDER BY chamadas DESC").fetchall()
+                " AVG(dur_ms) AS dur_media FROM chamadas" + (" WHERE " + " AND ".join(onde) if onde else "") +
+                " GROUP BY rota, provedor ORDER BY chamadas DESC", args).fetchall()
         out = []
         for l in linhas:
             sem = int(l["sem_custo"] or 0)
@@ -2048,7 +2072,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.responder(200, c)
         elif rota == "/v1/historico":
             self.responder(200, {"object": "list",
-                                 "data": m.chamadas(limite, (consulta.get("conversa") or [""])[0])})
+                                 "data": m.chamadas(limite, **filtros_historico(consulta))})
         else:  # /v1/exportar
             self.responder(200, m.exportar())
         return True
@@ -2247,7 +2271,8 @@ class Handler(BaseHTTPRequestHandler):
             elif rota.endswith("/decisoes"):
                 doc = ah.decisoes(h, ator)
             else:
-                doc = ah.telemetria(h, ator, self.ponte)
+                f = filtros_historico(consulta)
+                doc = ah.telemetria(h, ator, self.ponte, f.get("desde"), f.get("ate"))
             self.responder(200, doc)
         except ah.ErroPedido as e:
             self.erro(e.codigo, e.msg, tipo=e.tipo)
@@ -2600,6 +2625,28 @@ def lista(v):
     if isinstance(v, str) and v.strip():
         return [p.strip() for p in v.split(",") if p.strip()]
     return []
+
+
+def filtros_historico(consulta):
+    """?conversa=&rota=&provedor=&ok=&desde=&ate=&antes_de= (datas em epoch ou ISO 8601)."""
+    def um(k):
+        return (consulta.get(k) or [""])[0].strip()
+
+    def data(k):
+        v = um(k)
+        if not v:
+            return None
+        try:
+            return float(v)
+        except ValueError:
+            try:
+                return datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return None
+    ok = um("ok").lower()
+    return {"conversa_id": um("conversa"), "rota": um("rota"), "provedor": um("provedor"),
+            "ok": True if ok in ("1", "true", "sim") else False if ok in ("0", "false", "nao", "não") else None,
+            "desde": data("desde"), "ate": data("ate"), "antes_de": data("antes_de")}
 
 
 def bloqueio_do_modo(cfg, modelo, api):

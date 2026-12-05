@@ -146,5 +146,132 @@ class T7Config(BaseHarness):
         self.assertEqual((st, self.pedir("GET", "/v1/config/perfis")[1]["data"]), (200, ["trabalho"]))
 
 
+class FakeSandbox:
+    """Sandbox falso: unittest passa se nenhum teste contém FALHA; execução devolve 'executou'."""
+
+    def __init__(self):
+        self.chamadas = []
+
+    def available(self):
+        return True
+
+    def run(self, argv, files, *, deadline, cancel):
+        from harness.contracts.result import ProcessResult
+        self.chamadas.append(list(argv))
+        if "unittest" in argv:
+            falha = any(b"FALHA" in c for n, c in files.items() if n.startswith("test_"))
+            return ProcessResult("", "FAILED (failures=1)" if falha else "OK", 1 if falha else 0, 5)
+        return ProcessResult("executou\n", "", 0, 5)
+
+
+CODIGO = "def soma(a, b):\n    return a + b\n"
+TESTE_OK = {"nome": "test_soma.py", "conteudo": "import unittest\nfrom artefato import soma\n"
+            "class T(unittest.TestCase):\n    def test_s(self):\n        self.assertEqual(soma(1, 2), 3)\n"}
+TESTE_RUIM = {"nome": "test_soma.py", "conteudo": "# FALHA\nimport unittest\n"}
+
+
+class T8Sandbox(BaseHarness):
+    def preparar(self, politica):
+        self.sobe()
+        h = self.ponte.harness_http()
+        self.fake = FakeSandbox()
+        h.sandbox_factory = lambda cfg: self.fake
+        st, _, _ = self.pedir("PUT", "/v1/config", {"app": {"sandbox": {"politica": politica}}})
+        self.assertEqual(st, 200)
+
+    def test_manual_bloqueia_ate_aprovar(self):
+        self.preparar("manual")
+        self.claude.queue({"kind": "ok", "text": CODIGO})
+        st, doc, _ = self.run_(rid="m1", preset="gerar-provar", testes=[TESTE_OK])
+        self.assertEqual((st, doc["prova"]["estado"]), (200, "aguardando_aprovacao"))
+        self.assertEqual(self.fake.chamadas, [])  # nada executou sem aprovação
+        st, ap, _ = self.pedir("POST", doc["prova"]["aprovar_em"], {})
+        self.assertEqual((st, ap["prova"]["estado"], ap["prova"]["execucao"]["estado"]), (200, "verde", "executada"))
+        self.assertEqual(self.pedir("GET", "/v1/harness/run/m1")[1]["prova"]["estado"], "verde")
+
+    def test_automatica_executa_isolada(self):
+        self.preparar("automatica")
+        self.claude.queue({"kind": "ok", "text": CODIGO})
+        st, doc, _ = self.run_(rid="a1", preset="gerar-provar", testes=[TESTE_RUIM])
+        self.assertEqual(doc["prova"]["estado"], "vermelho")
+        self.assertEqual(doc["prova"]["execucao"]["estado"], "executada")  # automática não barra
+        self.assertEqual(len(self.fake.chamadas), 2)
+
+    def test_testes_verdes_barra_com_teste_vermelho(self):
+        self.preparar("testes_verdes")
+        self.claude.queue({"kind": "ok", "text": CODIGO}, {"kind": "ok", "text": CODIGO})
+        doc = self.run_(rid="v1", preset="gerar-provar", testes=[TESTE_RUIM])[1]
+        self.assertEqual((doc["prova"]["estado"], doc["prova"]["execucao"]["estado"]), ("vermelho", "barrada"))
+        self.assertEqual(len(self.fake.chamadas), 1)
+        doc = self.run_(rid="v2", preset="gerar-provar", testes=[TESTE_OK])[1]
+        self.assertEqual((doc["prova"]["estado"], doc["prova"]["execucao"]["estado"]), ("verde", "executada"))
+
+    def test_rede_desligada_no_docker_real(self):
+        import shutil
+        import subprocess
+        imagem = os.environ.get("HARNESS_E2E_SANDBOX_IMAGE", "alpine:3.21")
+        if not shutil.which("docker") or subprocess.run(["docker", "image", "inspect", imagem],
+                                                         capture_output=True).returncode != 0:
+            self.skipTest(f"docker ou a imagem {imagem} ausente (não instalado automaticamente)")
+        from harness.contracts.protocols import CancelToken
+        from harness.execution.isolation import ContainerSandbox, ExecutionLimits
+        sb = ContainerSandbox(imagem, engine="docker", limits=ExecutionLimits(timeout_s=20))
+        r = sb.run(["sh", "-c", "ls /sys/class/net; (wget -T 3 -q -O- http://1.1.1.1 >/dev/null 2>&1 && echo REDE)"
+                    " || echo SEMREDE"], {}, deadline=time.monotonic() + 30, cancel=CancelToken())
+        self.assertEqual(r.stdout.split(), ["lo", "SEMREDE"])
+
+
+def _repo_fixture(raiz):
+    import subprocess
+    repo = Path(raiz) / "repo esteira"
+    (repo / "plano/pacote").mkdir(parents=True)
+    teste = lambda i: ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", f"test_{i}.py"]
+    man = {"schema_version": 1, "implementation_root": "app", "tasks": [
+        {"id": "APP-01", "title": "Soma", "dependencies": [], "task_file": "APP-01.md", "test_file": "tests/test_app_01.py",
+         "ownership": ["calc.py", "tests/test_app_01.py"], "test_command": teste("app_01")}],
+        "verification": {"full_suite": ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"]}}
+    (repo / "plano/pacote/manifest.yaml").write_text(json.dumps(man))
+    (repo / "plano/pacote/APP-01.md").write_text("# APP-01\nsoma\n")
+    (repo / "plano/TAREFAS.md").write_text("- [ ] [APP-01] Soma\n")
+    (repo / "backlog.json").write_text(json.dumps({"pacote": "plano/pacote", "tasks": "plano/TAREFAS.md"}))
+    git = ["git", "-c", "user.name=F", "-c", "user.email=f@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(git + ["add", "."], cwd=repo, check=True)
+    subprocess.run(git + ["commit", "-qm", "base"], cwd=repo, check=True)
+    return repo, git
+
+
+class T9Esteira(BaseHarness):
+    def test_status_iniciar_pausar_retomar_concluir(self):
+        import subprocess
+        self.sobe()
+        repo, git = _repo_fixture(self.tmp.name)
+        from urllib.parse import quote
+        self.assertEqual(self.pedir("GET", "/v1/backlog/status?repo=" + quote(str(repo)))[0], 403)  # fora da lista
+        self.assertEqual(self.pedir("PUT", "/v1/config", {"app": {"esteiras": [str(repo)]}})[0], 200)
+        st, doc, _ = self.pedir("POST", "/v1/backlog/iniciar", {"repo": str(repo)})
+        self.assertEqual(st, 200, doc)
+        st, doc, _ = self.pedir("GET", "/v1/backlog/status")
+        self.assertEqual((st, doc["status"]["active"], doc["status"]["total"]), (200, "APP-01", 1))
+        st, doc, _ = self.pedir("POST", "/v1/backlog/pausar", {"id": "APP-01", "motivo": "aguardar revisão"})
+        self.assertEqual(st, 200, doc)
+        self.assertEqual(self.pedir("POST", "/v1/backlog/retomar", {})[0], 200)
+        st, doc, _ = self.pedir("POST", "/v1/backlog/concluir", {"id": "APP-01"})
+        self.assertEqual(st, 400)  # sem revisão humana
+        st, doc, _ = self.pedir("POST", "/v1/backlog/concluir", {"id": "APP-01", "confirmacao": "REVISADO"})
+        self.assertEqual(st, 409)  # checagens vermelhas: nada commitado
+        clone = Path(json.loads((repo / ".alfred/active-run.json").read_text())["clone"])
+        (clone / "app/tests").mkdir(parents=True)
+        (clone / "app/calc.py").write_text("def soma(a, b):\n    return a + b\n")
+        (clone / "app/tests/test_app_01.py").write_text(
+            "import sys, unittest\nsys.path.insert(0, '.')\nfrom calc import soma\n"
+            "class T(unittest.TestCase):\n    def test_s(self):\n        self.assertEqual(soma(2, 2), 4)\n")
+        subprocess.run(git + ["add", "app"], cwd=clone, check=True)
+        subprocess.run(git + ["commit", "-qm", "APP-01"], cwd=clone, check=True)
+        st, doc, _ = self.pedir("POST", "/v1/backlog/concluir", {"id": "APP-01", "confirmacao": "REVISADO"})
+        self.assertEqual(st, 200, doc)
+        self.assertIn("- [x] [APP-01]", (clone / "plano/TAREFAS.md").read_text())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

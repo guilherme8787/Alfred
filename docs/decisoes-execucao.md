@@ -28,3 +28,9 @@ preservar dados e compatibilidade → local antes de externo → consistência c
 | 21 | B2 | Modo privado/offline também nas rotas antigas: só `ollama:<modelo local>` passa; o resto dá 403 | "rotas antigas com modos aplicados" |
 | 22 | B2 | Login dos CLIs via `claude auth status` e `codex login status`, cache de 60 s | G06 sem chamar modelo |
 | 23 | B2 | Testes e prova de código persistidos em `<estado>/extras/` (0600) para reabrir e aprovar depois | política manual do sandbox precisa do artefato depois |
+| 24 | B3 | Política do sandbox: `manual` não roda nada até `POST /v1/harness/run/<id>/provar` (aprovação humana, auditada); `testes_verdes` roda os testes e só executa o artefato com testes verdes; `automatica` roda testes e execução. Isolamento (rede, privilégio, socket) não é configurável | G26 e "isolamento sempre travado" |
+| 25 | B3 | Imagem padrão do sandbox `python:3.12-slim`; ausente = estado degradado com o comando `docker/podman pull` sugerido, nunca baixado | sem instalação automática |
+| 26 | B3 | Esteiras só em repositórios listados em `app.esteiras`; usam o `python3` do sistema e `tools/alfred_backlog.py`; concluir exige `confirmacao: "REVISADO"` além dos gates do controlador | G28 com revisão humana |
+| 27 | B3 | `GET /v1/harness/orcamento` sem `conversa` passa a listar as conversas (antes 400) | G20 |
+| 28 | B3 | Aumento do teto diário só aumenta (reduzir é pelas Configurações) e exige motivo, gravado em `auditoria.jsonl` | G25 com auditoria |
+| 29 | B3 | A bridge usa por padrão `ALFRED_HARNESS_ESTADO` ou `~/.local/share/alfred/harness` | G24 |

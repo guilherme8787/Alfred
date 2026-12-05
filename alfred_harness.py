@@ -43,7 +43,7 @@ from harness.integration.composition import build_dependencies  # noqa: E402
 from harness.integration.store import FileChoiceStore  # noqa: E402
 from harness.orchestration.harness import cancel_choice, execute_harness, resume_with_choice  # noqa: E402
 from alfred_config import (  # noqa: E402
-    CEM_ANOS_S, ConfigLocal, ErroConfig, OrcamentoDiario, aplicar_preset, depende_reparo_local, gravar_atomico,
+    CEM_ANOS_S, POLITICAS_SANDBOX, ConfigLocal, ErroConfig, OrcamentoDiario, aplicar_preset, depende_reparo_local, gravar_atomico,
 )
 
 ROTA = "/v1/harness/run"
@@ -599,7 +599,17 @@ def reservas(h, ator):
     inv = deps.hardware.inventory(refresh=False, deadline=_t.monotonic() + 10)
     agora = _t.monotonic()
     ativas = deps.selector.reservations.active() if hasattr(deps.selector, "reservations") else []
-    return {"object": "alfred.harness.reservas",
+    from harness.models.tiers import resolve_tier
+    try:
+        tier = resolve_tier(inv, margin_mib=h.config.resources.memory_margin_mib,
+                            allow_cpu=h.config.resources.allow_cpu)
+        tier_doc = {"tier": tier.tier.value, "dispositivo": tier.device_id, "utilizavel_mib": tier.usable_mib,
+                    "base": tier.basis, "avisos": list(tier.warnings), "indicativo": True}
+    except HarnessError as e:
+        tier_doc = {"erro": e.info.code.value}
+    rejeicoes = [{"modelo": r.model_key, "motivo": r.reason}
+                 for r in getattr(deps.selector, "last_rejections", [])][-20:]
+    return {"object": "alfred.harness.reservas", "tier": tier_doc, "rejeicoes": rejeicoes,
             "reservas": [{"reservation_id": r.reservation_id, "device_id": r.device_id, "mib": r.mib,
                           "model": r.model_key, "expira_em_s": max(0, int(r.expires_at_mono - agora))} for r in ativas],
             "dispositivos": [{"id": d.id, "kind": d.kind, "free_mib": d.free_mib, "total_mib": d.total_mib,
@@ -609,8 +619,16 @@ def reservas(h, ator):
 
 
 def orcamento(h, ator, conversa):
-    if not conversa or len(conversa) > 128:
-        raise ErroPedido(400, "informe ?conversa=<conversation_id>")
+    if not conversa:
+        # G20: todas as conversas com saldo gravado
+        ledger = h.deps(ator).budget_ledger
+        itens = []
+        for conv, snap in (ledger.conversations() if hasattr(ledger, "conversations") else []):
+            itens.append({"conversa": conv, "chamadas": {"usadas": snap.calls_used, "maximo": snap.max_calls},
+                          **_custo(snap.cost_usd_known, snap.unknown_cost_calls)})
+        return {"object": "list", "data": sorted(itens, key=lambda d: d["conversa"]), "diario": h.diario.estado(h.app)}
+    if len(conversa) > 128:
+        raise ErroPedido(400, "conversa inválida")
     snap = h.deps(ator).budget_ledger.budget_for(conversa, h.config).snapshot()
     return {"object": "alfred.harness.orcamento", "conversa": conversa,
             "chamadas": {"usadas": snap.calls_used, "maximo": snap.max_calls,
@@ -642,15 +660,16 @@ def decisoes(h, ator):
     return {"object": "list", "data": pendentes}
 
 
-def telemetria(h, ator, ponte):
-    agregado = ponte.memoria.agregado() if ponte.memoria is not None else None
+def telemetria(h, ator, ponte, desde=None, ate=None):
+    agregado = ponte.memoria.agregado(desde, ate) if ponte.memoria is not None else None
     metricas = h.deps(ator).metrics
     with ponte.lock:
         processo = {"chamadas": ponte.chamadas, "falhas": ponte.falhas, "em_voo": ponte.em_voo,
                     **_custo(ponte.custo, ponte.sem_custo)}
     snap = metricas.snapshot() if hasattr(metricas, "snapshot") else None
     return {"object": "alfred.harness.telemetria", "processo": processo, "historico": agregado,
-            "harness": {"contadores": snap["counters"], "custo": snap["cost"]} if snap else None}
+            "harness": {"contadores": snap["counters"], "custo": snap["cost"]} if snap else None,
+            "periodo": {"desde": desde, "ate": ate}, "diario": h.diario.estado(h.app)}
 
 
 _LOGIN_CACHE = {}
@@ -685,7 +704,166 @@ def login_cli(exe, tipo, ttl=60):
 
 def rotas_extras(handler, h, ator, metodo, rota, consulta):
     """Rotas do grupo 2 (B3): esteiras, diagnóstico, validadores, orçamento diário."""
+    if metodo == "GET" and rota == "/v1/harness/validadores":
+        return 200, validadores(h), {}
+    if rota == "/v1/harness/diagnostico":
+        return 200, diagnostico(h, ator, handler.ponte), {}
+    if metodo == "GET" and rota == "/v1/harness/orcamento-diario":
+        return 200, {"object": "alfred.harness.orcamento_diario", **h.diario.estado(h.app),
+                     "auditoria": [a for a in h.local.auditoria(50) if a.get("evento") == "teto_aumentado"]}, {}
+    if metodo == "POST" and rota == "/v1/harness/orcamento-diario/aumento":
+        doc = handler.corpo()
+        if doc is None:
+            return None
+        return 200, aumentar_teto(h, doc), {}
+    if rota.startswith("/v1/backlog/"):
+        doc = handler.corpo() if metodo == "POST" else {}
+        if doc is None:
+            return None
+        return esteira(h, rota.rsplit("/", 1)[-1], doc, consulta)
     return None
+
+
+def validadores(h):
+    """G09/G21/G26: o que valida cada saída e se o sandbox pode rodar."""
+    sb = h.app["sandbox"]
+    engine = sb["engine"] or next((e for e in ("podman", "docker") if shutil.which(e)), None)
+    imagem = False
+    if engine and shutil.which(engine):
+        try:
+            imagem = subprocess.run([engine, "image", "inspect", sb["imagem"]], capture_output=True,
+                                    timeout=20).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            imagem = False
+    disponivel = bool(engine and shutil.which(engine) and imagem)
+    return {"object": "alfred.harness.validadores", "modo_padrao": h.config.validator_mode.value,
+            "validadores": {"none": True, "json": True, "python": True, "bash": bool(shutil.which("bash")),
+                            "schema": True, "funcional": disponivel},
+            "decisor_configurado": False,
+            "sandbox": {"engine": engine if engine and shutil.which(engine) else None, "imagem": sb["imagem"],
+                        "imagem_presente": imagem, "disponivel": disponivel, "politica": sb["politica"],
+                        "politicas": list(POLITICAS_SANDBOX), "rede": "desligada (travada)", "privilegiado": False,
+                        "socket_docker": False, "limites": {"memoria_mib": sb["memoria_mib"], "timeout_s": sb["timeout_s"],
+                                                            "pids": 64, "cpus": 1.0},
+                        "sugestao": None if disponivel else (
+                            "instale o podman (rootless)" if not engine else
+                            f"{engine} pull {sb['imagem']} (não executado automaticamente)")}}
+
+
+def diagnostico(h, ator, ponte):
+    """G11: checagens só de leitura, cada uma com próximo passo."""
+    itens = []
+
+    def item(nome, ok, detalhe, proximo=None):
+        itens.append({"item": nome, "ok": ok, "detalhe": detalhe, "proximo_passo": None if ok else proximo})
+    for tipo, exe in (("claude", h.cfg.claude), ("codex", h.cfg.codex)):
+        versao = ponte.versao_claude() if tipo == "claude" else ponte.versao_codex()
+        presente = not str(versao).startswith("indisponível")
+        item(f"cli_{tipo}", presente, versao, f"instale o {tipo} CLI (não é instalado automaticamente)")
+        if presente:
+            login = login_cli(exe, tipo)
+            item(f"login_{tipo}", bool(login), {True: "logado", False: "sem login", None: "desconhecido"}[login],
+                 "rode `claude` e faça login" if tipo == "claude" else "rode `codex login`")
+    prov = provedores(h, ator, ponte)
+    for r in prov["runtimes"]:
+        item(f"runtime_{r['endpoint_id']}", r.get("disponivel", False),
+             f"{len(r.get('modelos', []))} modelo(s)" if r.get("disponivel") else r.get("erro", "indisponível"),
+             f"inicie o {r['runtime']} em {r.get('base_url')}")
+    v = validadores(h)["sandbox"]
+    item("sandbox", v["disponivel"], f"{v['engine'] or 'sem engine'} / {v['imagem']}", v["sugestao"])
+    for nome, caminho in (("pasta_estado", h.estado), ("pasta_config", h.local.pasta)):
+        try:
+            modo = oct(os.stat(caminho).st_mode & 0o777)
+            item(nome, modo == "0o700", f"{caminho} {modo}", f"chmod 700 {caminho}")
+        except OSError as e:
+            item(nome, False, str(e), f"verifique {caminho}")
+    item("modo", True, h.modo)
+    d = h.diario.estado(h.app)
+    item("orcamento_diario", not d["bloqueado"], "sem teto" if d["sem_teto"] else f"{d['percentual']}%",
+         "aumente o teto pela Caixa de decisões")
+    sugestoes = []
+    try:
+        from harness.runtimes.provisioning import diagnose
+        snap = h.deps(ator).registry.discover(deadline=time.monotonic() + 5)
+        sugestoes = list(diagnose(snap, h.config.model_requirements).suggestions)
+    except Exception:  # noqa: BLE001 — diagnóstico nunca derruba
+        pass
+    return {"object": "alfred.harness.diagnostico", "itens": itens, "ok": all(i["ok"] for i in itens),
+            "sugestoes": sugestoes}
+
+
+def aumentar_teto(h, doc):
+    """G25: aumento do teto diário pela Caixa de decisões, com auditoria."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("motivo"), str) or not doc["motivo"].strip():
+        raise ErroPedido(400, "informe o motivo do aumento (fica na auditoria)")
+    novo = {}
+    for campo in ("limite_usd", "limite_chamadas"):
+        if doc.get(campo) is not None:
+            novo["orcamento_diario_" + ("usd" if campo == "limite_usd" else "chamadas")] = doc[campo]
+    if not novo:
+        raise ErroPedido(400, "informe limite_usd e/ou limite_chamadas")
+    antes = {k: h.app.get(k) for k in novo}
+    for k, v in novo.items():
+        if antes[k] is not None and v is not None and v < antes[k]:
+            raise ErroPedido(400, "aumento não pode reduzir o teto (use as Configurações)")
+    try:
+        h.local.salvar({"app": novo}, HarnessConfig.from_dict)
+    except ErroConfig as e:
+        raise ErroPedido(400, str(e)) from None
+    h.recarregar()
+    h.local.auditar({"evento": "teto_aumentado", "antes": antes, "depois": novo, "motivo": doc["motivo"][:300]})
+    return {"object": "alfred.harness.orcamento_diario", **h.diario.estado(h.app)}
+
+
+def esteira(h, acao, doc, consulta):
+    """G10/G28: controlador de backlog. Concluir exige checagens verdes (o próprio
+    controlador roda os gates) e confirmação humana explícita."""
+    repo = doc.get("repo") or (consulta.get("repo") or [""])[0]
+    permitidos = list(h.app.get("esteiras") or [])
+    if not repo and permitidos:
+        repo = permitidos[0]
+    if repo not in permitidos:
+        raise ErroPedido(403, "repositório fora da lista de esteiras das Configurações", "permission_error")
+    py = shutil.which("python3")
+    ctl = os.path.join(AQUI, "tools", "alfred_backlog.py")
+    if not py or not os.path.isfile(ctl):
+        raise ErroPedido(503, "esteiras indisponíveis: precisa do python3 do sistema e de tools/alfred_backlog.py",
+                         "setup_required")
+    argv = [py, ctl, "--repo", repo]
+    if acao == "status":
+        argv.append("status")
+    elif acao in ("iniciar", "retomar"):
+        argv.append("iniciar")
+    elif acao == "pausar":
+        if not doc.get("id") or not str(doc.get("motivo") or "").strip():
+            raise ErroPedido(400, "pausar exige id e motivo (condição de retomada)")
+        argv += ["pausar", str(doc["id"]), "--reason", str(doc["motivo"])[:500]]
+    elif acao == "concluir":
+        if doc.get("confirmacao") != "REVISADO":
+            raise ErroPedido(400, "concluir exige revisão humana: envie confirmacao=REVISADO depois de revisar "
+                                  "os critérios da tarefa")
+        argv += ["concluir", str(doc.get("id") or ""), "--accept-reviewed"]
+    else:
+        raise ErroPedido(404, f"ação de esteira desconhecida: {acao}", "not_found")
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+                                                        "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")}
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=900, cwd=repo, env=env)
+    except subprocess.TimeoutExpired:
+        return 504, {"error": {"message": "a esteira passou de 15 min", "type": "timeout_error"}}, {}
+    saida = sanitize_text(r.stdout[-6000:], 6000)
+    erro = sanitize_text(r.stderr[-3000:], 3000)
+    if h.barramento is not None and acao != "status":
+        h.barramento.publicar("esteira", {"acao": acao, "ok": r.returncode == 0})
+    if r.returncode != 0:
+        return 409, {"error": {"message": erro or "a esteira recusou a operação", "type": "esteira_recusada",
+                               "code": acao}, "saida": saida}, {}
+    doc_status = None
+    try:
+        doc_status = json.loads(r.stdout[r.stdout.rfind("\n{") + 1:] if acao != "status" else r.stdout)
+    except ValueError:
+        pass
+    return 200, {"object": "alfred.esteira", "acao": acao, "repo": repo, "status": doc_status, "saida": saida}, {}
 
 
 def ator_de(cfg, cliente):

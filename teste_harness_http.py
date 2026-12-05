@@ -249,7 +249,9 @@ class Leituras(BaseHarness):
         self.assertEqual(res["dispositivos"][0]["id"], "gpu:0")
         st, orc, _ = self.pedir("GET", "/v1/harness/orcamento?conversa=conv-t")
         self.assertEqual((orc["chamadas"]["usadas"], orc["chamadas"]["restantes"], orc["custo_usd"]), (1, 2, 0.01))
-        self.assertEqual(self.pedir("GET", "/v1/harness/orcamento")[0], 400)
+        st, lista, _ = self.pedir("GET", "/v1/harness/orcamento")  # G20: sem conversa = todas as conversas
+        self.assertEqual(st, 200)
+        self.assertIn("conv-t", [c["conversa"] for c in lista["data"]])
         st, tel, _ = self.pedir("GET", "/v1/harness/telemetria")
         linha = next(l for l in tel["historico"] if l["rota"] == "/v1/harness/run")
         self.assertEqual((linha["chamadas"], linha["custo_usd"]), (1, 0.01))

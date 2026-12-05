@@ -207,12 +207,14 @@ class _PersistentBudget(ExecutionBudget):
 
     def _load(self) -> None:
         if self.path.exists():
-            snap = BudgetSnapshot(**json.loads(self.path.read_text(encoding="utf-8")))
+            doc = json.loads(self.path.read_text(encoding="utf-8"))
+            snap = BudgetSnapshot(**{k: v for k, v in doc.items() if k in BudgetSnapshot.__dataclass_fields__})
             self._calls, self._seconds = snap.calls_used, snap.seconds_used
             self._cost, self._unknown = snap.cost_usd_known, snap.unknown_cost_calls
 
     def _save(self) -> None:
-        _atomic_write(self.path, dataclasses.asdict(ExecutionBudget.snapshot(self)))
+        _atomic_write(self.path, {**dataclasses.asdict(ExecutionBudget.snapshot(self)),
+                                  "conversa": getattr(self, "conversa", None)})
 
     def snapshot(self) -> BudgetSnapshot:
         with self._file_lock():
@@ -246,7 +248,22 @@ class FileBudgetLedger:
         self.dir = _private_dir(Path(root) / "budgets")
 
     def budget_for(self, conversation_id: str, config: HarnessConfig) -> ExecutionBudget:
-        return _PersistentBudget(self.dir / f"{_key(conversation_id)}.json", config)
+        b = _PersistentBudget(self.dir / f"{_key(conversation_id)}.json", config)
+        b.conversa = conversation_id
+        return b
+
+    def conversations(self) -> list:
+        """(conversa, snapshot) de todo saldo gravado, para a tela listar."""
+        out = []
+        for path in self.dir.glob("*.json"):
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if doc.get("conversa"):
+                out.append((doc["conversa"], BudgetSnapshot(**{k: v for k, v in doc.items()
+                                                               if k in BudgetSnapshot.__dataclass_fields__})))
+        return out
 
 
 __all__ = ["FileChoiceStore", "FileIdempotencyStore", "FileBudgetLedger"]
