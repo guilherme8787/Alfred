@@ -48,6 +48,9 @@ from harness.validators.python import PythonSyntaxValidator
 from harness.validators.registry import ValidatorRegistryImpl
 
 MANIFEST = Path(__file__).resolve().parents[3] / "backlog" / "harness-implementation" / "manifest.yaml"
+if not MANIFEST.exists():
+    # Projeto reestruturado: a seção policy do manifesto original vive como fixture do pacote.
+    MANIFEST = Path(__file__).resolve().parents[1] / "fixtures" / "politica_manifesto.json"
 
 
 class ProtocolConformanceTest(unittest.TestCase):

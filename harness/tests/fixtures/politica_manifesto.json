@@ -1,0 +1,18 @@
+{
+  "origem": "backlog/harness-implementation/manifest.yaml (tag pre-reestruturacao), seção policy",
+  "policy": {
+    "automatic_fallback_on_policy_refusal": false,
+    "ambiguous": "awaiting_user_choice_for_detector_uncertainty",
+    "recoverable_allowlist": [
+      "timeout",
+      "unavailable",
+      "rate_limit",
+      "capability_mismatch",
+      "invalid_artifact",
+      "resource_exhausted"
+    ],
+    "provider_refusal": "awaiting_user_choice",
+    "explicit_user_choice": "single_child_request",
+    "product_policy_block": "terminal_no_override"
+  }
+}
