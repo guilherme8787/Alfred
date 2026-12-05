@@ -7,6 +7,7 @@ import {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { autoUpdater } from "electron-updater";
 import { LIMITE_CORPO, permitido } from "./allowlist";
 import { Sidecar } from "./sidecar";
 
@@ -38,6 +39,7 @@ let pararEventos: (() => void) | null = null;
 let decisoesPendentes = 0;
 const notificacoes: { tipo: string; titulo: string; em: number }[] = [];
 let atualizacao: { estado: string; versao?: string; erro?: string; progresso?: number } = { estado: "desligada" };
+let instalarAoSair: (() => void) | null = null;
 
 // ---------------------------------------------------------------- cofre e chaves
 const cofre = {
@@ -192,7 +194,8 @@ async function sair(forcar: boolean): Promise<{ ok: boolean; jobs?: number }> {
   pararEventos?.();
   await sidecar.parar();
   bandeja?.destroy();
-  app.exit(0);
+  if (instalarAoSair) instalarAoSair(); // atualização baixada e conferida: aplica ao sair
+  else app.exit(0);
   return { ok: true };
 }
 
@@ -278,7 +281,6 @@ async function configurarAtualizacao() {
     atualizacao = { estado: "manual", erro: "instalação .deb: atualize baixando o pacote novo da página de releases" };
     return;
   }
-  const { autoUpdater } = await import("electron-updater");
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.allowDowngrade = false;
@@ -286,15 +288,22 @@ async function configurarAtualizacao() {
   if (process.env.ALFRED_APP_UPDATE_URL) {
     autoUpdater.setFeedURL({ provider: "generic", url: process.env.ALFRED_APP_UPDATE_URL });
   }
+  const registro = path.join(DADOS, "atualizacao.log");
   const mudar = (a: typeof atualizacao) => {
     atualizacao = a;
     enviar("app:atualizacao", a);
+    try {
+      fs.appendFileSync(registro, `${new Date().toISOString()} ${app.getVersion()} ${JSON.stringify(a)}\n`, { mode: 0o600 });
+    } catch {
+      /* registro é só diagnóstico */
+    }
   };
   autoUpdater.on("checking-for-update", () => mudar({ estado: "verificando" }));
   autoUpdater.on("update-not-available", () => mudar({ estado: "atual" }));
   autoUpdater.on("update-available", (i) => mudar({ estado: "baixando", versao: i.version }));
   autoUpdater.on("download-progress", (p) => mudar({ ...atualizacao, estado: "baixando", progresso: Math.round(p.percent) }));
   autoUpdater.on("update-downloaded", (i) => {
+    instalarAoSair = () => autoUpdater.quitAndInstall(true, false);
     mudar({ estado: "pronta", versao: i.version });
     notificar("atualizacao", "Alfred: atualização pronta", `Versão ${i.version} será aplicada ao reiniciar.`);
   });
@@ -467,7 +476,9 @@ app.whenReady().then(async () => {
     if (e.fase === "rodando") atualizarDecisoes();
   });
   atualizarDecisoes();
-  configurarAtualizacao().catch(() => null);
+  configurarAtualizacao().catch((e) => {
+    atualizacao = { estado: "erro", erro: String(e?.message || e).slice(0, 300) };
+  });
 });
 
 process.on("SIGTERM", () => {

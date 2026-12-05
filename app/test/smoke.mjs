@@ -34,6 +34,14 @@ const fila = (itens) => fs.writeFileSync(info.fila_claude, JSON.stringify(itens)
 const chamadasClaude = () => fs.existsSync(info.chamadas_claude) ? fs.readFileSync(info.chamadas_claude, "utf8").trim().split("\n").filter(Boolean).length : 0;
 
 const env = { ...process.env, ...info.env, ALFRED_APP_TESTE: "1", ALFRED_APP_USERDATA: path.join(tmp, "userdata"), ALFRED_APP_SEM_ATUALIZACAO: "1" };
+// T11: PATH sem python (diretório vazio) prova que o sidecar empacotado não usa o Python do sistema
+if (process.env.ALFRED_SMOKE_SEM_PYTHON === "1") {
+  const vazio = path.join(tmp, "path-vazio");
+  fs.mkdirSync(vazio);
+  env.PATH = vazio;
+  delete env.PYTHONPATH;
+  delete env.PYTHONHOME;
+}
 delete env.ALFRED_TOKEN;
 delete env.ALFRED_MODO;
 const exe = process.env.ALFRED_SMOKE_EXE;
@@ -53,7 +61,8 @@ try {
   if (fora.status !== 403) throw new Error("rota fora da allowlist passou");
   const run = await ponte("pedir", "POST", "/run", {});
   if (run.status !== 403) throw new Error("/run passou pela allowlist");
-  ok(`sidecar rodando na porta ${est.sidecar.porta}; renderer sem token; allowlist barra /v1/eventos e /run`);
+  if (exe && !/\/sidecar\/alfred-sidecar\/alfred-sidecar$/.test(est.sidecar.comando)) throw new Error("sidecar não é o empacotado: " + est.sidecar.comando);
+  ok(`sidecar rodando na porta ${est.sidecar.porta}${exe ? " (binário empacotado, sem Python do sistema)" : ""}; renderer sem token; allowlist barra /v1/eventos e /run`);
 
   // 2. onboarding completo com gravação real
   await win.getByTestId("onboarding-passos").waitFor();
@@ -150,5 +159,6 @@ try {
   fakes.stdin.end();
   if (!process.exitCode) fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(process.exitCode ? "T10: FALHOU" : `T10: ${passos.length} passos ok`);
+const rotulo = exe ? "T11" : "T10";
+console.log(process.exitCode ? `${rotulo}: FALHOU` : `${rotulo}: ${passos.length} passos ok`);
 process.exit(process.exitCode ?? 0);
