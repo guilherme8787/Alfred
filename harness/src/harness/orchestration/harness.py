@@ -250,7 +250,14 @@ def execute_harness(subtask: str, clean_context: str, config: HarnessConfig, dep
         return _execute(subtask, clean_context, config, deps, request_id=request_id, cancel=cancel_token,
                         conversation_id=conv, actor_id=actor_id)
     if deps.idempotency is not None and isinstance(request_id, str) and request_id:
-        return deps.idempotency.run_once("req:" + request_id, run)
+        fingerprint = canonical_digest({"subtask": subtask, "clean_context": clean_context, "conversation_id": conv})
+        try:
+            return deps.idempotency.run_once("req:" + request_id, run, fingerprint=fingerprint)
+        except HarnessError as exc:
+            if exc.info.code is not ErrorCode.IDEMPOTENCY_CONFLICT:
+                raise
+            # Conflito não é memorizado: o resultado original continua valendo para o pedido original
+            return HarnessResult(request_id, HarnessStatus.FAILED, ResultSource.NONE, errors=(exc.info,))
     return run()
 
 

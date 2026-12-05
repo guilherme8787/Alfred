@@ -53,7 +53,10 @@ class Chaves(BaseHarness):
             st, _, _ = self.pedir(metodo, rota, doc, {"X-Token": TOKEN})
             self.assertNotEqual(st, 401, (metodo, rota))
         st, saude, _ = self.pedir("GET", "/healthz")
-        self.assertEqual(st, 200)  # health check continua aberto
+        self.assertEqual(st, 200)  # health check continua aberto...
+        self.assertEqual(set(saude), {"ok", "servico", "versao"})  # ...mas sem metadados do dono
+        st, completo, _ = self.pedir("GET", "/healthz", cabecalhos={"Authorization": "Bearer " + TOKEN})
+        self.assertIn("chaves_api", completo)
         blob = json.dumps(saude) + "\n".join(self.logs)
         self.assertNotIn(TOKEN, blob)
 

@@ -1669,6 +1669,12 @@ class Handler(BaseHTTPRequestHandler):
             self.erro(400, f"corpo não é JSON válido: {e}")
             return None
 
+    def token_valido(self):
+        """O pedido trouxe o ALFRED_TOKEN certo? (sem responder nada)"""
+        dado = (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+        dado = dado or (self.headers.get("X-Token") or "").strip()
+        return hmac.compare_digest(dado.encode(), self.cfg.token.encode())
+
     def autorizado(self):
         if not self.cfg.token:
             return True
@@ -1698,6 +1704,11 @@ class Handler(BaseHTTPRequestHandler):
         rota = self.path.split("?", 1)[0].rstrip("/") or "/"
         if rota in ("/healthz", "/health", "/"):
             p = self.ponte
+            if self.cfg.token and not self.token_valido():
+                # Sem token válido, só o sinal de vida: provedores, modo, atividade e
+                # custo são metadados do dono.
+                self.responder(200, {"ok": True, "servico": "alfred", "versao": VERSAO})
+                return
             claude, codex, ollama = p.versao_claude(), p.versao_codex(), p.versao_ollama()
             historico = p.memoria.resumo() if p.memoria is not None else None
             with p.lock:

@@ -158,22 +158,34 @@ class IdempotencyRegistry:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._results: Dict[str, HarnessResult] = {}
+        self._fps: Dict[str, Optional[str]] = {}
         self._inflight: Dict[str, threading.Lock] = {}
         self.executions = 0
 
-    def run_once(self, key: str, fn: Callable[[], HarnessResult]) -> HarnessResult:
+    def _hit(self, key: str, fingerprint: Optional[str]) -> HarnessResult:
+        stored = self._fps.get(key)
+        if fingerprint is not None and stored is not None and stored != fingerprint:
+            raise HarnessError.of(ErrorCode.IDEMPOTENCY_CONFLICT,
+                                  "request_id já usado com outro conteúdo; use um request_id novo")
+        return self._results[key]
+
+    def run_once(self, key: str, fn: Callable[[], HarnessResult],
+                 fingerprint: Optional[str] = None) -> HarnessResult:
+        """Mesma chave = mesmo resultado. Mesma chave com outro conteúdo (fingerprint
+        diferente) = conflito explícito, nunca o resultado de outro pedido."""
         with self._lock:
             if key in self._results:
-                return self._results[key]
+                return self._hit(key, fingerprint)
             lock = self._inflight.setdefault(key, threading.Lock())
         with lock:
             with self._lock:
                 if key in self._results:
-                    return self._results[key]
+                    return self._hit(key, fingerprint)
                 self.executions += 1
             result = fn()  # exceção não é cacheada (nenhum efeito confirmado)
             with self._lock:
                 self._results[key] = result
+                self._fps[key] = fingerprint
                 self._inflight.pop(key, None)
             return result
 

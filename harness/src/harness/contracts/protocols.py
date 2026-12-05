@@ -416,7 +416,8 @@ class BudgetLedger(Protocol):
 
 @runtime_checkable
 class IdempotencyStore(Protocol):
-    def run_once(self, key: str, fn: Callable[[], HarnessResult]) -> HarnessResult: ...
+    def run_once(self, key: str, fn: Callable[[], HarnessResult],
+                 fingerprint: Optional[str] = None) -> HarnessResult: ...
 
 
 # --- escolha explícita -----------------------------------------------------

@@ -59,6 +59,7 @@ HTTP_ERRO = {
     ErrorCode.CHOICE_CONSUMED: (409, "choice_consumed"),
     ErrorCode.CHOICE_TARGET_UNKNOWN: (400, "invalid_request_error"),
     ErrorCode.CHOICE_CONTEXT_MISMATCH: (409, "choice_context_mismatch"),
+    ErrorCode.IDEMPOTENCY_CONFLICT: (409, "idempotency_conflict"),
 }
 POR_STATUS = {
     HarnessStatus.POLICY_BLOCKED: ErrorCode.POLICY_BLOCKED,

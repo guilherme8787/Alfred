@@ -28,6 +28,12 @@ _ENV = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 _LOCAL_HOSTS = {"localhost"}
 
 
+def is_remote_model_id(model_id: str) -> bool:
+    """Modelos Ollama ``*:cloud``/``*-cloud`` rodam fora da máquina."""
+    tag = (model_id or "").lower().rsplit(":", 1)
+    return (len(tag) == 2 and (tag[1] == "cloud" or tag[1].endswith("-cloud"))) or tag[0].endswith("-cloud")
+
+
 def _fail(message: str) -> None:
     raise HarnessError.of(ErrorCode.INVALID_CONFIG, message)
 
@@ -150,6 +156,9 @@ class RefusalDetectorConfig:
             _fail("refusal_detector.model_id inválido")
         if self.endpoint_id is not None:
             _check_id("refusal_detector.endpoint_id", self.endpoint_id)
+        if self.model_id is not None and is_remote_model_id(self.model_id):
+            _fail("refusal_detector.model_id roda fora da máquina; o classificador recebe a pergunta e "
+                  "a resposta e precisa ser local")
         if self.model_id is not None and self.endpoint_id is None:
             _fail("refusal_detector.endpoint_id é obrigatório quando model_id é configurado")
         _check_positive("refusal_detector.timeout_s", self.timeout_s)
@@ -193,9 +202,7 @@ class ChoiceTargetConfig:
         else:
             if self.endpoint_id is None or not self.model_id:
                 _fail("destino local_runtime exige endpoint_id e model_id")
-            tag = self.model_id.lower().rsplit(":", 1)
-            remote = (len(tag) == 2 and (tag[1] == "cloud" or tag[1].endswith("-cloud"))) or tag[0].endswith("-cloud")
-            if remote and not self.external_send:
+            if is_remote_model_id(self.model_id) and not self.external_send:
                 _fail(f"destino {self.target_id}: modelo {self.model_id} roda fora da máquina; external_send=true")
             _check_id("choice_targets.endpoint_id", self.endpoint_id)
         if self.cost_per_call_usd is not None:

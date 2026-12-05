@@ -121,6 +121,15 @@ class RotaHarness(BaseHarness):
         self.assertEqual(len(self.claude.calls()), 2)
         self.assertEqual(len(saida), 3)
 
+    def test_mesmo_request_id_outro_conteudo_409(self):
+        self.sobe()
+        self.claude.queue({"kind": "ok", "text": "{}"}, {"kind": "ok", "text": "{}"})
+        self.assertEqual(self.run_(rid="x", tarefa="A")[0], 200)
+        st, doc, _ = self.run_(rid="x", tarefa="B")
+        self.assertEqual((st, doc["error"]["type"], doc["error"]["code"]),
+                         (409, "idempotency_conflict", "idempotency_conflict"))
+        self.assertEqual(len(self.claude.calls()), 1)
+
     def test_timeout_classificado(self):
         self.sobe(timeout_s=1)
         self.claude.queue({"kind": "sleep", "seconds": 30})

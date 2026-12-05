@@ -166,6 +166,7 @@ class ErrorCode(StrEnum):
     CANCELLED = "cancelled"
     UNKNOWN = "unknown"
     INTERNAL_ERROR = "internal_error"
+    IDEMPOTENCY_CONFLICT = "idempotency_conflict"
 
 
 RECOVERABLE_CODES = frozenset({
@@ -193,6 +194,7 @@ ERROR_CATEGORIES: Mapping[ErrorCode, ErrorCategory] = types.MappingProxyType({
     ErrorCode.SANDBOX_UNAVAILABLE: _C.VALIDATION,
     ErrorCode.CANCELLED: _C.CANCELLED, ErrorCode.UNKNOWN: _C.UNKNOWN,
     ErrorCode.INTERNAL_ERROR: _C.UNKNOWN,
+    ErrorCode.IDEMPOTENCY_CONFLICT: _C.CONFIGURATION,
 })
 assert set(ERROR_CATEGORIES) == set(ErrorCode)
 

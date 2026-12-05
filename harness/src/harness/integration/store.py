@@ -38,6 +38,7 @@ def _atomic_write(path: Path, data: Dict[str, Any]) -> None:
 
 def _private_dir(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path, 0o700)  # pasta preexistente com permissão larga também é corrigida
     return path
 
 
@@ -118,17 +119,33 @@ class FileIdempotencyStore:
         self._lock = threading.Lock()
         self.executions = 0
 
+    @staticmethod
+    def _load(path: Path):
+        """(fingerprint, resultado). Arquivo antigo (só o resultado) = fingerprint desconhecida."""
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if "result" in doc and "schema_version" not in doc:
+            return doc.get("fingerprint"), HarnessResult.from_dict(doc["result"])
+        return None, HarnessResult.from_dict(doc)
+
+    def _hit(self, path: Path, fingerprint: Optional[str]) -> HarnessResult:
+        stored, res = self._load(path)
+        if fingerprint is not None and stored is not None and stored != fingerprint:
+            raise HarnessError.of(ErrorCode.IDEMPOTENCY_CONFLICT,
+                                  "request_id já usado com outro conteúdo; use um request_id novo")
+        return res
+
     def get(self, key: str) -> Optional[HarnessResult]:
         path = self.dir / f"{_key(key)}.json"
-        return HarnessResult.from_dict(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else None
+        return self._load(path)[1] if path.exists() else None
 
-    def run_once(self, key: str, fn: Callable[[], HarnessResult]) -> HarnessResult:
+    def run_once(self, key: str, fn: Callable[[], HarnessResult],
+                 fingerprint: Optional[str] = None) -> HarnessResult:
         k = _key(key)
         result, lock = self.dir / f"{k}.json", self.dir / f"{k}.lock"
         deadline = time.monotonic() + self.wait_s
         while True:
             if result.exists():
-                return HarnessResult.from_dict(json.loads(result.read_text(encoding="utf-8")))
+                return self._hit(result, fingerprint)
             try:
                 fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 os.close(fd)
@@ -139,11 +156,11 @@ class FileIdempotencyStore:
                 time.sleep(self.poll_s)
         try:
             if result.exists():
-                return HarnessResult.from_dict(json.loads(result.read_text(encoding="utf-8")))
+                return self._hit(result, fingerprint)
             with self._lock:
                 self.executions += 1
             out = fn()
-            _atomic_write(result, out.to_dict())
+            _atomic_write(result, {"fingerprint": fingerprint, "result": out.to_dict()})
             return out
         finally:
             try:
