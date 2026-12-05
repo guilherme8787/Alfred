@@ -86,3 +86,35 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 49 | P0 | `harness/` continua separado de `backend/` | é um pacote instalável com wheel/sdist testado no CI; mover quebraria o build sem ganho |
 | 50 | P0 | Rotas antigas (`/run`, `/v1/chat/completions`) continuam no backend como API local interna; o README não as apresenta como produto | brief 0.4: "a API local pode ser citada como detalhe interno"; a baseline de testes cobre essas rotas |
 | 51 | P0 | Texto "./executar-backlog.sh" e "tools/alfred_backlog.py" saíram da tela de Esteiras | o controlador vem com o app |
+
+### C0 — auditoria de premissas (antes de codar o C1)
+
+- Conversas: `backend/alfred.py:408` já tinha `conversas`/`mensagens` (histórico da API, sem projeto). Decisão 52.
+- Orçamento por conversa: existe no harness (`FileBudgetLedger`, por `conversation_id`), exposto em `GET /v1/harness/orcamento?conversa=` (`backend/alfred_harness.py:656`); turnos usam `conversation_id = id da conversa`.
+- Idempotência: por `request_id` no harness (`FileIdempotencyStore`), com preset e testes na impressão digital (decisão 17). Turnos derivam `request_id = turno-<id>`.
+- Endpoints de leitura: `/v1/conversas`, `/v1/conversas/<id>`, `/v1/historico`, `/v1/exportar`, `/v1/harness/*` (G01–G28).
+- Divergências achadas: (a) `Memoria.__init__` gravava `PRAGMA user_version=2` sempre (`backend/alfred.py:509`) — rebaixaria um banco migrado; corrigido para só subir. (b) As dependências do harness ficavam em cache por `(ator, frontier)` (`backend/alfred_harness.py:247`), com o CLI fixo na criação — trocar modelo por turno exigia outra chave. (c) O barramento SSE recusava tipos novos (`backend/alfred_eventos.py:9`).
+- Logo (`docs/logo.svg`): viewBox `0 0 512 512`; fundo `rect 16,16 480×480 rx=112` em gradiente vertical `#1B2A4A → #0E1628`; cloche em gradiente prata `#F4F6FA → #C9CFDA (55%) → #8E97A8`, puxador `#B7BECB`, brilho branco 75%; prompt `>_` em `#1B2A4A` (traço 20); bandeja `#E3E7EE → #9AA3B3`; gravata-borboleta dourada `#F2C46B → #C98A2B` com nó `#E2A947` contornado em `#0E1628`. É o único elemento com cor da identidade (D7); a interface é monocromática.
+
+### C1/C2 — decisões
+
+| # | Bloco | Decisão | Motivo |
+|---|---|---|---|
+| 52 | C1 | A tabela `conversas` existente ganha colunas (projeto, modo, estado, preset, destino, permissão, worktree); conversas antigas da API viram "Avulsas" | um conceito só de conversa; histórico completo visível |
+| 53 | C1 | Migração versionada por `PRAGMA user_version` (v3), com backup `antes-migracao-v3-<data>.db` (0600) antes de alterar banco com dados; restauração testada | "migrações com backup e restore testado" |
+| 54 | C1 | Escopo de isolamento: id do projeto, ou `avulsa:<conversa>`; memória, índice e busca de contexto filtram por escopo e pelas raízes incluídas | sem vazamento entre projetos e diretórios |
+| 55 | C1 | Diretórios proibidos como alvo: `/`, pastas do sistema, a home inteira e as pastas de dados do Alfred (banco, config, estado) | indexar o próprio banco vazaria histórico para o contexto |
+| 56 | C1 | Indexação: `git ls-files -co --exclude-standard` quando é repositório; senão `.gitignore` simples; só extensões de texto; arquivos de segredo (`.env*`, `*.pem`, `id_*`, `credentials*`…) nunca lidos; trechos de 40 linhas para citação `arquivo:linha` | D4 |
+| 57 | C1 | Pacote de contexto: memória (decisões antes) → turnos recentes até ~40% do orçamento → resumo rolante dos antigos → anexos → trechos FTS5; tokens estimados em 4 caracteres; tudo passa pelo redator do harness; omitidos com motivo | G31 |
+| 58 | C1 | Resumo rolante é extrativo (primeira linha de pedido e resposta por turno), sem chamada de modelo; decisões ficam na memória, então sobrevivem à compactação | TC3 sem gastar chamada |
+| 59 | C1 | Memória automática só para linhas marcadas (`Decisão:`, `Fato:`, `Lembre:`…) e comandos `/lembrar`, `/decisao`; decisões após recusa também viram memória | D3 sem inventar fatos |
+| 60 | C1 | Turno idempotente por `(conversa, command_id)`; `request_id` e snapshot derivados do turno; na subida, turnos "executando" são retomados com o mesmo `request_id` | TC7 |
+| 61 | C1 | Troca de modelo por turno (`destino` auto/local/claude/codex) entra na impressão digital; fora do modo normal, destino externo é recusado (403) antes de qualquer envio; dependências por CLI compartilham reservas, orçamento, idempotência e escolhas | D5/TC6 |
+| 62 | C1 | Comandos `/` (`/lembrar`, `/decisao`, `/esquecer`, `/memoria`, `/handoff`) não chamam modelo e não entram no histórico de contexto | memória editável sem custo |
+| 63 | C2 | Modo Local nunca escreve; modo Worktree escreve só numa worktree `alfred/<conversa>` em `<dados>/worktrees/` e o diff só vira commit aprovado | D2/D6 |
+| 64 | C2 | "Aprovar nesta conversa" vale para plano, leitura, sandbox, diff e esteira; não vale para aplicar no diretório principal nem para efeito externo | "efeitos externos sempre com aprovação inline" |
+| 65 | C2 | Nenhum efeito externo é executado pelo Alfred: PR aprovado devolve os comandos (`git push`, `gh pr create`) para o usuário | nada sai da máquina sem o usuário |
+| 66 | C2 | Terminal da conversa roda no sandbox (rede desligada, sem privilégio), com cópia só do diretório principal (ou da worktree), sem segredo; sem sandbox → 503 com sugestão, nunca no host | isolamento nunca afrouxa |
+| 67 | C2 | Permissões do projeto: `auto`/`perguntar`/`negar`; `escrever_worktree`, `aplicar_diff`, `efeito_externo` e `iniciar_esteira` nunca aceitam `auto` | D2 |
+| 68 | C2 | Papéis do agente (planejador, executor, revisor) com instrução, destino e orçamento de tokens próprios (pacote compacto), configuráveis em `app.agente_papeis` sem poder afrouxar | G34 |
+| 69 | C2 | Importação nunca instala nem executa: detecta repositório, instruções, TASKS.md e skills; consentimento de indexação é pergunta obrigatória; instruções viram memória com fonte; esteira só sugerida | G38 |

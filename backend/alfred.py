@@ -67,6 +67,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from alfred_eventos import Barramento
+import alfred_conversas  # noqa: E402
 
 VERSAO = "2.0"
 
@@ -505,7 +506,8 @@ class Memoria:
                 # sem terem informado custo: era desconhecido, não grátis.
                 self.db.execute("UPDATE chamadas SET custo_usd=NULL WHERE custo_usd=0 AND"
                                 " provedor IN ('codex','anthropic','openai')")
-            self.db.execute("PRAGMA user_version=2")
+                # Só sobe: versões maiores (projetos, v3+) são migradas por alfred_projetos.
+                self.db.execute("PRAGMA user_version=2")
 
     def fechar(self):
         with self.lock:
@@ -633,9 +635,9 @@ class Memoria:
         os.chmod(p, 0o700)
         return p
 
-    def backup(self):
+    def backup(self, prefixo="alfred"):
         """Cópia consistente (API de backup online do SQLite), 0600, com data no nome."""
-        destino = os.path.join(self.pasta_backups(), time.strftime("alfred-%Y%m%dT%H%M%S.db", time.gmtime()))
+        destino = os.path.join(self.pasta_backups(), prefixo + time.strftime("-%Y%m%dT%H%M%S.db", time.gmtime()))
         if os.path.exists(destino):
             destino = destino[:-3] + f"-{uuid.uuid4().hex[:6]}.db"
         os.close(os.open(destino, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600))
@@ -753,6 +755,11 @@ class Ponte:
         self.barramento = Barramento()
         self.memoria = None if getattr(cfg, "sem_historico", False) or not getattr(cfg, "db", "") \
             else Memoria(cfg.db)
+        # Projetos/conversas (alfred_conversas.montar) usam estas duas sem importar este módulo.
+        self.log = log
+        self.resultado_de_harness = resultado_de_harness
+        self.estudio = None
+        self.executor = None
 
     def media(self, chave):
         with self.medias_lock:
@@ -1887,6 +1894,8 @@ class Handler(BaseHTTPRequestHandler):
         if rota.startswith("/jobs/") or rota.startswith("/v1/jobs/"):
             self.job(rota.rsplit("/", 1)[-1])
             return
+        if alfred_conversas.tratar(self, "GET", rota, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)):
+            return
         if self.rotas_historico("GET", rota, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)):
             return
         self.erro(404, f"rota {rota} não existe (tente /v1/chat/completions, /run, /jobs/<id>, "
@@ -1896,6 +1905,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.origem_valida() or not self.autorizado():
             return
         rota = self.path.split("?", 1)[0].rstrip("/") or "/"
+        if self.ponte.memoria is not None and alfred_conversas.tratar(self, "DELETE", rota, {}):
+            return
         if self.rotas_historico("DELETE", rota, {}):
             return
         if rota.startswith(ROTA_ESCOLHAS):
@@ -1922,8 +1933,10 @@ class Handler(BaseHTTPRequestHandler):
         rota = self.path.split("?", 1)[0].rstrip("/") or "/"
         if rota == "/v1/config":
             self.rotas_app("PUT", rota, {})
+        elif alfred_conversas.tratar(self, "PUT", rota, {}):
+            return
         else:
-            self.erro(404, f"rota {rota} não existe (PUT só em /v1/config)")
+            self.erro(404, f"rota {rota} não existe (PUT só em /v1/config, projetos, conversas e memória)")
 
     def do_POST(self):
         if not self.origem_valida() or not self.autorizado():
@@ -1941,6 +1954,8 @@ class Handler(BaseHTTPRequestHandler):
             self.rotas_app("POST", rota, {})
         elif rota.startswith(ROTA_ESCOLHAS):
             self.harness_escolha("POST", rota[len(ROTA_ESCOLHAS):])
+        elif alfred_conversas.tratar(self, "POST", rota, {}):
+            return
         else:
             self.erro(404, f"rota {rota} não existe (tente /v1/chat/completions, /run ou {ROTA_HARNESS})")
 
@@ -2988,6 +3003,18 @@ def main(argv=None, parar=None):
     if not servidores and not pendentes:
         ponte.fechar()
         return 1
+
+    if ponte.memoria is not None:
+        # Turnos que estavam executando quando o app fechou continuam (mesmo request_id, mesmo snapshot).
+        def retomar_turnos():
+            try:
+                alfred_conversas.montar(ponte, log)
+                n = ponte.executor.retomar_pendentes()
+                if n:
+                    log(f"{n} turno(s) retomado(s) depois do reinício")
+            except Exception as e:  # noqa: BLE001
+                log(f"!! não consegui retomar turnos pendentes: {type(e).__name__}: {e}")
+        threading.Thread(target=retomar_turnos, daemon=True).start()
 
     log(f"     /v1/chat/completions   compatível com OpenAI — backend `alfred` do analista")
     log(f"     /run                   legado {{ok,result}} — backend `alfred-run`")

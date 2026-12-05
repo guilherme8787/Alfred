@@ -8,7 +8,9 @@ import queue
 import threading
 import time
 
-TIPOS = ("decisao_nova", "ticket_pronto", "fase", "orcamento_alerta", "config_alterada", "esteira")
+TIPOS = ("decisao_nova", "ticket_pronto", "fase", "orcamento_alerta", "config_alterada", "esteira",
+         # Fase C (G35): eventos da conversa — só ids e estados
+         "turno", "artefato", "indice", "aprovacao", "passo", "supervisao")
 
 
 class Barramento:

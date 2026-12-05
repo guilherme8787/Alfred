@@ -34,7 +34,7 @@ if SRC not in sys.path:
 
 from harness.contracts.config import HarnessConfig, RuntimeEndpoint  # noqa: E402
 from harness.contracts.errors import (  # noqa: E402
-    ChoiceAction, ErrorCode, HarnessError, HarnessStatus, sanitize_text,
+    ChoiceAction, CliKind, ErrorCode, HarnessError, HarnessStatus, sanitize_text,
 )
 from harness.contracts.protocols import CancelToken  # noqa: E402
 from harness.contracts.result import HarnessResult, UserChoice  # noqa: E402
@@ -244,20 +244,47 @@ class HarnessHTTP:
         self.app = self.local.app()
         self.presets = self.local.presets()
 
-    def deps(self, ator, frontier=True):
-        """Dependências por ator (e com/sem frontier), criadas uma vez: reservas de
-        memória, cache de hardware e budget são os mesmos entre pedidos concorrentes."""
+    def deps(self, ator, frontier=True, cli=None):
+        """Dependências por ator (com/sem frontier e, D5, por CLI escolhido no turno), criadas uma
+        vez: reservas de memória, cache de hardware, budget, idempotência e escolhas são os mesmos
+        entre pedidos concorrentes e entre CLIs (a troca de modelo não reinicia saldo)."""
         frontier = frontier and self.modo == "normal"
+        cli = cli if frontier else None
+        base = self.deps(ator, frontier, None) if cli is not None else None
         with self._lock:
-            d = self._deps.get((ator, frontier))
+            d = self._deps.get((ator, frontier, cli))
             if d is None:
                 config = self.config if frontier else aplicar_modo(self.config, "privado")
+                if cli is not None:
+                    config = dataclasses.replace(config, cli=cli)
                 d = build_dependencies(
                     config, self.estado, verified_actor_id=ator, cwd=self.ponte.dir,
                     log_stream=_LogHarness(self.log, self.andamento), frontier_enabled=frontier,
                     executables={"claude": self.cfg.claude, "codex": self.cfg.codex})
-                self._deps[(ator, frontier)] = d
+                if base is not None:
+                    d = dataclasses.replace(d, hardware=base.hardware, selector=base.selector,
+                                            budget_ledger=base.budget_ledger, idempotency=base.idempotency,
+                                            choice_store=base.choice_store, metrics=base.metrics)
+                self._deps[(ator, frontier, cli)] = d
             return d
+
+    def destino_do_pedido(self, doc, frontier):
+        """D5: troca manual de modelo por turno. 'auto' = o preset decide; 'local' = sem frontier;
+        'claude'/'codex' = esse CLI. Fora do modo normal, destino externo é recusado antes de qualquer envio."""
+        destino = doc.get("destino") or "auto"
+        if destino not in ("auto", "local", "claude", "codex"):
+            raise ErroPedido(400, "destino deve ser auto, local, claude ou codex")
+        if destino in ("claude", "codex"):
+            if self.modo != "normal":
+                raise ErroPedido(403, f"modo {self.modo}: destino externo ({destino}) recusado; nada foi enviado. "
+                                      "Use destino local", "privacy_mode")
+            if not frontier:
+                raise ErroPedido(403, f"o preset desliga o frontier: destino {destino} recusado; nada foi enviado",
+                                 "permission_error")
+            return destino, True, CliKind(destino)
+        if destino == "local":
+            return destino, False, None
+        return destino, frontier, None
 
     def preset(self, ident):
         return next((p for p in self.presets if p["id"] == ident), None)
@@ -335,8 +362,16 @@ class HarnessHTTP:
         self.verificar_diario()
         config, frontier = (aplicar_preset(self.config, preset, self.modo) if preset
                             else (self.config, self.modo == "normal"))
+        destino, frontier, cli = self.destino_do_pedido(doc, frontier)
+        if not frontier:
+            config = dataclasses.replace(config, choice_targets=tuple(t for t in config.choice_targets
+                                                                      if not t.external_send))
+        if cli is not None:
+            config = dataclasses.replace(config, cli=cli)
         extra_fp = {"preset": preset, "testes": testes} if (preset or testes) else None
-        res = execute_harness(tarefa, contexto, config, self.deps(ator, frontier), request_id=rid,
+        if destino != "auto":
+            extra_fp = {**(extra_fp or {}), "destino": destino}
+        res = execute_harness(tarefa, contexto, config, self.deps(ator, frontier, cli), request_id=rid,
                               cancel_token=cancel or CancelToken(), conversation_id=conversa or rid,
                               actor_id=ator, idempotency_extra=extra_fp)
         self.contabilizar(rid, res)
