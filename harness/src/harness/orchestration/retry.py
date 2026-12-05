@@ -199,12 +199,14 @@ class InMemoryChoiceStore:
         with self._lock:
             return self._items.get(choice_id)
 
-    def consume(self, choice_id: str, *, actor_id: str) -> ConsumeOutcome:
+    def consume(self, choice_id: str, *, actor_id: str, action: Optional[str] = None,
+                target: Optional[str] = None) -> ConsumeOutcome:
         with self._lock:
             s = self._items.get(choice_id)
             if s is None or s.state != "pending":
                 return ConsumeOutcome(False, s)
-            s = dataclasses.replace(s, state="consumed", decided_by=actor_id)
+            s = dataclasses.replace(s, state="consumed", decided_by=actor_id, decided_action=action,
+                                    decided_target=target)
             self._items[choice_id] = s
             return ConsumeOutcome(True, s)
 

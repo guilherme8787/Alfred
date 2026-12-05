@@ -1,13 +1,10 @@
 # Limitações conhecidas e decisões
 
-1. **Tentativa inválida memorizada em `resume_with_choice` (ORC-04).** A chave de idempotência
-   `choice:<choice_id>` envolve também as validações. Se o próprio dono enviar primeiro uma escolha
-   inválida (ex.: destino desconhecido), a resposta de erro fica memorizada e uma escolha válida
-   posterior para o mesmo `choice_id` recebe o mesmo erro. É seguro (zero geração, nenhuma
-   permissão relaxada), mas o usuário precisa refazer a solicitação. Correção proposta, fora do
-   ownership das tarefas restantes: executar as validações fora de `run_once` e usar
-   `run_once("choice:<id>:<actor>")` apenas em torno de consumo + consulta filha. Encontrada pelos
-   testes de integração da QLT-03; requer decisão do integrador.
+1. ~~**Tentativa inválida memorizada em `resume_with_choice` (ORC-04).**~~ Corrigido na branch
+   `feat/fechar-lacunas-harness` (L3): validações rodam fora da chave de idempotência; a decisão
+   consumida registra ator, ação e destino. Válida idêntica repetida = replay; válida diferente
+   depois de registrada = `choice_consumed` (409 na rota HTTP), sem nova chamada. Testes:
+   `tests/integration/test_resume_regressao.py`.
 2. **Cache de inventário (HWD-05).** Após uma atualização forçada que falha, leituras não forçadas
    ainda dentro do TTL podem devolver o snapshot anterior. O caminho de reserva sempre usa
    `refresh=True` (ORC-04), que nesse caso devolve memória livre desconhecida e impede a reserva.

@@ -67,16 +67,18 @@ class FileChoiceStore:
         if not data.exists():
             return None
         payload = json.loads(data.read_text(encoding="utf-8"))
-        state, actor = "pending", None
+        state, actor, action, target = "pending", None, None, None
         if decided.exists():
             marker = json.loads(decided.read_text(encoding="utf-8") or "{}")
             state, actor = marker.get("state", "consumed"), marker.get("actor_id")
+            action, target = marker.get("action"), marker.get("target")
         child = HarnessResult.from_dict(json.loads(result.read_text(encoding="utf-8"))) if result.exists() else None
         return StoredChoice(UserChoiceRequest.from_dict(payload["request"]),
                             SubtaskContext.from_dict(payload["context"]),
-                            HarnessConfig.from_dict(payload["config"]), state, actor, child)
+                            HarnessConfig.from_dict(payload["config"]), state, actor, child, action, target)
 
-    def _decide(self, choice_id: str, state: str, actor_id: Optional[str]) -> bool:
+    def _decide(self, choice_id: str, state: str, actor_id: Optional[str], action: Optional[str] = None,
+                target: Optional[str] = None) -> bool:
         data, decided, _ = self._paths(choice_id)
         if not data.exists():
             return False
@@ -85,11 +87,13 @@ class FileChoiceStore:
         except FileExistsError:
             return False
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"state": state, "actor_id": actor_id, "at": time.time()}, fh)
+            json.dump({"state": state, "actor_id": actor_id, "action": action, "target": target,
+                       "at": time.time()}, fh)
         return True
 
-    def consume(self, choice_id: str, *, actor_id: str) -> ConsumeOutcome:
-        won = self._decide(choice_id, "consumed", actor_id)
+    def consume(self, choice_id: str, *, actor_id: str, action: Optional[str] = None,
+                target: Optional[str] = None) -> ConsumeOutcome:
+        won = self._decide(choice_id, "consumed", actor_id, action, target)
         return ConsumeOutcome(won, self.get(choice_id))
 
     def complete(self, choice_id: str, child_result: HarnessResult) -> None:

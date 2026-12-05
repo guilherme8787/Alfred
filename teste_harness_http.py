@@ -163,6 +163,8 @@ class RotaHarness(BaseHarness):
         st, de_novo, _ = self.pedir("POST", rota, {"action": "consult_other", "selected_target": "codex"})
         self.assertEqual(de_novo["result"], filho["result"])
         self.assertEqual(len(self.codex.calls()), 1)
+        st, outra, _ = self.pedir("POST", rota, {"action": "stop"})
+        self.assertEqual((st, outra["error"]["code"]), (409, "choice_consumed"))
         _, saude, _ = self.pedir("GET", "/healthz")
         self.assertIsNone(saude["custo_usd"])  # o Codex não informa custo: desconhecido, nunca zero
         self.assertGreaterEqual(saude["chamadas_sem_custo"], 1)
@@ -197,6 +199,16 @@ class RotaHarness(BaseHarness):
         self.assertEqual(st, 400)
         self.assertEqual(self.claude.calls(), [])
         self.assertEqual(self.pedir("GET", "/v1/harness/escolhas/ch-zzz")[0], 404)
+
+    def test_escolha_invalida_nao_bloqueia_a_valida(self):
+        self.sobe()
+        self.claude.queue({"kind": "hard_refusal"})
+        rota = self.run_()[1]["decidir_em"]
+        st, doc, _ = self.pedir("POST", rota, {"action": "consult_other", "selected_target": "nao-existe"})
+        self.assertEqual((st, doc["error"]["code"]), (400, "choice_target_unknown"))
+        self.codex.queue({"kind": "ok", "text": "{}"})
+        st, doc, _ = self.pedir("POST", rota, {"action": "consult_other", "selected_target": "codex"})
+        self.assertEqual((st, doc["status"]), (200, "success"))
 
 
 class Acesso(BaseHarness):

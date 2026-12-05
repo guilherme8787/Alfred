@@ -553,58 +553,86 @@ def resume_with_choice(choice: UserChoice, deps: HarnessDependencies, *,
         return _choice_failure(child_id, ErrorCode.CHOICE_UNAUTHORIZED, "usuário não autorizado para esta solicitação",
                                parent=parent_id, choice_id=choice.choice_id)
 
-    def run_choice() -> HarnessResult:
-        return _resume(choice, stored, deps, cancel, child_id)
-    if deps.idempotency is not None:
-        return deps.idempotency.run_once("choice:" + choice.choice_id, run_choice)
-    return run_choice()
-
-
-def _resume(choice: UserChoice, stored: StoredChoice, deps: HarnessDependencies, cancel: CancelToken,
-            child_id: str) -> HarnessResult:
-    store = deps.choice_store
-    assert store is not None
-    req, config = stored.request, stored.config
-    parent_id = req.parent_request_id
     fail = lambda code, msg, status=HarnessStatus.FAILED: _choice_failure(  # noqa: E731
         child_id, code, msg, parent=parent_id, choice_id=choice.choice_id, status=status)
+    # 1) Replay ou outra escolha sobre uma decisão já registrada.
     current = store.get(choice.choice_id) or stored
     if current.state == "consumed":
-        if current.child_result is not None and current.decided_by == choice.actor_id:
-            return current.child_result  # replay idempotente: nenhuma nova chamada
-        return fail(ErrorCode.CHOICE_CONSUMED, "escolha já utilizada")
+        if _same_decision(current, choice):
+            if current.child_result is not None:
+                return current.child_result  # replay idempotente: nenhuma nova chamada
+        else:
+            return fail(ErrorCode.CHOICE_CONSUMED, "a decisão já foi registrada com outra escolha; "
+                        "o resultado original continua valendo")
+    else:
+        # 2) Validações FORA da chave de idempotência: uma tentativa inválida
+        #    não pode ficar memorizada e bloquear a escolha válida seguinte.
+        problem = _validate_choice(choice, current, deps, cancel)
+        if problem is not None:
+            return fail(*problem)
+    target_cfg = stored.config.target(choice.selected_target or "") \
+        if choice.action is ChoiceAction.CONSULT_OTHER else None
+
+    def run_choice() -> HarnessResult:
+        return _consume_and_run(choice, stored, target_cfg, deps, cancel, child_id)
+    result = deps.idempotency.run_once("choice:" + choice.choice_id, run_choice) \
+        if deps.idempotency is not None else run_choice()
+    # 3) Confirmações concorrentes DIFERENTES: só a que consumiu recebe o resultado.
+    final = store.get(choice.choice_id)
+    if final is not None and final.state == "consumed" and not _same_decision(final, choice):
+        return fail(ErrorCode.CHOICE_CONSUMED, "outra escolha foi registrada antes desta")
+    return result
+
+
+def _same_decision(stored: StoredChoice, choice: UserChoice) -> bool:
+    target = choice.selected_target if choice.action is ChoiceAction.CONSULT_OTHER else None
+    return (stored.decided_by == choice.actor_id and stored.decided_action == choice.action.value
+            and stored.decided_target == target)
+
+
+def _validate_choice(choice: UserChoice, current: StoredChoice, deps: HarnessDependencies,
+                     cancel: CancelToken) -> Optional[tuple]:
+    """(código, mensagem[, status]) do problema, ou None se a escolha é válida."""
+    req, config, ctx = current.request, current.config, current.context
     if current.state in ("cancelled", "expired"):
-        return fail(ErrorCode.CHOICE_EXPIRED if current.state == "expired" else ErrorCode.CHOICE_INVALID,
-                    f"escolha {current.state}")
+        return (ErrorCode.CHOICE_EXPIRED if current.state == "expired" else ErrorCode.CHOICE_INVALID,
+                f"escolha {current.state}")
     if choice.choice_id != req.choice_id:
-        return fail(ErrorCode.CHOICE_INVALID, "choice_id divergente")
+        return ErrorCode.CHOICE_INVALID, "choice_id divergente"
     if deps.clock.now() > req.expires_at:
-        expire = getattr(store, "expire", None)
+        expire = getattr(deps.choice_store, "expire", None)
         if callable(expire):
             expire(choice.choice_id)
-        return fail(ErrorCode.CHOICE_EXPIRED, "escolha expirada; timeout nunca equivale a aceite")
+        return ErrorCode.CHOICE_EXPIRED, "escolha expirada; timeout nunca equivale a aceite"
     if cancel.cancelled:
-        return fail(ErrorCode.CANCELLED, "cancelado", HarnessStatus.CANCELLED)
-    ctx = stored.context
+        return ErrorCode.CANCELLED, "cancelado", HarnessStatus.CANCELLED
     if choice_digests(ctx) != (req.request_digest, req.context_digest, req.constraints_digest):
-        return fail(ErrorCode.CHOICE_CONTEXT_MISMATCH, "contexto alterado desde a apresentação")
-    target_cfg: Optional[ChoiceTargetConfig] = None
-    if choice.action is ChoiceAction.CONSULT_OTHER:
-        if req.target(choice.selected_target) is None or config.target(choice.selected_target or "") is None:
-            return fail(ErrorCode.CHOICE_TARGET_UNKNOWN, "destino não oferecido pela configuração confiável")
-        target_cfg = config.target(choice.selected_target or "")
+        return ErrorCode.CHOICE_CONTEXT_MISMATCH, "contexto alterado desde a apresentação"
+    if choice.action is ChoiceAction.CONSULT_OTHER and (
+            req.target(choice.selected_target) is None or config.target(choice.selected_target or "") is None):
+        return ErrorCode.CHOICE_TARGET_UNKNOWN, "destino não oferecido pela configuração confiável"
     if ctx.policy_decision is not PolicyDecision.CLEAR:
-        return fail(ErrorCode.POLICY_BLOCKED, "bloqueio do produto não é removido por escolha",
-                    HarnessStatus.POLICY_BLOCKED)
-    outcome = store.consume(choice.choice_id, actor_id=choice.actor_id)
+        return ErrorCode.POLICY_BLOCKED, "bloqueio do produto não é removido por escolha", HarnessStatus.POLICY_BLOCKED
+    return None
+
+
+def _consume_and_run(choice: UserChoice, stored: StoredChoice, target_cfg: Optional[ChoiceTargetConfig],
+                     deps: HarnessDependencies, cancel: CancelToken, child_id: str) -> HarnessResult:
+    store = deps.choice_store
+    assert store is not None
+    parent_id = stored.request.parent_request_id
+    fail = lambda code, msg, status=HarnessStatus.FAILED: _choice_failure(  # noqa: E731
+        child_id, code, msg, parent=parent_id, choice_id=choice.choice_id, status=status)
+    target = choice.selected_target if choice.action is ChoiceAction.CONSULT_OTHER else None
+    outcome = store.consume(choice.choice_id, actor_id=choice.actor_id, action=choice.action.value, target=target)
     if not outcome.won:
         s = outcome.stored
-        if s is not None and s.child_result is not None and s.decided_by == choice.actor_id:
+        if s is not None and s.child_result is not None and _same_decision(s, choice):
             return s.child_result
         return fail(ErrorCode.CHOICE_CONSUMED, "escolha já utilizada")
     deps.metrics.increment("choices", {"action": choice.action.value})
     deps.logger.log("user_choice", correlation_id=parent_id, kind="choice", choice_id=choice.choice_id,
-                    action=choice.action.value, target_id=choice.selected_target)
+                    action=choice.action.value, target_id=target)
     if choice.action is not ChoiceAction.CONSULT_OTHER:
         # Encerrar ou reformular: solicitação encerrada; reformulação é outro pedido.
         res = HarnessResult(child_id, HarnessStatus.CANCELLED, ResultSource.NONE, parent_request_id=parent_id,
