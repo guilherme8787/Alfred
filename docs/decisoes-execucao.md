@@ -157,3 +157,11 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 89 | R3 | Duas reprovações seguidas do mesmo trabalhador trocam o trabalhador quando há terceira opção | "troca de trabalhador" |
 | 90 | R3 | Limites: máx. 10 rodadas, teto opcional de chamadas e de US$ da supervisão, orçamento da conversa no harness; custo desconhecido impede provar que outra rodada cabe no teto em US$ → escala | sem laço nem estouro silencioso |
 | 91 | R3 | Escalação vira aprovação "a cada vez" (aceitar a última entrega ou encerrar) ou retomada com rodadas extras; pausa vale entre rodadas | decisão do usuário |
+
+### F1–F2 — fechamento
+
+| # | Bloco | Decisão | Motivo |
+|---|---|---|---|
+| 92 | F1 | Os 4 achados e a observação da revisão Codex foram corrigidos com teste; nenhum recusado (`docs/revisao-codex-luna-conversacional.md`) | — |
+| 93 | C4 | Release v2.0.0 publicada depois do F1; auto-update provado localmente (pacote adulterado recusado) e pelo GitHub a partir da v1.0.0 publicada | decisão 78 |
+| 94 | F2 | Relatório final em `docs/relatorio-fase-conversacional.md`, com a seção de lacunas | brief F2 |
