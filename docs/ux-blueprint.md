@@ -1,10 +1,48 @@
 # UX Blueprint — Alfred + harness (Fase UX, antes da Fase E)
 
-**Status: aguardando aprovação.** Nenhuma tela é construída antes disto. Este documento detalha
+**Status: aprovado com os ajustes A1–A5 (seção 0), que prevalecem sobre o restante.** Este documento detalha
 `docs/ux-harness.md` (especificação anterior) e foi conferido contra o código do `main` em
 `0bd4917`. Onde a tela pede algo que o backend não expõe, aparece um **gap `Gnn`** (seção 2).
 
 Legenda de endpoints: ✅ existe · 🟡 existe parcialmente · ❌ falta (com o gap).
+
+---
+
+## 0. Ajustes de execução (prevalecem sobre as seções seguintes)
+
+- **A1 — Electron, nada de navegador.** A interface é só o app Electron (renderer React + Vite +
+  TypeScript, CSS próprio). O `alfred.py` não serve UI (`/ui` e G16 deixam de existir). O processo
+  principal sobe o alfred como sidecar em 127.0.0.1 com porta efêmera, gera o `ALFRED_TOKEN`, guarda
+  com `safeStorage` e **nunca** o entrega ao renderer: toda chamada passa por proxy IPC com
+  allowlist de rotas. Não há campo de token na tela; onde o texto fala em "campo de token" ou
+  "401 pede token", leia "o app reinicia o sidecar e mostra erro de conexão".
+  `contextIsolation`, `sandbox`, CSP estrita, nenhum conteúdo remoto, instância única. Fechar
+  minimiza para a bandeja mantendo jobs; "Sair" encerra tudo e avisa se houver job ativo. Iniciar
+  com o sistema: desligado por padrão.
+- **A2 — Escopo completo.** Não há "v2": todas as telas e todos os gaps entram, mais perfis de
+  configuração, backup e restauração do SQLite, comparação de execuções no Histórico e atalhos de
+  teclado.
+- **A3 — Gaps novos.**
+  - G25: orçamento diário global, com alertas em 80% e 100%, e aumento de teto pela Caixa de
+    decisões, com auditoria.
+  - G26: política de execução do sandbox (manual, automática, automática só com testes verdes),
+    com isolamento sempre travado.
+  - G27: troca de modo pela tela, reiniciando o sidecar e avisando se houver job ativo.
+  - G28: controle de esteiras: iniciar, pausar, retomar e concluir, este só com checagens verdes e
+    revisão humana.
+- **A4 — SSE obrigatório** (G14): alimenta bandeja e notificações (decisão nova, ticket pronto,
+  orçamento em 80%/100%, sidecar reiniciado).
+- **A5 — Políticas.**
+  - Fallback local automático dentro do orçamento; aprovação quando muda o destino externo ou o
+    custo.
+  - Decisões pendentes nunca expiram.
+  - Histórico completo visível localmente.
+  - Orçamento diário e por conversa pedidos no onboarding; pular = sem teto, com aviso permanente.
+  - Token obrigatório sempre e rotas antigas mantidas com token.
+  - Hardening: `Host`, `Origin`, `Content-Type`, bind loopback e `/healthz` mínimo sem token
+    (G15).
+  - A bridge usa por padrão o mesmo diretório de estado do alfred (G24).
+  - Dados no `userData` de cada instalação, sem contas e sem servidor.
 
 ---
 
@@ -61,7 +99,7 @@ linha do tempo por tentativa é o gap **G03**.
 
 | Gap | O que falta | Telas afetadas | Proposta mínima | Bloqueia MVP? |
 |---|---|---|---|---|
-| G01 | **Presets de execução**: o pedido não escolhe validador, timeout, retries, destinos nem modo. Tudo vem de uma única configuração do operador. | Nova consulta, Configurações | `perfis` nomeados no JSON do harness, definidos pelo operador; `"perfil": "<nome>"` no pedido, validado no servidor e incluído na impressão digital de idempotência; `GET /v1/harness/perfis`. O pedido continua sem poder **afrouxar** (sem tools, sem rede, constraints só somam). | **sim** para o fluxo com presets |
+| G01 | **Presets de execução** (todos os gaps G01–G28 entram no escopo; a coluna "Bloqueia MVP?" é histórica): o pedido não escolhe validador, timeout, retries, destinos nem modo. Tudo vem de uma única configuração do operador. | Nova consulta, Configurações | `perfis` nomeados no JSON do harness, definidos pelo operador; `"perfil": "<nome>"` no pedido, validado no servidor e incluído na impressão digital de idempotência; `GET /v1/harness/perfis`. O pedido continua sem poder **afrouxar** (sem tools, sem rede, constraints só somam). | **sim** para o fluxo com presets |
 | G02 | Fases em tempo real do harness (frontier, classificação, validação, fallback, reparo) | Nova consulta, Jobs, Shell | `fase` e `tentativas` no corpo do ticket (`GET /jobs/<id>`); depois SSE | não (há `executando` genérico) |
 | G03 | Linha do tempo por tentativa (fonte, modelo, erro de validação de cada uma) | Nova consulta, Histórico | campo `tentativas[]` no `HarnessResult` (schema v2 compatível, opcional) | não |
 | G04 | Cancelar execução **síncrona** do harness | Nova consulta | a tela sempre envia `agendar: true` e cancela por `DELETE /jobs/<id>` (já funciona); ou `DELETE /v1/harness/run/<request_id>` | não (contornável) |
@@ -75,8 +113,8 @@ linha do tempo por tentativa é o gap **G03**.
 | G12 | Filtros do histórico (rota, provedor, status, período) e paginação | Histórico, Custos | `?rota=&provedor=&ok=&desde=&ate=&antes_de=` em `/v1/historico` | não |
 | G13 | Telemetria por período | Custos/telemetria | `?desde=&ate=` em `/v1/harness/telemetria` | não |
 | G14 | Notificações sem polling | Shell | SSE `GET /v1/eventos` (decisão nova, ticket pronto, orçamento a 80%) | não (polling serve) |
-| G15 | Defesa do navegador (CSRF / DNS rebinding) | todas | checar `Host`/`Origin` e exigir `Content-Type: application/json` antes de servir a UI | **sim** antes de servir `/ui` |
-| G16 | Servir a UI estática | todas | `GET /ui/*` (arquivos locais, CSP `default-src 'self'`) | **sim** |
+| G15 | Defesa do navegador (CSRF / DNS rebinding) | todas | checar `Host`/`Origin`, exigir `Content-Type: application/json` nos POST/PUT, token obrigatório | **sim** |
+| G16 | ~~Servir a UI estática~~ | — | **removido (A1)**: a UI é o Electron; o alfred não serve UI | — |
 | G17 | Reabrir um resultado do harness por `request_id` | Histórico, Jobs, Decisões | `GET /v1/harness/run/<request_id>` (lê o store de idempotência) | **sim** para ligar histórico ↔ resultado |
 | G18 | Texto da pergunta na decisão (para "Reformular") | Caixa de decisões | campo `pergunta` em `GET /v1/harness/escolhas/<id>` (só para o dono) | sim para Reformular com texto preenchido |
 | G19 | Checklist de primeiro uso | Onboarding | dá para montar com `healthz` + `provedores` + G06; nada novo além de G06 | — |
@@ -84,7 +122,11 @@ linha do tempo por tentativa é o gap **G03**.
 | G21 | Saber se há decisor técnico configurado | Validadores, Configurações | `decisor_configurado: bool` em G07 | não |
 | G22 | Trocar modo sem reiniciar | Shell, Contexto/privacidade | fora do MVP: troca exige reinício (documentar na tela) | não |
 | G23 | Tier indicativo e motivo da escolha do modelo | Modelos/hardware | `tier` e `rejeicoes` (`last_rejections` do seletor) em `reservas` | não |
-| G24 | Origem da decisão na bridge × no alfred | Caixa de decisões, API/bridge | a bridge usa `--state-dir` próprio. Para aparecer na Caixa, usar o mesmo diretório de `ALFRED_HARNESS_ESTADO` (documentar; sem código) | não |
+| G24 | Origem da decisão na bridge × no alfred | Caixa de decisões, API/bridge | a bridge usa por padrão o mesmo diretório de `ALFRED_HARNESS_ESTADO` | sim |
+| G25 | Orçamento diário global + alertas 80/100% + aumento de teto auditado | Shell, Onboarding, Custos, Decisões | ledger diário no estado do harness; `GET/PUT /v1/harness/orcamento-diario`; eventos SSE | sim |
+| G26 | Política de execução do sandbox (manual / automática / só com testes verdes) | Validadores/sandbox, Configurações | `sandbox_policy` na configuração; validação funcional consulta a política | sim |
+| G27 | Troca de modo pela tela | Shell, Contexto/privacidade, Configurações | `PUT /v1/config` grava; o Electron reinicia o sidecar avisando de jobs ativos | sim |
+| G28 | Controle de esteiras | Esteiras | `POST /v1/backlog/{iniciar,pausar,retomar,concluir}`; concluir só com checagens verdes e confirmação humana | sim |
 
 ---
 
@@ -398,7 +440,7 @@ rede desligada e sem privilégio (verificado com Docker real).
 
 ---
 
-## 7. Para aprovar
+## 7. Para aprovar (histórico — decidido em A1–A5)
 
 1. **Escopo da MVP de telas:** Shell, Onboarding, Visão geral, Nova consulta, Jobs, Caixa de
    decisões, Histórico, Modelos/hardware (leitura), Contexto/privacidade (leitura) e Custos.
