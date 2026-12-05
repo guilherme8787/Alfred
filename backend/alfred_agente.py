@@ -780,6 +780,21 @@ class Agente:
         h = git(["rev-parse", "HEAD"], wt).stdout.strip()
         return {"commit": h, "ramo": f"alfred/{conv['id']}"}
 
+    def remover_worktree(self, conv):
+        """Ao apagar a conversa: remove a worktree (pasta e registro no repositório). O ramo alfred/<conversa>
+        fica, porque pode ter commits aprovados que o usuário queira manter."""
+        wt = conv.get("worktree")
+        if not wt or not os.path.isdir(wt):
+            return {"removida": False}
+        try:
+            p = self.principal(conv)
+            git(["worktree", "remove", "--force", wt], p["caminho"], check=False)
+        except Erro:
+            pass
+        if os.path.isdir(wt) and fontes.dentro(self.pasta_worktrees, wt):
+            shutil.rmtree(wt, ignore_errors=True)
+        return {"removida": True, "ramo_mantido": f"alfred/{conv['id']}"}
+
     def _descartar_worktree(self, conv):
         wt = self.worktree(conv, criar=False)
         if wt:

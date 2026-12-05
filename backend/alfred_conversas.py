@@ -366,6 +366,14 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                 if metodo == "PUT":
                     return e.atualizar_projeto(pid, _corpo(h))
                 if metodo == "DELETE":
+                    if ex.agente is not None:
+                        with e.lock:  # inclusive arquivadas
+                            ids = [r[0] for r in e.db.execute("SELECT id FROM conversas WHERE projeto_id=?", (pid,))]
+                        for c in ids:
+                            try:
+                                ex.agente.remover_worktree(e.conversa(c))
+                            except Erro:
+                                pass
                     e.apagar_projeto(pid)
                     return {"id": pid, "object": "alfred.projeto", "apagado": True}
             if len(p) == 3 and p[2] == "conversas" and metodo == "GET":
@@ -398,9 +406,15 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
             if metodo == "PUT":
                 return e.atualizar_conversa(cid, _corpo(h))
             if metodo == "DELETE":
+                wt = {}
+                if ex.agente is not None:
+                    try:
+                        wt = ex.agente.remover_worktree(e.conversa(cid))
+                    except Erro:
+                        wt = {}
                 if not e.apagar_conversa(cid):
                     raise Erro(404, f"conversa {cid} não existe", "not_found")
-                return {"id": cid, "object": "alfred.conversa", "apagada": True}
+                return {"id": cid, "object": "alfred.conversa", "apagada": True, "worktree": wt}
             return None
         sub = p[2]
         if sub == "diretorios":

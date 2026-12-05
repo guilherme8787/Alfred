@@ -272,3 +272,18 @@ class TC9SymlinkNaWorktree(BaseAgente):
             self.assertEqual(getattr(cm.exception, "codigo", 0), 403, rel)
         self.assertEqual(os.listdir(fora), [])
         self.assertTrue(ag.caminho_seguro(wt, "src/novo/ok.py").startswith(wt))
+
+
+class ApagarConversaWorktree(BaseAgente):
+    def test_apagar_remove_worktree_e_mantem_ramo(self):
+        self.preparar(permissoes={})
+        ag = self.ponte.executor.agente
+        wt = ag.worktree(self.ponte.estudio.conversa(self.cid))
+        self.assertTrue(os.path.isdir(wt))
+        st, r, _ = self.pedir("DELETE", f"/v1/conversas/{self.cid}")
+        self.assertEqual((st, r["worktree"]["removida"]), (200, True))
+        self.assertFalse(os.path.exists(wt))
+        lista = subprocess.run(["git", "worktree", "list"], cwd=self.repo, capture_output=True, text=True).stdout
+        self.assertNotIn(wt, lista)
+        ramos = subprocess.run(["git", "branch", "--list", f"alfred/{self.cid}"], cwd=self.repo, capture_output=True, text=True).stdout
+        self.assertIn(f"alfred/{self.cid}", ramos)
