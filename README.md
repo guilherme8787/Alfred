@@ -377,6 +377,18 @@ estava trabalhando nele.
 suas IAs com a sua conta pagando. Fique no `127.0.0.1`; se precisar escutar em
 outro endereço (uma rede Docker, a rede local), configure o `ALFRED_TOKEN`.
 
+### Token obrigatório e proteção contra navegador (alfred 2.0)
+
+- **O token é obrigatório.** Se `ALFRED_TOKEN` não vier, o alfred gera um token na primeira subida,
+  guarda em `~/.config/alfred/token` (0600; outro caminho com `ALFRED_TOKEN_ARQUIVO`) e passa a
+  exigi-lo em toda rota, menos `/healthz`. Clientes antigos sem token recebem **401**: configure o
+  mesmo valor neles.
+- **Loopback por padrão.** Escutar fora de 127.0.0.1/::1 (ex.: rede Docker) exige
+  `--permitir-rede` (`ALFRED_PERMITIR_REDE=1`).
+- **Navegador não entra.** Pedido com `Host` que não seja um endereço do alfred dá **403**
+  (proteção contra DNS rebinding). Pedido com `Origin` dá **403**, salvo origens em
+  `ALFRED_ORIGENS`. POST sem `Content-Type: application/json` dá **415**.
+
 ### Chave de cliente (`ALFRED_TOKEN`)
 
 As chaves de API do 1.3 (`ALFRED_ANTHROPIC_KEY`, `ALFRED_OPENAI_KEY`,

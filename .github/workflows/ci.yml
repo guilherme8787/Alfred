@@ -3,9 +3,9 @@
 name: ci-offline
 on:
   push:
-    paths: ["harness/**", "alfred.py", "alfred_harness.py", "teste_*.py", "tools/**", ".github/workflows/**"]
+    paths: ["harness/**", "alfred.py", "alfred_harness.py", "teste_*.py", "tools/**", ".github/workflows/**", "app/**"]
   pull_request:
-    paths: ["harness/**", "alfred.py", "alfred_harness.py", "teste_*.py", "tools/**", ".github/workflows/**"]
+    paths: ["harness/**", "alfred.py", "alfred_harness.py", "teste_*.py", "tools/**", ".github/workflows/**", "app/**"]
 permissions:
   contents: read
 jobs:
@@ -46,7 +46,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Ponte alfred, rotas do harness, chaves e custo (CLIs e APIs falsos)
-        run: python -m unittest teste_alfred teste_harness_http teste_chaves teste_custo -v
+        run: python -m unittest teste_alfred teste_harness_http teste_chaves teste_custo teste_hardening -v
       - name: Controlador de backlog (uso original e generalizado)
         run: |
           python tools/test_alfred_backlog.py

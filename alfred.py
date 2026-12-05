@@ -45,9 +45,11 @@ import binascii
 import errno
 import hmac
 import http.client
+import ipaddress
 import json
 import os
 import re
+import secrets
 import select
 import shutil
 import signal
@@ -1674,6 +1676,12 @@ class Handler(BaseHTTPRequestHandler):
         self.responder(codigo, {"error": {"message": msg, "type": tipo}})
 
     def corpo(self):
+        tipo = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if tipo != "application/json":
+            # Um formulário HTML de outro site só consegue mandar text/plain, form ou
+            # multipart sem preflight: exigir JSON fecha esse caminho de CSRF.
+            self.erro(415, "envie Content-Type: application/json", tipo="invalid_request_error")
+            return None
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0:
             self.erro(400, "corpo vazio")
@@ -1687,6 +1695,25 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError as e:
             self.erro(400, f"corpo não é JSON válido: {e}")
             return None
+
+    def origem_valida(self):
+        """Defesa contra DNS rebinding e CSRF: o Host precisa ser um endereço em que o
+        alfred escuta (ou localhost), e pedido com Origin (navegador) só passa se a
+        origem estiver em ALFRED_ORIGENS — o alfred não serve página nenhuma."""
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host.startswith("["):
+            nome = host[1:host.find("]")] if "]" in host else host
+        else:
+            nome = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+        permitidos = {"127.0.0.1", "localhost", "::1"} | {h.lower().strip("[]") for h, _ in enderecos_de(self.cfg.addr)}
+        if not nome or nome not in permitidos:
+            self.erro(403, "Host não permitido (proteção contra DNS rebinding)", tipo="permission_error")
+            return False
+        origem = (self.headers.get("Origin") or "").strip()
+        if origem and origem not in getattr(self.cfg, "origens", ()):
+            self.erro(403, "Origin não permitida: o alfred não atende navegador", tipo="permission_error")
+            return False
+        return True
 
     def token_valido(self):
         """O pedido trouxe o ALFRED_TOKEN certo? (sem responder nada)"""
@@ -1720,6 +1747,8 @@ class Handler(BaseHTTPRequestHandler):
     # --------------------------------------------------------------- rotas
 
     def do_GET(self):
+        if not self.origem_valida():
+            return
         rota = self.path.split("?", 1)[0].rstrip("/") or "/"
         if rota in ("/healthz", "/health", "/"):
             p = self.ponte
@@ -1782,7 +1811,7 @@ class Handler(BaseHTTPRequestHandler):
                        "/v1/conversas, /v1/historico, /v1/exportar, /healthz)")
 
     def do_DELETE(self):
-        if not self.autorizado():
+        if not self.origem_valida() or not self.autorizado():
             return
         rota = self.path.split("?", 1)[0].rstrip("/") or "/"
         if self.rotas_historico("DELETE", rota, {}):
@@ -1806,7 +1835,7 @@ class Handler(BaseHTTPRequestHandler):
         self.responder(200, {"id": t.id, "object": "alfred.job", "status": "cancelado"})
 
     def do_POST(self):
-        if not self.autorizado():
+        if not self.origem_valida() or not self.autorizado():
             return
         rota = self.path.split("?", 1)[0].rstrip("/") or "/"
         if rota == "/v1/chat/completions":
@@ -2521,6 +2550,14 @@ http://127.0.0.1:8765/v1/chat/completions.""")
                    help="ferramentas liberadas (ex.: Read,Grep ou 'default'); vazio = nenhuma")
     p.add_argument("--dir", default="",
                    help="diretório de trabalho do claude; vazio = um temporário só dele")
+    p.add_argument("--token-arquivo", default=os.getenv("ALFRED_TOKEN_ARQUIVO") or os.path.join(
+                       os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "alfred", "token"),
+                   help="onde guardar o token gerado quando ALFRED_TOKEN não vem (0600)")
+    p.add_argument("--permitir-rede", action="store_true",
+                   default=os.getenv("ALFRED_PERMITIR_REDE", "").strip().lower() in ("1", "sim", "true", "on"),
+                   help="permite escutar fora do loopback (o token continua obrigatório)")
+    p.add_argument("--origens", default=os.getenv("ALFRED_ORIGENS", ""),
+                   help="origens de navegador permitidas, separadas por vírgula (padrão: nenhuma)")
     p.add_argument("--token", default=os.getenv("ALFRED_TOKEN", ""),
                    help="exige Authorization: Bearer <token> nos POSTs")
     p.add_argument("--ffmpeg", default=os.getenv("ALFRED_FFMPEG", "ffmpeg"),
@@ -2561,6 +2598,7 @@ http://127.0.0.1:8765/v1/chat/completions.""")
     p.add_argument("-v", "--verboso", action="store_true", help="loga o argv de cada chamada")
     p.add_argument("-V", "--version", action="version", version=f"alfred {VERSAO}")
     cfg = p.parse_args(argv)
+    cfg.origens = tuple(o.strip() for o in (cfg.origens or "").split(",") if o.strip())
     # Chave não tem flag de propósito: argv é público na máquina inteira (`ps`)
     cfg.chaves = chaves_do_ambiente()
     return cfg
@@ -2584,6 +2622,31 @@ def exportar(cfg):
         f.write(doc + "\n")
     log(f"histórico exportado para {cfg.exportar}")
     return 0
+
+
+def endereco_loopback(host):
+    try:
+        return host == "localhost" or ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def token_persistente(caminho):
+    """O token obrigatório: lido do arquivo ou gerado (0600, pasta 0700). (token, novo?)"""
+    try:
+        with open(caminho) as f:
+            t = f.read().strip()
+        if len(t) >= 32:
+            return t, False
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(os.path.abspath(caminho)), mode=0o700, exist_ok=True)
+    t = secrets.token_urlsafe(32)
+    fd = os.open(caminho, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(t + "\n")
+    os.chmod(caminho, 0o600)
+    return t, True
 
 
 def enderecos_de(texto):
@@ -2628,6 +2691,13 @@ def main(argv=None, parar=None):
     if not enderecos:
         log("!! nenhum endereço em --addr")
         return 2
+    fora = [h for h, _ in enderecos if not endereco_loopback(h)]
+    if fora and not cfg.permitir_rede:
+        log(f"!! {', '.join(fora)} fica fora do loopback: use --permitir-rede (ALFRED_PERMITIR_REDE=1)")
+        return 2
+    if not cfg.token:
+        cfg.token, novo = token_persistente(cfg.token_arquivo)
+        log(f"token {'gerado' if novo else 'lido'} em {cfg.token_arquivo} (0600); envie Authorization: Bearer <token>")
 
     ponte = Ponte(cfg)
     Handler.ponte, Handler.cfg = ponte, cfg

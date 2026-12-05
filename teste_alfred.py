@@ -29,6 +29,8 @@ import alfred  # noqa: E402
 _TMP_DB = tempfile.mkdtemp(prefix="teste-alfred-db-")
 os.environ["ALFRED_DB"] = os.path.join(_TMP_DB, "alfred.db")
 os.environ["ALFRED_OLLAMA"] = "http://127.0.0.1:9"
+# O token obrigatório gerado pelo main() vai para a pasta temporária, nunca para ~/.config
+os.environ["ALFRED_TOKEN_ARQUIVO"] = os.path.join(_TMP_DB, "token")
 os.environ.pop("ALFRED_HISTORICO", None)
 # Nem nas chaves de API de quem roda os testes: cada teste põe a sua, falsa, e a
 # API é um servidor local.
@@ -777,7 +779,8 @@ class VariosEnderecos(unittest.TestCase):
         parar = threading.Event()
         # 192.0.2.1 (TEST-NET-1) não existe nesta máquina: fica pendente sem derrubar os outros
         addr = f"127.0.0.1:{portas[0]},127.0.0.2:{portas[1]},192.0.2.1:{portas[0]}"
-        t = threading.Thread(target=alfred.main, args=(["--addr", addr, "--claude", "/bin/false"], parar), daemon=True)
+        t = threading.Thread(target=alfred.main, args=(["--addr", addr, "--claude", "/bin/false", "--permitir-rede"],
+                                                       parar), daemon=True)
         t.start()
         try:
             for host, porta in (("127.0.0.1", portas[0]), ("127.0.0.2", portas[1])):
