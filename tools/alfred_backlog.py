@@ -11,12 +11,33 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
 PACKAGE = 'backlog/harness-implementation'
+TASKS = 'TASKS.md'
 ROLE = {'FND':'foundation','FRT':'frontier','HWD':'hardware','RTM':'runtimes','EXC':'execution','VAL':'validation','ORC':'orchestration','QLT':'quality'}
-COPY = ['AGENTS.md','START.md','TASKS.md','executar-backlog.sh','tools/alfred_backlog.py',
-        'tools/test_alfred_backlog.py','.agents',PACKAGE,'docs/BACKLOG-INTEGRATION.md',
-        'docs/ARQUITETURA-HARNESS.md','docs/REFUSAL-USER-CHOICE.md']
+COPY_EXTRA = ['docs/BACKLOG-INTEGRATION.md','docs/ARQUITETURA-HARNESS.md','docs/REFUSAL-USER-CHOICE.md']
+def copy_list():
+    return ['AGENTS.md','START.md',TASKS,'executar-backlog.sh','tools/alfred_backlog.py','tools/backlog_gate.py',
+            'tools/test_alfred_backlog.py','.agents',PACKAGE,*COPY_EXTRA]
+def configure(repo=None, pacote=None, tasks=None):
+    """Repositório, pacote e TASKS.md: flag > ambiente > backlog.json do repositório > padrão.
+    Sem nada disso, é exatamente o uso original deste repositório."""
+    global ROOT, PACKAGE, TASKS, ROLE, COPY_EXTRA
+    ROOT = Path(repo or os.environ.get('ALFRED_BACKLOG_REPO') or ROOT).resolve()
+    conf = {}
+    if (ROOT/'backlog.json').is_file():
+        conf = json.loads((ROOT/'backlog.json').read_text())
+        unknown = set(conf) - {'pacote','tasks','papeis','copiar'}
+        if unknown:raise ValueError('backlog.json: campos desconhecidos '+', '.join(sorted(unknown)))
+    PACKAGE = pacote or os.environ.get('ALFRED_BACKLOG_PACOTE') or conf.get('pacote') or PACKAGE
+    TASKS = tasks or os.environ.get('ALFRED_BACKLOG_TASKS') or conf.get('tasks') or TASKS
+    for rel in (PACKAGE,TASKS):
+        if not rel or Path(rel).is_absolute() or '..' in Path(rel).parts:
+            raise ValueError('Caminho deve ser relativo ao repositório: '+str(rel))
+    PACKAGE,TASKS = PACKAGE.rstrip('/'),TASKS.rstrip('/')
+    if 'papeis' in conf:ROLE = dict(conf['papeis'])
+    if 'copiar' in conf:COPY_EXTRA = list(conf['copiar'])
 def command(args, cwd, capture=True):
     r = subprocess.run(args, cwd=cwd, text=True, stdout=subprocess.PIPE if capture else None,
                        stderr=subprocess.PIPE if capture else None, timeout=600)
@@ -36,10 +57,17 @@ def metadata():
     pointer=local if local.exists() else ROOT/'.alfred/active-run.json'
     return json.loads(pointer.read_text()) if pointer.exists() else None
 def backend(meta, action, task=None, capture=True):
-    clone=Path(meta['clone'])
-    argv=[sys.executable,str(clone/PACKAGE/'tools/backlog.py'),action]
+    clone=Path(meta['clone']);pkg=clone/meta.get('pacote',PACKAGE)
+    extra=[]
+    if (pkg/'tools/backlog.py').is_file():
+        argv=[sys.executable,str(pkg/'tools/backlog.py'),action]
+    else:
+        # Pacote sem gate próprio: o gate genérico lê raiz e total do manifesto
+        gate=Path(meta.get('gate') or HERE/'backlog_gate.py')
+        if not gate.is_file():gate=HERE/'backlog_gate.py'
+        argv=[sys.executable,str(gate),action];extra=['--package',str(pkg)]
     if task: argv.append(task)
-    argv+=['--repo',str(clone),'--state',meta['state']]
+    argv+=extra+['--repo',str(clone),'--state',meta['state']]
     return command(argv,clone,capture)
 def load_state(meta):
     p=Path(meta['state'])
@@ -51,7 +79,9 @@ def git_commit(clone, files, message):
                  '-c','commit.gpgsign=false','commit','-m',message],clone)
 def prepare():
     if metadata():return metadata()
-    command([sys.executable,str(ROOT/PACKAGE/'tools/verify_package.py')],ROOT)
+    if not (ROOT/PACKAGE/'manifest.yaml').is_file():raise RuntimeError('Pacote sem manifest.yaml: '+PACKAGE)
+    if (ROOT/PACKAGE/'tools/verify_package.py').is_file():
+        command([sys.executable,str(ROOT/PACKAGE/'tools/verify_package.py')],ROOT)
     if Path(command(['git','rev-parse','--show-toplevel'],ROOT)).resolve()!=ROOT:
         raise RuntimeError('Executar da instalação na raiz git.')
     rid=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -61,7 +91,7 @@ def prepare():
     command(['git','clone','--local','--no-hardlinks',str(ROOT),str(clone)],ROOT)
     command(['git','switch','-c','esteira/'+rid],clone)
     copied=[]
-    for name in COPY:
+    for name in copy_list():
         src=ROOT/name;dest=clone/name
         if not src.exists():continue
         if src.is_symlink():raise RuntimeError('Arquivo de planejamento não pode ser symlink: '+name)
@@ -76,7 +106,8 @@ def prepare():
     ignore.write_text(content)
     git_commit(clone,copied+['.gitignore'],'chore(backlog): snapshot do planejamento e agentes')
     meta={'id':rid,'source':str(ROOT),'clone':str(clone),'state':str(run/'state.json'),'branch':'esteira/'+rid,
-          'bootstrap_sha':command(['git','rev-parse','HEAD'],clone)}
+          'bootstrap_sha':command(['git','rev-parse','HEAD'],clone),'pacote':PACKAGE,'tasks':TASKS,
+          'gate':str(HERE/'backlog_gate.py'),'papeis':ROLE}
     atomic(clone/'.git/alfred-run.json',meta)
     atomic(ROOT/'.alfred/active-run.json',meta)
     atomic(Path(meta['state']),{'schema_version':1,'tasks':{},'active':None})
@@ -86,15 +117,17 @@ def sync(meta):
     clone=Path(meta['clone']);s=load_state(meta)
     if s.get('active'):return
     done={i:v for i,v in s['tasks'].items() if v['status']=='done'}
-    text=(clone/PACKAGE/'TASKS.md').read_text()
+    pkg=meta.get('pacote',PACKAGE);tasks=meta.get('tasks',TASKS)
+    src=clone/pkg/'TASKS.md'
+    text=(src if src.is_file() else clone/tasks).read_text()
     for i in done:text=text.replace('- [ ] ['+i+']','- [x] ['+i+']')
     pending=[i for i,v in done.items() if not v.get('bookkeeping_sha')]
     if not pending:return
-    allowed={'TASKS.md'}|{f'.alfred/checkpoints/{i}.md' for i in pending}
+    allowed={tasks}|{f'.alfred/checkpoints/{i}.md' for i in pending}
     changed=command(['git','status','--porcelain','--untracked-files=all'],clone).splitlines()
     if any(line[3:] not in allowed for line in changed):
         raise RuntimeError('Árvore alterada fora do bookkeeping. Revisar antes de retomar.')
-    (clone/'TASKS.md').write_text(text)
+    (clone/tasks).parent.mkdir(parents=True,exist_ok=True);(clone/tasks).write_text(text)
     for i in pending:
         v=done[i];p=clone/f'.alfred/checkpoints/{i}.md';p.parent.mkdir(parents=True,exist_ok=True)
         p.write_text(f'# {i} — concluída\n\nBase: {v["base"]}\n\nImplementação: {v["head"]}\n\nCritérios semânticos revisados pelo executor antes do gate.\n\nGates: '+json.dumps(v['verification'],ensure_ascii=False)+'\n\nResultado: integrada na execução serial; sem deploy.\n')
@@ -126,8 +159,9 @@ def prompt(meta, task=None):
     if not i or i!=s.get('active'):raise RuntimeError('Nenhuma tarefa ativa correspondente. Use iniciar.')
     clone=Path(meta['clone'])
     print(f'CLONE DE IMPLEMENTAÇÃO: {clone}\nBRANCH: {meta["branch"]}\nESTADO: {meta["state"]}\n')
-    print((clone/'AGENTS.md').read_text())
-    print((clone/f'.agents/roles/{ROLE[i[:3]]}.md').read_text())
+    if (clone/'AGENTS.md').is_file():print((clone/'AGENTS.md').read_text())
+    role=meta.get('papeis',ROLE).get(i.split('-')[0]) or meta.get('papeis',ROLE).get(i[:3])
+    if role and (clone/f'.agents/roles/{role}.md').is_file():print((clone/f'.agents/roles/{role}.md').read_text())
     checkpoints=Path(meta['state']).parent/'checkpoints'/f'{i}.md'
     if checkpoints.exists():print('\nCHECKPOINT DE RETOMADA\n'+checkpoints.read_text())
     print(backend(meta,'prompt',i))
@@ -135,7 +169,11 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('action',choices=['preparar','iniciar','status','prompt','concluir','pausar'])
     p.add_argument('id',nargs='?');p.add_argument('--reason');p.add_argument('--accept-reviewed',action='store_true')
+    p.add_argument('--repo',help='repositório git do backlog (padrão: o deste script)')
+    p.add_argument('--pacote',help='pasta do pacote com manifest.yaml (padrão: backlog/harness-implementation)')
+    p.add_argument('--tasks',help='projeção TASKS.md, relativa ao repositório (padrão: TASKS.md)')
     a=p.parse_args()
+    configure(a.repo,a.pacote,a.tasks)
     # A lock shared by commands from the source and from its execution clone.
     meta=metadata();lockroot=Path(meta['source']) if meta else ROOT
     lockpath=lockroot/'.alfred/prepare.lock';lockpath.parent.mkdir(parents=True,exist_ok=True)

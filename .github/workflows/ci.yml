@@ -47,7 +47,9 @@ jobs:
           python-version: "3.12"
       - name: Ponte alfred, rotas do harness, chaves e custo (CLIs e APIs falsos)
         run: python -m unittest teste_alfred teste_harness_http teste_chaves teste_custo -v
-      - name: Controlador de backlog
-        run: python tools/test_alfred_backlog.py
+      - name: Controlador de backlog (uso original e generalizado)
+        run: |
+          python tools/test_alfred_backlog.py
+          python tools/test_backlog_generico.py
       - name: Compilação
         run: python -m compileall -q alfred.py alfred_harness.py tools

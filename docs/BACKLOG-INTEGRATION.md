@@ -22,3 +22,22 @@ Comandos: iniciar, status, prompt [ID], concluir ID, pausar ID --reason TEXTO. S
 Depois de 40/40, QLT-04 deve fornecer evidências e artefatos conforme FINAL_ACCEPTANCE.md. Rever a branch isolada e integrar por merge/cherry-pick deliberado. Não executar merge no branch principal, push ou deploy automaticamente. O status indica caminho da branch/clone para revisão.
 
 Revisão vigente de recusas: ler docs/REFUSAL-USER-CHOICE.md (contrato 1.1). A regra é uniforme entre provedores e países; detecção de recusa não julga a legitimidade da pergunta.
+
+## Outros repositórios
+
+O controlador aceita outro repositório, pacote e projeção de tarefas. Sem parâmetros, nada muda
+neste repositório (pacote `backlog/harness-implementation`, `TASKS.md`, gate do pacote).
+
+```bash
+python3 tools/alfred_backlog.py --repo /caminho/outro --pacote plano/pacote --tasks plano/TAREFAS.md iniciar
+# ou ALFRED_BACKLOG_REPO / ALFRED_BACKLOG_PACOTE / ALFRED_BACKLOG_TASKS, ou um backlog.json no outro repositório:
+#   {"pacote": "plano/pacote", "tasks": "plano/TAREFAS.md", "papeis": {"APP": "dev"}, "copiar": []}
+```
+
+O pacote precisa de `manifest.yaml` (JSON) com `tasks` (id, dependencies, ownership, task_file,
+test_command, opcional test_file) e, opcionalmente, `implementation_root` e `verification`
+(full_suite, compile). Se o pacote não trouxer `tools/backlog.py`, o gate genérico
+`tools/backlog_gate.py` aplica as mesmas regras (ownership, teste obrigatório não vazio, suite,
+compilação, diff check, árvore limpa). Pacote, tasks e papéis ficam gravados nos metadados da
+execução, e a retomada usa a mesma configuração. Caminhos absolutos ou com `..` são recusados.
+Prova: `tools/test_backlog_generico.py` (repositório fixture temporário).
