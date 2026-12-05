@@ -15,3 +15,5 @@ preservar dados e compatibilidade → local antes de externo → consistência c
 | 8 | B1 | Qualquer `Origin` é recusada, salvo `ALFRED_ORIGENS` (vazio por padrão); o Electron chama pelo processo principal, sem `Origin` | não há UI em navegador |
 | 9 | B1 | POST sem `Content-Type: application/json` = 415 (inclusive rotas antigas) | CSRF por formulário |
 | 10 | B1 | Bind fora do loopback exige `--permitir-rede`; o teste antigo de vários endereços passou a passar a flag | "bind loopback" preservando o uso em rede Docker de forma explícita |
+| 11 | B1 | `log()` do alfred escreve com `os.write(2, …)`; CI da ponte roda `python -u` | CI abortava no encerramento (`_enter_buffered_busy`) com threads daemon escrevendo no stderr bufferizado |
+| 12 | B1 | Timeout de socket no Ollama vira "a chamada passou de Ns" | corrida entre o timeout do socket e o vigia de prazo deixava o teste intermitente |

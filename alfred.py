@@ -1210,9 +1210,14 @@ class Ponte:
             r.erro = morto
             return
         if e is not None:
-            r.erro = (f"o Ollama não responde em {self.cfg.ollama} — ele está rodando? (ollama serve)"
-                      if isinstance(e, (ConnectionRefusedError, socket.gaierror)) else
-                      f"Ollama: {type(e).__name__}: {e}")
+            if isinstance(e, (socket.timeout, TimeoutError)):
+                # O timeout do socket e o vigia disputam o mesmo prazo: os dois são o
+                # mesmo evento para quem chamou.
+                r.erro = f"a chamada passou de {timeout:.0f}s e foi encerrada"
+            else:
+                r.erro = (f"o Ollama não responde em {self.cfg.ollama} — ele está rodando? (ollama serve)"
+                          if isinstance(e, (ConnectionRefusedError, socket.gaierror)) else
+                          f"Ollama: {type(e).__name__}: {e}")
             return
         try:
             doc = json.loads(bruto or b"{}")
@@ -2489,7 +2494,14 @@ def primeiras_linhas(s, n=3):
 
 
 def log(*a):
-    print("[alfred]", *a, file=sys.stderr, flush=True)
+    """Uma linha no stderr, escrita direto no descritor 2: sem o lock do buffer do
+    Python, uma thread daemon que loga durante o encerramento do interpretador não
+    derruba o processo (Fatal Python error: _enter_buffered_busy)."""
+    linha = ("[alfred] " + " ".join(str(x) for x in a) + "\n").encode("utf-8", "replace")
+    try:
+        os.write(2, linha)
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------------------- main
