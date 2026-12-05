@@ -239,7 +239,9 @@ class Resultado:
         self.stderr = ""
         self.saida = 0
         self.dur_ms = 0
-        self.custo = 0.0
+        # None = desconhecido (o provedor não informou). Nunca vira zero: zero só
+        # quando o custo é sabidamente nulo (modelo local no Ollama).
+        self.custo = None
         self.turnos = 0
         self.sessao = ""
         self.modelo = ""
@@ -485,7 +487,13 @@ class Memoria:
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(ESQUEMA)
-            self.db.execute("PRAGMA user_version=1")
+            versao = self.db.execute("PRAGMA user_version").fetchone()[0]
+            if versao < 2:
+                # Até a v1, Codex e as APIs da Anthropic e da OpenAI gravavam 0
+                # sem terem informado custo: era desconhecido, não grátis.
+                self.db.execute("UPDATE chamadas SET custo_usd=NULL WHERE custo_usd=0 AND"
+                                " provedor IN ('codex','anthropic','openai')")
+            self.db.execute("PRAGMA user_version=2")
 
     def fechar(self):
         with self.lock:
@@ -585,9 +593,12 @@ class Memoria:
 
     def resumo(self):
         with self.lock:
-            c = self.db.execute("SELECT COUNT(*), COALESCE(SUM(custo_usd),0) FROM chamadas").fetchone()
+            c = self.db.execute("SELECT COUNT(*), COALESCE(SUM(custo_usd),0),"
+                                " SUM(CASE WHEN custo_usd IS NULL THEN 1 ELSE 0 END) FROM chamadas").fetchone()
             n = self.db.execute("SELECT COUNT(*) FROM conversas").fetchone()[0]
-        return {"chamadas": c[0], "conversas": n, "custo_usd": round(c[1], 6)}
+        sem = int(c[2] or 0)
+        return {"chamadas": c[0], "conversas": n, "custo_usd": None if sem else round(c[1], 6),
+                "custo_usd_conhecido": round(c[1], 6), "chamadas_sem_custo": sem}
 
     def exportar(self):
         """Tudo, num documento só: é o que o dono leva para outra máquina."""
@@ -631,7 +642,8 @@ class Ponte:
         self.em_voo = 0
         self.chamadas = 0
         self.falhas = 0
-        self.custo = 0.0
+        self.custo = 0.0              # soma só do custo CONHECIDO
+        self.sem_custo = 0            # chamadas cujo custo o provedor não informou
         self.inicio = time.time()
         # Um diretório vazio e só nosso: é o cwd de todo `claude` que subir
         # daqui. Rodar no diretório de onde o alfred foi lançado faria o Claude
@@ -849,7 +861,7 @@ class Ponte:
                     r = t.r
                     estado = "ok" if r.ok else "FALHOU: " + primeiras_linhas(r.erro, 1)
                     log(f"{rota} ticket {t.id} terminou em {r.dur_ms/1000:.1f}s  "
-                        f"US$ {r.custo:.4f}  in={r.tokens_in} out={r.tokens_out}  {estado}")
+                        f"US$ {fmt_custo(r.custo)}  in={r.tokens_in} out={r.tokens_out}  {estado}")
 
         threading.Thread(target=corpo, daemon=True).start()
         return t
@@ -1111,7 +1123,10 @@ class Ponte:
                     pass
             with self.lock:
                 self.em_voo -= 1
-                self.custo += r.custo
+                if r.custo is None:
+                    self.sem_custo += 1
+                else:
+                    self.custo += r.custo
                 if not r.ok:
                     self.falhas += 1
             self.vaga.release()
@@ -1155,6 +1170,9 @@ class Ponte:
         """Uma pergunta ao /api/chat do Ollama, com o mesmo contrato do claude:
         prazo, e o cliente sumir encerra a geração (fechar a conexão faz o
         Ollama parar de gerar)."""
+        # Modelo local não custa dólar; um `:cloud` roda no servidor de outra
+        # empresa, e o Ollama não informa quanto custou.
+        r.custo = None if modelo_remoto_ollama(modelo) else 0.0
         msgs = [{"role": "system", "content": sistema}] if sistema.strip() else []
         usuario = {"role": "user", "content": prompt}
         if blocos:
@@ -1505,7 +1523,8 @@ class Ponte:
                                           f"o claude saiu com código {codigo} e não escreveu nada")
             return
 
-        r.custo = float(doc.get("total_cost_usd") or 0.0)
+        c = doc.get("total_cost_usd")
+        r.custo = float(c) if isinstance(c, (int, float)) and not isinstance(c, bool) else None
         r.turnos = int(doc.get("num_turns") or 0)
         r.sessao = str(doc.get("session_id") or "")
         uso = doc.get("usage") or {}
@@ -1693,7 +1712,10 @@ class Handler(BaseHTTPRequestHandler):
                     "esforco": self.cfg.esforco or "(padrão do CLI)",
                     "em_voo": p.em_voo, "paralelas": self.cfg.paralelas,
                     "chamadas": p.chamadas, "falhas": p.falhas,
-                    "custo_usd": round(p.custo, 6), "uptime_s": int(time.time() - p.inicio),
+                    # custo_usd só é número quando TODAS as chamadas informaram custo
+                    "custo_usd": None if p.sem_custo else round(p.custo, 6),
+                    "custo_usd_conhecido": round(p.custo, 6), "chamadas_sem_custo": p.sem_custo,
+                    "uptime_s": int(time.time() - p.inicio),
                     "tickets": len(p.jobs), "job_teto_s": self.cfg.job_teto,
                     "midia": {"imagens": True, "video": shutil.which(self.cfg.ffmpeg) is not None,
                               "quadros_video": self.cfg.quadros_video, "max_corpo_mb": self.cfg.max_corpo_mb},
@@ -2004,6 +2026,11 @@ class Handler(BaseHTTPRequestHandler):
                 with ponte.lock:
                     ponte.chamadas += 1
                     ponte.falhas += 0 if t.r.ok else 1
+                    if res is not None and res.attempts:
+                        if t.r.custo is None:
+                            ponte.sem_custo += 1
+                        else:
+                            ponte.custo += t.r.custo
                 t.pronto.set()
                 log(f"{ROTA_HARNESS} {rid} -> {t.harness[0]} "
                     f"({res.status.value if res is not None else 'erro'}) {t.r.dur_ms/1000:.1f}s")
@@ -2178,7 +2205,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def registrar(self, rota, r):
         estado = "ok" if r.ok else "FALHOU: " + primeiras_linhas(r.erro, 1)
-        log(f"{rota} {r.dur_ms/1000:.1f}s  US$ {r.custo:.4f}  "
+        log(f"{rota} {r.dur_ms/1000:.1f}s  US$ {fmt_custo(r.custo)}  "
             f"in={r.tokens_in} out={r.tokens_out} turnos={r.turnos}  {estado}")
 
 
@@ -2353,6 +2380,17 @@ def lista(v):
     if isinstance(v, str) and v.strip():
         return [p.strip() for p in v.split(",") if p.strip()]
     return []
+
+
+def fmt_custo(c):
+    """Para log: custo desconhecido aparece como tal, nunca como 0."""
+    return "desconhecido" if c is None else f"{c:.4f}"
+
+
+def modelo_remoto_ollama(modelo):
+    """`nome:cloud` / `nome:…-cloud`: roda fora da máquina (custo e envio externos)."""
+    tag = (modelo or "").lower().rsplit(":", 1)
+    return (len(tag) == 2 and (tag[1] == "cloud" or tag[1].endswith("-cloud"))) or tag[0].endswith("-cloud")
 
 
 def primeiras_linhas(s, n=3):

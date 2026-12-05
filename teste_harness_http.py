@@ -99,6 +99,8 @@ class RotaHarness(BaseHarness):
                                                                          "success", True))
         self.assertEqual(doc["tool_result"], '{"ok": true}')
         self.assertEqual(doc["result"]["cost_usd"], 0.0042)
+        _, saude, _ = self.pedir("GET", "/healthz")
+        self.assertEqual((saude["custo_usd"], saude["chamadas_sem_custo"]), (0.0042, 0))
         linha = sqlite3.connect(self.db).execute(
             "SELECT rota, ok, custo_usd, provedor FROM chamadas WHERE id='harness-r1'").fetchone()
         self.assertEqual(linha, ("/v1/harness/run", 1, 0.0042, "harness:frontier_cli"))
@@ -161,6 +163,9 @@ class RotaHarness(BaseHarness):
         st, de_novo, _ = self.pedir("POST", rota, {"action": "consult_other", "selected_target": "codex"})
         self.assertEqual(de_novo["result"], filho["result"])
         self.assertEqual(len(self.codex.calls()), 1)
+        _, saude, _ = self.pedir("GET", "/healthz")
+        self.assertIsNone(saude["custo_usd"])  # o Codex não informa custo: desconhecido, nunca zero
+        self.assertGreaterEqual(saude["chamadas_sem_custo"], 1)
 
     def test_orcamento_estourado(self):
         self.sobe(max_calls=1)

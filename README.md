@@ -652,3 +652,12 @@ US$ 0,07 e 62 segundos. Uma corrida com `-ia` faz dezenas dessas — o
 ```
 [alfred] /v1/chat/completions 61.8s  US$ 0.0722  in=5216 out=1103 turnos=1  ok
 ```
+
+**Custo desconhecido não é zero.** O Codex e as APIs da Anthropic e da OpenAI
+não informam custo em dólar, e um modelo Ollama `:cloud` também não. Nesses casos
+o custo fica `null` na resposta (`alfred.custo_usd`, `custo_usd` do `/run`), `NULL`
+no histórico e `desconhecido` no log. O `/healthz` e o resumo do histórico trazem
+`custo_usd` (número só quando **todas** as chamadas informaram custo; senão `null`),
+`custo_usd_conhecido` (a soma do que foi informado) e `chamadas_sem_custo`. Modelo
+local no Ollama custa 0. Um histórico antigo é migrado na abertura: o 0 gravado
+para Codex, Anthropic e OpenAI vira `NULL`.
