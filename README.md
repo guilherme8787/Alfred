@@ -47,7 +47,70 @@ seu programa ──POST /v1/chat/completions──▶ alfred ──┬─ claude
   cliente desiste, e custo/tokens de cada chamada.
 - **Python 3 puro**, só biblioteca padrão: nada para compilar, nada para `pip install`.
 
-## Instalação, passo a passo
+## App para Ubuntu (Alfred 1.0)
+
+O jeito mais simples de usar: um app de desktop que já traz o alfred dentro
+(não precisa de Python no sistema), sobe o serviço local sozinho e mostra tudo
+em telas — consultas, decisões após recusa, custos, histórico, modelos e diagnóstico.
+
+### Instalar
+
+Baixe da [página de releases](https://github.com/guilherme8787/Alfred/releases/latest)
+e confira o checksum:
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+- **AppImage** (atualiza sozinho):
+  ```bash
+  chmod +x Alfred-1.0.0-x86_64.AppImage
+  ./Alfred-1.0.0-x86_64.AppImage
+  ```
+  Sem `libfuse2` no sistema, rode com `--appimage-extract-and-run`.
+- **.deb** (atualização manual, baixando o pacote novo):
+  ```bash
+  sudo apt install ./Alfred-1.0.0-amd64.deb
+  alfred
+  ```
+
+O app não instala nada por conta própria: CLIs (`claude`, `codex`), Ollama,
+Docker/Podman e imagens de sandbox são seus. O que faltar aparece como aviso
+claro em todas as telas, com o comando sugerido para copiar.
+
+### Primeiro uso
+
+O onboarding detecta CLIs (versão e login), runtimes locais, GPU e sandbox;
+pergunta o modo (normal, privado, offline), os destinos de "Consultar outra IA"
+(com envio externo e custo à vista) e o orçamento diário e por conversa
+(pular = sem teto, com aviso permanente); grava a configuração e faz uma
+consulta de teste.
+
+### Como funciona por dentro
+
+- O processo principal sobe o alfred em `127.0.0.1` numa porta efêmera, gera o
+  token, guarda cifrado pelo cofre do sistema e **nunca** o entrega à interface:
+  toda chamada passa por um proxy com lista de rotas permitidas.
+- Fechar a janela deixa o Alfred na bandeja, com os jobs rodando; **Sair**
+  encerra tudo (e avisa se houver job ativo). Iniciar com o sistema vem desligado.
+- Dados ficam na pasta do app (`~/.config/Alfred`): configuração, histórico
+  SQLite, estado do harness e backups (Configurações → Backup e restauração).
+- Atalhos: `Ctrl+N` nova consulta, `Ctrl+D` decisões, `Ctrl+J` jobs,
+  `Ctrl+H` histórico, `Ctrl+,` configurações, `?` lista completa.
+- API para outros programas: tela **API e bridge** (copiar token por 60 s).
+
+### Compilar o app
+
+```bash
+cd app
+npm ci
+npm run dist        # renderer + sidecar PyInstaller + AppImage e .deb em app/release/
+npm run smoke       # T10: smoke com CLIs e Ollama falsos
+```
+
+Sem licença definida ainda (pendência registrada).
+
+## Servidor sem app: instalação, passo a passo
 
 ### 1. Pré-requisitos
 

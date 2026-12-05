@@ -45,3 +45,9 @@ preservar dados e compatibilidade → local antes de externo → consistência c
 | 38 | B4 | Autostart por `~/.config/autostart/alfred.desktop` com `--hidden`; desligado por padrão | A1 |
 | 39 | B4 | Notificações: decisão nova, ticket pronto, orçamento 80%/100%, sidecar reiniciado após queda; não aparecem com a janela em foco | A4 |
 | 40 | B4 | Fallback de polling a cada 15 s além do SSE, para o cabeçalho não depender só da conexão de eventos | robustez |
+| 41 | B5 | Sidecar empacotado com PyInstaller (onedir) num venv de build ignorado pelo git; esteiras no binário continuam exigindo `python3` do sistema (estado degradado claro sem ele) | sem Python do sistema para o resto |
+| 42 | B5 | Auto-update só no AppImage (electron-updater, provedor GitHub); o `.deb` mostra "atualize baixando o pacote novo". A atualização é aplicada ao Sair, com SHA-512 conferido contra o `latest-linux.yml` | `.deb` exigiria privilégio de root |
+| 43 | B5 | T11 roda o mesmo smoke contra o conteúdo do AppImage (`--appimage-extract`) e do `.deb` (`dpkg-deb -x`), com `PATH` apontando para um diretório vazio; não instala o `.deb` no sistema | "sem instalação" e prova sem Python |
+| 44 | B5 | Mantenedor do `.deb` com e-mail noreply do GitHub | nenhum e-mail pessoal no pacote |
+| 45 | B5 | Smoke real: o modelo local só é usado com memória declarada pelo operador (`estimated_memory_mib`) e sem requisito de contexto desconhecido; o primeiro uso real precisou declarar 4400 MiB para o dolphin-mistral — o app mostra o motivo em Modelos | regra de VRAM: tamanho em disco não basta |
+| 46 | B5/B6 | A revisão Codex (B6) roda antes de publicar a release, para publicar uma vez só; o teste de auto-update contra a release do GitHub roda depois da publicação | "republicar se mudou" sem republicar à toa |
