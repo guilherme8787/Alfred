@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Teste de auto-update (AppImage): a 0.9.0 encontra a 1.0.0 num servidor local,
+# Teste de auto-update (AppImage): a versão anterior encontra a nova num servidor local,
 # baixa, confere o SHA-512 do latest-linux.yml e se substitui ao Sair.
 # Um pacote adulterado (mesmo yml) tem de ser recusado e o AppImage antigo fica intacto.
-# Uso: test/atualizacao.sh release-0.9.0/Alfred-0.9.0-x86_64.AppImage release
+# Uso: test/atualizacao.sh <AppImage anterior> release
 set -euo pipefail
 VELHO=$(realpath "$1"); NOVO_DIR=$(realpath "$2")
 T=$(mktemp -d)
@@ -40,16 +40,17 @@ rodar() { # $1 = subpasta servida, $2 = rótulo
 }
 
 ESPERADO=$(sha512sum "$NOVO_DIR"/*.AppImage | cut -d' ' -f1)
+NOVA=$(sed -n 's/^version: *//p' "$NOVO_DIR/latest-linux.yml" | tr -d "'\"")
 ANTIGO=$(sha512sum "$VELHO" | cut -d' ' -f1)
 
 rodar ruim adulterado
 grep -q '"estado":"erro"' "$T/adulterado/dados/atualizacao.log" || { echo "FALHOU: pacote adulterado não deu erro"; exit 1; }
 grep -qi 'sha512' "$T/adulterado/dados/atualizacao.log" || { echo "FALHOU: erro não foi de checksum"; exit 1; }
 [ "$(sha512sum "$T/adulterado/Alfred.AppImage" | cut -d' ' -f1)" = "$ANTIGO" ] || { echo "FALHOU: AppImage mudou com pacote adulterado"; exit 1; }
-echo "ok - pacote adulterado recusado pelo SHA-512; AppImage 0.9.0 intacto"
+echo "ok - pacote adulterado recusado pelo SHA-512; AppImage anterior intacto"
 
 rodar bom atualizado
-grep -q '"estado":"pronta","versao":"1.0.0"' "$T/atualizado/dados/atualizacao.log" || { echo "FALHOU: 1.0.0 não ficou pronta"; exit 1; }
-[ "$(sha512sum "$T/atualizado/Alfred.AppImage" | cut -d' ' -f1)" = "$ESPERADO" ] || { echo "FALHOU: AppImage não foi substituído pela 1.0.0"; exit 1; }
-echo "ok - 0.9.0 baixou a 1.0.0, conferiu e se substituiu ao Sair (sha512 confere)"
+grep -q "\"estado\":\"pronta\",\"versao\":\"$NOVA\"" "$T/atualizado/dados/atualizacao.log" || { echo "FALHOU: $NOVA não ficou pronta"; exit 1; }
+[ "$(sha512sum "$T/atualizado/Alfred.AppImage" | cut -d' ' -f1)" = "$ESPERADO" ] || { echo "FALHOU: AppImage não foi substituído pela $NOVA"; exit 1; }
+echo "ok - a versão anterior baixou a $NOVA, conferiu e se substituiu ao Sair (sha512 confere)"
 echo "atualizacao: ok"
