@@ -408,6 +408,10 @@ curl -s localhost:8765/v1/harness/escolhas/ch-… -H "Authorization: Bearer $ALF
 curl -s -X DELETE localhost:8765/v1/harness/escolhas/ch-… -H "Authorization: Bearer $ALFRED_TOKEN"
 ```
 
+Leituras para a tela (mesma regra de acesso; nenhuma chama modelo): `GET /v1/harness/provedores`,
+`/v1/harness/reservas`, `/v1/harness/orcamento?conversa=<id>`, `/v1/harness/decisoes` e
+`/v1/harness/telemetria`. Especificação da tela: [docs/ux-harness.md](docs/ux-harness.md).
+
 Com `"agendar": true`, um trabalho que passa do prazo de resposta vira ticket em
 `/jobs/<id>`. Erros saem no formato OpenAI: `timeout` 504, `rate_limit` 429 (com
 `Retry-After` quando o provedor informa), login inválido do CLI 502

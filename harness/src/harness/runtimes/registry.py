@@ -134,6 +134,10 @@ class UnifiedModelRegistry:
     def list_models(self, *, deadline: float) -> List[ModelDescriptor]:
         return list(self.discover(deadline=deadline).models)
 
+    def adapters(self) -> Dict[Tuple[str, str], RuntimeAdapter]:
+        """Os adapters registrados, por (runtime, endpoint). Só leitura."""
+        return dict(self._adapters)
+
     def runtime_for(self, model: ModelDescriptor) -> RuntimeAdapter:
         adapter = self._adapters.get((model.runtime_id, model.endpoint_id))
         if adapter is None:

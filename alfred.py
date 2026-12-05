@@ -442,6 +442,8 @@ RE_CONVERSA = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 ROTA_HARNESS = "/v1/harness/run"
 ROTA_ESCOLHAS = "/v1/harness/escolhas/"
 RE_ESCOLHA = re.compile(r"^ch-[0-9a-f]{8,64}$")
+LEITURAS_HARNESS = ("/v1/harness/provedores", "/v1/harness/reservas", "/v1/harness/orcamento",
+                    "/v1/harness/decisoes", "/v1/harness/telemetria")
 
 
 def resultado_de_harness(res, request_id):
@@ -599,6 +601,23 @@ class Memoria:
         sem = int(c[2] or 0)
         return {"chamadas": c[0], "conversas": n, "custo_usd": None if sem else round(c[1], 6),
                 "custo_usd_conhecido": round(c[1], 6), "chamadas_sem_custo": sem}
+
+    def agregado(self):
+        """Por rota e provedor: chamadas, falhas, custo conhecido, sem custo e duração média."""
+        with self.lock:
+            linhas = self.db.execute(
+                "SELECT rota, provedor, COUNT(*) AS chamadas, SUM(CASE WHEN ok THEN 0 ELSE 1 END) AS falhas,"
+                " COALESCE(SUM(custo_usd),0) AS conhecido,"
+                " SUM(CASE WHEN custo_usd IS NULL THEN 1 ELSE 0 END) AS sem_custo,"
+                " AVG(dur_ms) AS dur_media FROM chamadas GROUP BY rota, provedor ORDER BY chamadas DESC").fetchall()
+        out = []
+        for l in linhas:
+            sem = int(l["sem_custo"] or 0)
+            out.append({"rota": l["rota"], "provedor": l["provedor"], "chamadas": l["chamadas"],
+                        "falhas": int(l["falhas"] or 0), "custo_usd": None if sem else round(l["conhecido"], 6),
+                        "custo_usd_conhecido": round(l["conhecido"], 6), "chamadas_sem_custo": sem,
+                        "dur_media_ms": int(l["dur_media"] or 0)})
+        return out
 
     def exportar(self):
         """Tudo, num documento só: é o que o dono leva para outra máquina."""
@@ -1751,6 +1770,9 @@ class Handler(BaseHTTPRequestHandler):
         if rota.startswith(ROTA_ESCOLHAS):
             self.harness_escolha("GET", rota[len(ROTA_ESCOLHAS):])
             return
+        if rota in LEITURAS_HARNESS:
+            self.harness_leitura(rota, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query))
+            return
         if rota.startswith("/jobs/") or rota.startswith("/v1/jobs/"):
             self.job(rota.rsplit("/", 1)[-1])
             return
@@ -2055,6 +2077,32 @@ class Handler(BaseHTTPRequestHandler):
         n = self.ponte.promover(t)
         log(f"{ROTA_HARNESS} {rid} virou agendamento {t.id} ({n} ticket(s))")
         self.responder(202, self.corpo_ticket(t, self.ponte))
+
+    def harness_leitura(self, rota, consulta):
+        """Os endpoints de leitura da tela (MVP). Mesma regra de acesso do harness."""
+        if not self.harness_liberado():
+            return
+        h = self.harness()
+        if h is None:
+            return
+        import alfred_harness as ah
+        ator = ah.ator_de(self.cfg, self.client_address[0])
+        try:
+            if rota.endswith("/provedores"):
+                doc = ah.provedores(h, ator, self.ponte)
+            elif rota.endswith("/reservas"):
+                doc = ah.reservas(h, ator)
+            elif rota.endswith("/orcamento"):
+                doc = ah.orcamento(h, ator, (consulta.get("conversa") or [""])[0])
+            elif rota.endswith("/decisoes"):
+                doc = ah.decisoes(h, ator)
+            else:
+                doc = ah.telemetria(h, ator, self.ponte)
+            self.responder(200, doc)
+        except ah.ErroPedido as e:
+            self.erro(e.codigo, e.msg, tipo=e.tipo)
+        except ah.HarnessError as e:
+            self.responder(*ah.harness_erro(e))
 
     def harness_escolha(self, metodo, choice_id):
         """GET estado / POST decide / DELETE cancela uma decisão pendente."""

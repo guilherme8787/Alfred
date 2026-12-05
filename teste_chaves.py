@@ -29,6 +29,11 @@ ROTAS = [
     ("GET", "/v1/historico", None),
     ("GET", "/v1/conversas", None),
     ("DELETE", "/v1/conversas/abc", None),
+    ("GET", "/v1/harness/provedores", None),
+    ("GET", "/v1/harness/reservas", None),
+    ("GET", "/v1/harness/orcamento?conversa=x", None),
+    ("GET", "/v1/harness/decisoes", None),
+    ("GET", "/v1/harness/telemetria", None),
 ]
 
 

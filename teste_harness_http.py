@@ -220,6 +220,53 @@ class RotaHarness(BaseHarness):
         self.assertEqual((st, doc["status"]), (200, "success"))
 
 
+class Leituras(BaseHarness):
+    """Endpoints de leitura do MVP da tela."""
+
+    def test_provedores_sem_chamar_modelo(self):
+        self.sobe()
+        self.ollama.models = ["qwen2.5:7b", "deepseek-v4.1-flash:cloud"]
+        st, doc, _ = self.pedir("GET", "/v1/harness/provedores")
+        self.assertEqual((st, doc["modo"], doc["frontier_habilitado"]), (200, "normal", True))
+        modelos = {m["model_id"]: m for m in doc["runtimes"][0]["modelos"]}
+        self.assertTrue(modelos["deepseek-v4.1-flash:cloud"]["remoto"])
+        self.assertFalse(modelos["deepseek-v4.1-flash:cloud"]["usado_no_fallback"])
+        destinos = {d["target_id"]: d for d in doc["destinos"]}
+        self.assertEqual((destinos["codex"]["external_send"], destinos["codex"]["cost_usd"],
+                          destinos["codex"]["cost_known"]), (True, None, False))
+        self.assertEqual(self.claude.calls(), [])
+        self.assertEqual(self.ollama.chat_calls(), [])
+
+    def test_reservas_orcamento_telemetria(self):
+        self.sobe(max_calls=3)
+        self.claude.queue({"kind": "ok", "text": "{}", "cost": 0.01})
+        self.run_(rid="t1", conversation_id="conv-t")
+        st, res, _ = self.pedir("GET", "/v1/harness/reservas")
+        self.assertEqual((st, res["reservas"]), (200, []))
+        self.assertEqual(res["dispositivos"][0]["id"], "gpu:0")
+        st, orc, _ = self.pedir("GET", "/v1/harness/orcamento?conversa=conv-t")
+        self.assertEqual((orc["chamadas"]["usadas"], orc["chamadas"]["restantes"], orc["custo_usd"]), (1, 2, 0.01))
+        self.assertEqual(self.pedir("GET", "/v1/harness/orcamento")[0], 400)
+        st, tel, _ = self.pedir("GET", "/v1/harness/telemetria")
+        linha = next(l for l in tel["historico"] if l["rota"] == "/v1/harness/run")
+        self.assertEqual((linha["chamadas"], linha["custo_usd"]), (1, 0.01))
+        self.assertIn("generation_calls", tel["harness"]["contadores"])
+
+    def test_decisoes_pendentes_e_custo_desconhecido(self):
+        self.sobe()
+        self.claude.queue({"kind": "hard_refusal"})
+        rota = self.run_(rid="d1", conversation_id="conv-d")[1]["decidir_em"]
+        st, dec, _ = self.pedir("GET", "/v1/harness/decisoes")
+        self.assertEqual(st, 200)
+        self.assertEqual([d["decidir_em"] for d in dec["data"]], [rota])
+        self.assertIsNone(next(t for t in dec["data"][0]["destinos"] if t["target_id"] == "codex")["cost_usd"])
+        self.pedir("POST", rota, {"action": "stop"})
+        self.assertEqual(self.pedir("GET", "/v1/harness/decisoes")[1]["data"], [])
+        st, orc, _ = self.pedir("GET", "/v1/harness/orcamento?conversa=conv-d")
+        self.assertIsNone(orc["custo_usd"])  # a recusa estruturada não informou custo: desconhecido
+        self.assertEqual(orc["chamadas_sem_custo"], 1)
+
+
 class Acesso(BaseHarness):
     def test_token_exigido(self):
         self.sobe(token="segredo-de-teste-123")

@@ -248,6 +248,103 @@ class HarnessHTTP:
         return doc
 
 
+# ------------------------------------------------------------- leituras da tela
+def _custo(conhecido, sem_custo):
+    """Custo agregado: número só quando nenhuma parcela é desconhecida."""
+    return {"custo_usd": None if sem_custo else round(conhecido, 6), "custo_usd_conhecido": round(conhecido, 6),
+            "chamadas_sem_custo": sem_custo}
+
+
+def provedores(h, ator, ponte):
+    """CLIs, runtimes, modelos e destinos — sem chamar modelo nenhum."""
+    import time as _t
+    from harness.runtimes.ollama import is_remote_model
+    deps = h.deps(ator)
+    runtimes = []
+    for (runtime_id, endpoint_id), adapter in deps.registry.adapters().items():
+        item = {"endpoint_id": endpoint_id, "runtime": runtime_id,
+                "base_url": getattr(getattr(adapter, "endpoint", None), "base_url", None)}
+        try:
+            modelos = adapter.list_models(deadline=_t.monotonic() + 5)
+            item.update(disponivel=True, modelos=[
+                {"model_id": m.model_id, "quantization": m.quantization, "context_tokens": m.context_tokens,
+                 "remoto": is_remote_model(m.model_id), "usado_no_fallback": not is_remote_model(m.model_id)}
+                for m in modelos])
+        except HarnessError as e:
+            item.update(disponivel=False, modelos=[], erro=e.info.code.value)
+        runtimes.append(item)
+    det = h.config.refusal_detector
+    return {"object": "alfred.harness.provedores", "modo": h.modo, "cli_frontier": h.config.cli.value,
+            "frontier_habilitado": h.modo == "normal",
+            "clis": {"claude": ponte.versao_claude(), "codex": ponte.versao_codex()},
+            "runtimes": runtimes,
+            "destinos": [{"target_id": t.target_id, "label": t.label, "kind": t.kind, "model": t.model_id,
+                          "external_send": t.external_send, "cost_usd": t.cost_per_call_usd,
+                          "cost_known": t.cost_per_call_usd is not None} for t in h.config.choice_targets],
+            "classificador": {"configurado": det.model_id is not None, "model_id": det.model_id,
+                              "endpoint_id": det.endpoint_id}}
+
+
+def reservas(h, ator):
+    import time as _t
+    deps = h.deps(ator)
+    inv = deps.hardware.inventory(refresh=False, deadline=_t.monotonic() + 10)
+    agora = _t.monotonic()
+    ativas = deps.selector.reservations.active() if hasattr(deps.selector, "reservations") else []
+    return {"object": "alfred.harness.reservas",
+            "reservas": [{"reservation_id": r.reservation_id, "device_id": r.device_id, "mib": r.mib,
+                          "model": r.model_key, "expira_em_s": max(0, int(r.expires_at_mono - agora))} for r in ativas],
+            "dispositivos": [{"id": d.id, "kind": d.kind, "free_mib": d.free_mib, "total_mib": d.total_mib,
+                              "reservado_mib": sum(r.mib for r in ativas if r.device_id == d.id), "fonte": d.source}
+                             for d in inv.devices],
+            "observado_em": inv.observed_at.isoformat().replace("+00:00", "Z"), "avisos": list(inv.warnings)}
+
+
+def orcamento(h, ator, conversa):
+    if not conversa or len(conversa) > 128:
+        raise ErroPedido(400, "informe ?conversa=<conversation_id>")
+    snap = h.deps(ator).budget_ledger.budget_for(conversa, h.config).snapshot()
+    return {"object": "alfred.harness.orcamento", "conversa": conversa,
+            "chamadas": {"usadas": snap.calls_used, "maximo": snap.max_calls,
+                         "restantes": max(0, snap.max_calls - snap.calls_used)},
+            "tempo_s": {"usado": round(snap.seconds_used, 3), "total": snap.total_budget_s,
+                        "restante": round(max(0.0, snap.total_budget_s - snap.seconds_used), 3)},
+            **_custo(snap.cost_usd_known, snap.unknown_cost_calls), "teto_custo_usd": snap.max_cost_usd}
+
+
+def decisoes(h, ator):
+    store = FileChoiceStore(h.estado)
+    agora = h.deps(ator).clock.now()
+    pendentes = []
+    for cid in store.choice_ids():
+        s = store.get(cid)
+        if s is None or s.state != "pending" or s.request.owner_actor_id not in (None, ator) \
+                or s.request.expires_at <= agora:
+            continue
+        r = s.request
+        pendentes.append({"choice_id": cid, "pedido_pai": r.parent_request_id, "provedor": r.provider_id,
+                          "sinal": r.signal.value, "resumo_recusa": r.refusal_summary,
+                          "expira_em": r.expires_at.isoformat().replace("+00:00", "Z"),
+                          "criada_em": r.created_at.isoformat().replace("+00:00", "Z") if r.created_at else None,
+                          "destinos": [{"target_id": t.target_id, "label": t.label, "external_send": t.external_send,
+                                        "cost_usd": t.cost_usd, "cost_known": t.cost_known}
+                                       for t in r.available_targets],
+                          "decidir_em": ROTA_ESCOLHAS + cid})
+    pendentes.sort(key=lambda d: d["criada_em"] or "")
+    return {"object": "list", "data": pendentes}
+
+
+def telemetria(h, ator, ponte):
+    agregado = ponte.memoria.agregado() if ponte.memoria is not None else None
+    metricas = h.deps(ator).metrics
+    with ponte.lock:
+        processo = {"chamadas": ponte.chamadas, "falhas": ponte.falhas, "em_voo": ponte.em_voo,
+                    **_custo(ponte.custo, ponte.sem_custo)}
+    snap = metricas.snapshot() if hasattr(metricas, "snapshot") else None
+    return {"object": "alfred.harness.telemetria", "processo": processo, "historico": agregado,
+            "harness": {"contadores": snap["counters"], "custo": snap["cost"]} if snap else None}
+
+
 def ator_de(cfg, cliente):
     """Identidade do pedido. Com ALFRED_TOKEN, quem tem o token é o operador; sem
     token só esta máquina chega aqui. Nunca vem do corpo do pedido."""

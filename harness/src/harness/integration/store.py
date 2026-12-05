@@ -78,6 +78,18 @@ class FileChoiceStore:
                             SubtaskContext.from_dict(payload["context"]),
                             HarnessConfig.from_dict(payload["config"]), state, actor, child, action, target)
 
+    def choice_ids(self) -> list:
+        """Ids de todas as decisões registradas (para listagem)."""
+        ids = []
+        for path in self.dir.glob("*.json"):
+            if path.name.endswith(".result.json"):
+                continue
+            try:
+                ids.append(json.loads(path.read_text(encoding="utf-8"))["request"]["choice_id"])
+            except (OSError, ValueError, KeyError):
+                continue
+        return ids
+
     def _decide(self, choice_id: str, state: str, actor_id: Optional[str], action: Optional[str] = None,
                 target: Optional[str] = None) -> bool:
         data, decided, _ = self._paths(choice_id)
