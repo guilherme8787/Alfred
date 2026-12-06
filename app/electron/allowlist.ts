@@ -95,6 +95,7 @@ export const REGRAS: Regra[] = [
   r("POST", `/v1/conversas/${CONVERSA}/desfazer`),
   r("POST", "/v1/dicas/(aviso_regime|skills|sandbox|supervisora|rag|projeto)"),
   r("GET", "/v1/preferencias"),
+  r("GET", "/v1/modelos"),
   r("PUT", "/v1/preferencias"),
   r("GET", "/v1/exportar", FILTROS),
   r("GET", "/v1/backlog/status", ["repo"]),

@@ -148,7 +148,8 @@ class Supervisora:
         import alfred_harness as ah
         h = self.ponte.harness_http()
         doc = {"request_id": f"{t['request_id']}-{sufixo}", "subtask": tarefa, "clean_context": contexto,
-               "conversation_id": s["conversa_id"], "destino": destino}
+               "conversation_id": s["conversa_id"], "destino": destino,
+               "modelos": self.e.conversa(s["conversa_id"])["modelos"]}  # trabalhador e juiz: o modelo de cada provedor
         if json_estrito and h.preset("json-estrito") is not None:
             doc["preset"] = "json-estrito"
         try:

@@ -14,6 +14,43 @@ export const REGIMES: Record<string, { nome: string; desc: string }> = {
 };
 export const MODELOS: Record<string, string> = { auto: "Automático", claude: "Claude", codex: "Codex", local: "Só local" };
 
+/** 2.3.0: modelo do destino escolhido — lista do CLI/runtime (ou curada), padrão e "outro…" com campo livre. */
+export function SeletorModelo({ conv, destino, mudou, compacto }: { conv: any; destino: string; mudou?: () => void; compacto?: boolean }) {
+  const { provedores } = useAlfred();
+  const [op, setOp] = useState<any>(null);
+  const [livre, setLivre] = useState<string | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  useEffect(() => { api.get("/v1/modelos").then(setOp).catch(() => setOp(null)); }, [conv?.id, destino]);
+  const prov = destino === "auto" ? (provedores?.cli_frontier ?? "claude") : destino;
+  const d = op?.destinos?.[prov];
+  if (!d) return null;
+  const atual = conv?.modelos?.[prov] ?? "";
+  const opcoes: string[] = d.opcoes ?? [];
+  const salvar = async (v: string | null) => {
+    setErro(null);
+    try { await api.put(`/v1/conversas/${conv.id}`, { modelos: { [prov]: v || null } }); setLivre(null); mudou?.(); }
+    catch (e) { setErro((e as ErroApi).message); }
+  };
+  const valor = livre !== null ? "__outro" : (atual && !opcoes.includes(atual) ? "__atual" : atual);
+  return (
+    <span className={compacto ? "seletor-modelo compacto" : "seletor-modelo"}>
+      <select value={valor} aria-label="Modelo do destino" data-testid={compacto ? "composer-modelo" : "op-modelo"}
+        title={`${destino === "auto" ? "Preferência do roteador no Automático — " : ""}${d.origem}`}
+        onChange={(e) => { const v = e.target.value; if (v === "__outro") setLivre(atual || ""); else if (v !== "__atual") salvar(v); }}>
+        <option value="">{destino === "auto" ? `${prov}: ${d.padrao_rotulo}` : d.padrao_rotulo}</option>
+        {opcoes.map((m) => <option key={m} value={m}>{destino === "auto" ? `${prov}: ${m}` : m}</option>)}
+        {atual && !opcoes.includes(atual) && <option value="__atual">{atual}</option>}
+        {d.livre && <option value="__outro">outro…</option>}
+      </select>
+      {livre !== null && <input value={livre} onChange={(e) => setLivre(e.target.value)} placeholder="nome do modelo"
+        onKeyDown={(e) => e.key === "Enter" && salvar(livre.trim())} onBlur={() => livre.trim() && salvar(livre.trim())}
+        data-testid={compacto ? "composer-modelo-livre" : "op-modelo-livre"} aria-label="Nome do modelo" />}
+      {!compacto && !opcoes.length && prov === "local" && <span className="nota">{d.origem}: nenhum modelo local de geração</span>}
+      {erro && <span className="nota" style={{ color: "var(--erro)" }}>{erro}</span>}
+    </span>
+  );
+}
+
 function Secao({ titulo, children, id }: { titulo: string; children: ReactNode; id?: string }) {
   return <section className="opcoes-secao" data-testid={id ? "sec-" + id.replace(/^op-/, "") : undefined}><h4>{titulo}</h4>{children}</section>;
 }
@@ -75,9 +112,13 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
         <div className="gaveta-corpo">
           {conv && <>
             <Secao titulo="Modelo" id="op-modelo">
-              <select value={conv.destino ?? "auto"} onChange={(e) => conversa({ destino: e.target.value })} data-testid="op-destino" aria-label="Modelo">
-                {Object.entries(MODELOS).map(([k, v]) => <option key={k} value={k} disabled={privado && (k === "claude" || k === "codex")}>{v}</option>)}
-              </select>
+              <div className="acoes">
+                <select value={conv.destino ?? "auto"} onChange={(e) => conversa({ destino: e.target.value })} data-testid="op-destino" aria-label="Destino">
+                  {Object.entries(MODELOS).map(([k, v]) => <option key={k} value={k} disabled={privado && (k === "claude" || k === "codex")}>{v}</option>)}
+                </select>
+                <SeletorModelo conv={conv} destino={conv.destino ?? "auto"} mudou={() => mudou?.()} />
+              </div>
+              <div className="nota">A escolha vale a partir do próximo turno e vira o padrão das conversas novas.</div>
               <div className="nota" data-testid="op-local">Modelo local: {local.disponivel ? <>disponível ({local.modelos.slice(0, 3).join(", ")})</> : <>indisponível — {local.motivo}</>}</div>
               {privado && <div className="nota">Modo privado ligado nas configurações: só modelos locais.</div>}
             </Secao>
@@ -89,9 +130,17 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
                   <div className="nota" data-testid="op-classificador-estado">{cl.configurado
                     ? <>Ligado com o modelo local <b>{cl.model_id}</b>{cl.escopo === "suspicious_only" ? " (só nas respostas suspeitas)" : ""}: resposta evasiva confirmada vira recusa, com as saídas na conversa.</>
                     : <>Desligado: {cl.motivo}.</>}</div>
-                  {cl.padrao && <Interruptor ligado={!!cl.interruptor} mudar={(v) => app({ classificador_recusa: v })}
-                    rotulo={cl.interruptor ? "Classificar respostas evasivas com o modelo local" : "Classificador desligado"} testid="op-classificador" />}
-                  {!cl.padrao && <div className="nota">Definido no harness.json (Configurações) — vale o que está lá.</div>}
+                  <label>Modelo do classificador
+                    <select data-testid="op-classificador-modelo" aria-label="Modelo do classificador de recusa"
+                      value={cl.escolha ?? (cl.origem === "harness.json" ? "__harness" : "auto")}
+                      onChange={(e) => app({ classificador_modelo: e.target.value === "__harness" ? null : e.target.value })}>
+                      {cl.origem === "harness.json" && <option value="__harness">manter o do harness.json{cl.model_id ? ` (${cl.model_id})` : ""}</option>}
+                      <option value="auto">automático{cl.opcoes?.length ? ` (${cl.opcoes[0]})` : ""}</option>
+                      {(cl.opcoes ?? []).map((m: string) => <option key={m} value={m}>{m}</option>)}
+                      <option value="desligado">desligado</option>
+                    </select></label>
+                  <div className="nota">Origem: {cl.origem === "tela" ? "escolhido aqui" : cl.origem === "harness.json" ? "harness.json (até você escolher aqui)" : "padrão de fábrica"}
+                    {!(cl.opcoes ?? []).length && " · sem modelo local detectado: resposta evasiva aparece como incerta, com as saídas"}</div>
                 </>;
               })()}
             </Secao>

@@ -110,10 +110,15 @@ try {
   // N3: classificador de recusa ligado por padrão com o modelo local (sem harness.json); um toque desliga
   await esperar(async () => (await win.getByTestId("op-classificador-estado").innerText()).includes("Ligado com o modelo local qwen2.5:7b"), 10000)
     .catch(async () => { throw new Error("classificador: " + await win.getByTestId("op-classificador-estado").innerText()); });
-  await win.getByTestId("op-classificador").click();
+  await win.getByTestId("op-classificador-modelo").selectOption("desligado");
   await esperar(async () => (await ponte("pedir", "GET", "/v1/harness/provedores")).corpo.classificador.configurado === false, 10000);
-  await win.getByTestId("op-classificador").click();
+  await win.getByTestId("op-classificador-modelo").selectOption("qwen2.5:7b");
+  await esperar(async () => (await ponte("pedir", "GET", "/v1/harness/provedores")).corpo.classificador.origem === "tela", 10000);
+  await win.getByTestId("op-classificador-modelo").selectOption("auto");
   await esperar(async () => (await ponte("pedir", "GET", "/v1/harness/provedores")).corpo.classificador.configurado === true, 10000);
+  // 2.3.0: modelo do destino escolhido em tela (Só local → modelos do Ollama)
+  await win.getByTestId("op-modelo").selectOption("qwen2.5:7b");
+  await esperar(async () => (await conv()).modelos?.local === "qwen2.5:7b", 5000);
   const gasto = await win.getByTestId("op-gasto").innerText();
   if (!gasto.includes("Hoje")) throw new Error("gasto do dia ausente: " + gasto);
   const ajustes = (await conv()).ajustes.filter((a) => a.origem === "opcoes").map((a) => a.campo);
@@ -122,7 +127,23 @@ try {
   // volta aos padrões liberados
   await ponte("pedir", "PUT", `/v1/conversas/${conv1.id}`, { destino: "auto", regime: "livre", sandbox: false, teto_usd: null, skills_ligadas: true, supervisora: { ligada: false, juiz: "auto" } });
   await win.getByTestId("opcoes-fechar").click();
-  ok(`TS7: Opções mudou modelo, modo, sandbox, teto, skills, supervisora e juiz na hora (ajustes registrados: ${ajustes.length}); modelo local "${local.trim()}"; classificador de recusa ligado/desligado por um toque`);
+  ok(`TS7: Opções mudou modelo, modo, sandbox, teto, skills, supervisora e juiz na hora (ajustes registrados: ${ajustes.length}); modelo local "${local.trim()}"; classificador de recusa escolhido em tela (modelo, desligado, automático); modelo local do destino escolhido`);
+
+  // 3b. 2.3.0: modelo do Claude escolhido no composer sai na chamada (--model) e aparece no topo e no turno
+  await ponte("pedir", "PUT", `/v1/conversas/${conv1.id}`, { destino: "claude" });
+  await esperar(async () => (await win.getByTestId("composer-destino").inputValue()) === "claude", 10000);
+  await win.getByTestId("composer-modelo").selectOption("sonnet");
+  await esperar(async () => (await conv()).modelos?.claude === "sonnet", 5000);
+  await esperar(async () => (await win.getByTestId("topo-modelo").innerText()).includes("sonnet"), 5000);
+  fila([{ kind: "ok", text: "respondi com sonnet", cost: 0.001 }]);
+  const nTurnos = (await conv()).turnos.length;
+  await win.getByTestId("composer-texto").fill("qual modelo você é?");
+  await win.getByTestId("composer-enviar").click();
+  await win.getByTestId(`resposta-${nTurnos + 1}`).waitFor({ timeout: 30000 });
+  const ultChamada = JSON.parse(fs.readFileSync(info.chamadas_claude, "utf8").trim().split("\n").pop());
+  if (ultChamada.argv[ultChamada.argv.indexOf("--model") + 1] !== "sonnet") throw new Error("--model não saiu: " + ultChamada.argv.join(" "));
+  await ponte("pedir", "PUT", `/v1/conversas/${conv1.id}`, { destino: "auto", modelos: { claude: null, local: null } });
+  ok("2.3.0: modelo Claude 'sonnet' escolhido no composer saiu na chamada (--model) e aparece no topo");
 
   // 4. TS2 na interface: Livre edita direto na pasta, mostra o diff e desfaz
   const repo = path.join(tmp, "repo-exemplo");

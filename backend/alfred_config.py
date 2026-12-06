@@ -37,6 +37,9 @@ APP_PADRAO = {
     "onboarding_concluido": False,
     # N3 (2.2.0): classificador semântico de recusa local ligado por padrão quando há modelo local (sem harness.json)
     "classificador_recusa": True,
+    # 2.3.0: modelo do classificador escolhido em tela — None = não escolhido (vale harness.json ou o padrão),
+    # "auto" = primeiro modelo local, "desligado", ou o nome de um modelo local
+    "classificador_modelo": None,
 }
 
 PRESET_CAMPOS = {"id", "nome", "descricao", "validator_mode", "validator_id", "max_retries", "timeout_s",
@@ -128,6 +131,9 @@ def validar_app(doc):
         raise ErroConfig(f"modo deve ser um de {MODOS}")
     _num("orcamento_diario_usd", app["orcamento_diario_usd"])
     _num("orcamento_diario_chamadas", app["orcamento_diario_chamadas"], inteiro=True, minimo=1)
+    cm = app.get("classificador_modelo")
+    if cm is not None and (not isinstance(cm, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}$", cm)):
+        raise ErroConfig("classificador_modelo deve ser auto, desligado ou o nome de um modelo local")
     for k in ("orcamento_pulado", "iniciar_com_sistema", "onboarding_concluido", "classificador_recusa"):
         if not isinstance(app[k], bool):
             raise ErroConfig(f"{k} deve ser booleano")

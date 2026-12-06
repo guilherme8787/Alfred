@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ErroApi, fmtCusto, fmtDur, novoId, ponte } from "../api";
 import { Carregando, Erro, Faixa, Logo, Modal, Selo, Vazio } from "../componentes";
 import { useAlfred } from "../contexto";
-import Opcoes, { MODELOS, REGIMES } from "./Opcoes";
+import Opcoes, { MODELOS, REGIMES, SeletorModelo } from "./Opcoes";
 
 type Dir = { caminho: string; papel: string; globs: string[]; indexar: boolean; origem?: string; incluido?: boolean };
 const PAPEIS: Record<string, string> = { trabalho: "Trabalho (principal)", leitura: "Leitura", referencia: "Referência" };
@@ -84,6 +84,7 @@ function Trabalho({ t }: { t: any }) {
         {w.fonte && <div>Fonte: {w.fonte}{w.modelo ? ` · ${w.modelo}` : ""} · {w.tentativas ?? 0} tentativa(s){w.reparo ? " · reparo local" : ""} · validação {w.validacao}</div>}
         {(w.fases ?? []).length > 0 && <div>Fases: {(w.fases ?? []).map((f: any, i: number) => <span key={i} className="chip">{f.etapa ?? f.n}: {f.resultado ?? f.status} ({f.fonte})</span>)}</div>}
         {w.sandbox && !Array.isArray(w.sandbox) && <div>Sandbox: {w.sandbox.estado}</div>}
+        {t.modelo && <div data-testid={`modelo-turno-${t.n}`}>Destino {t.destino} · modelo escolhido {t.modelo}</div>}
         <div>Custo: {t.custo_conhecido === false ? fmtCusto(null, t.custo_usd, 1) : fmtCusto(t.custo_usd ?? 0)}{w.destino && w.destino !== "auto" ? ` · destino ${w.destino}` : ""}</div>
         {w.erros?.length > 0 && <div className="nota">Erros: {w.erros.join("; ")}</div>}
       </div>
@@ -521,6 +522,8 @@ export default function Conversa() {
           <h2 title={conv.titulo}>{vazia ? "Nova conversa" : conv.titulo}</h2>
           <button className="chip-pasta" onClick={trocarPasta} title={`Pasta de trabalho: ${pasta ?? "nenhuma"} — clique para trocar`} data-testid="topo-pasta">📁 {nomePasta}</button>
           {proj && <button className="fantasma pequeno" onClick={() => irPara("projeto", { id: proj.id })}>{proj.nome}</button>}
+          <button className="chip-pasta" onClick={() => abrirOpcoes(true)} data-testid="topo-modelo" title="Destino e modelo — clique para trocar">
+            {MODELOS[destino]}{conv.modelos?.[destino === "auto" ? (provedores?.cli_frontier ?? "claude") : destino] ? ` · ${conv.modelos[destino === "auto" ? (provedores?.cli_frontier ?? "claude") : destino]}` : ""}</button>
           <button className={`selo-modo modo-${conv.regime}`} onClick={() => abrirOpcoes(true)} title={REGIMES[conv.regime]?.desc} data-testid="topo-modo">{REGIMES[conv.regime]?.nome ?? conv.regime}</button>
           <button className="sec pequeno" onClick={() => setDetalhes((d) => !d)} aria-pressed={detalhes} data-testid="topo-detalhes">Detalhes</button>
           <button className="sec pequeno" onClick={() => abrirOpcoes(true)} data-testid="topo-opcoes">Opções</button>
@@ -583,6 +586,7 @@ export default function Conversa() {
               <select value={destino} onChange={(e) => salvarConversa({ destino: e.target.value })} aria-label="Modelo" data-testid="composer-destino">
                 {Object.entries(MODELOS).map(([k, v]) => <option key={k} value={k} disabled={modo !== "normal" && (k === "claude" || k === "codex")}>{v}</option>)}
               </select>
+              <SeletorModelo conv={conv} destino={destino} compacto mudou={carregar} />
               {externo ? <Selo tipo="aviso" titulo="Este turno pode enviar o pedido e o contexto para fora da máquina">↗ envio externo</Selo>
                 : <Selo titulo="Nada sai da máquina">local</Selo>}
               <button className="enviar" onClick={() => enviar()} disabled={!texto.trim() || enviando} aria-label="Enviar" data-testid="composer-enviar">↑</button>

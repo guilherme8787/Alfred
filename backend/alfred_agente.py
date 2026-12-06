@@ -465,7 +465,8 @@ class Agente:
         pap = self.papeis()[papel]
         doc = {"request_id": f"{t['request_id']}-{sufixo}", "subtask": f"[{papel}] {pap['instrucao']}\n\n{tarefa}",
                "clean_context": contexto, "conversation_id": t["conversa_id"],
-               "destino": t["destino"] if t["destino"] != "auto" else pap["destino"]}
+               "destino": t["destino"] if t["destino"] != "auto" else pap["destino"],
+               "modelos": self.e.conversa(t["conversa_id"])["modelos"]}
         if json_estrito and h.preset("json-estrito") is not None:
             doc["preset"] = "json-estrito"
         try:

@@ -21,7 +21,8 @@ SCRIPT = textwrap.dedent('''\
         print("Not logged in"); sys.exit(1)
     if a in (["--help"], ["exec", "--help"]):
         print("  -p, --print\\n  --output-format <f>\\n  --tools <t>\\n  --no-session-persistence\\n"
-              "  --strict-mcp-config\\n  --json\\n  -s, --sandbox <m>\\n  --skip-git-repo-check\\n  --ephemeral")
+              "  --strict-mcp-config\\n  --json\\n  -s, --sandbox <m>\\n  --skip-git-repo-check\\n  --ephemeral\\n"
+              "  -m, --model <MODEL>")
         sys.exit(0)
     prompt = sys.stdin.read()
     with open(os.path.join(state, "calls.jsonl"), "a") as fh:
@@ -46,9 +47,15 @@ SCRIPT = textwrap.dedent('''\
             sys.stderr.write("API Error: 503 Service Unavailable"); sys.exit(1)
         elif kind == "unknown_exit":
             sys.stderr.write("algo deu errado"); sys.exit(1)
+        elif kind == "modelo_invalido":
+            m = a[a.index("--model") + 1] if "--model" in a else "?"
+            sys.stderr.write("API Error: 404 model not found: " + m); sys.exit(1)
         elif kind == "rate":
             sys.stderr.write("429 rate limit retry-after: 1"); sys.exit(1)
     else:
+        if kind == "modelo_invalido":
+            m = a[a.index("--model") + 1] if "--model" in a else "?"
+            sys.stderr.write("error: model not found: " + m); sys.exit(1)
         def ev(o): print(json.dumps(o))
         ev({{"type": "turn.started"}})
         if kind == "ok":
