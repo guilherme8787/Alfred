@@ -168,7 +168,7 @@ class TC3Compactacao(BaseConversas):
 class TC5RecusaInline(BaseConversas):
     def test_recusa_inline_consulta_filha_no_mesmo_saldo(self):
         self.sobe(max_calls=3)
-        st, c, _ = self.pedir("POST", "/v1/conversas", {})
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"regime": "protegido"})  # confirmação de envio externo
         self.claude.queue({"kind": "hard_refusal"})
         t = self.turno(c["id"], "Pergunta que o provedor recusa", "r-1")
         self.assertEqual(t["estado"], "aguardando_decisao")
@@ -330,7 +330,7 @@ class MigracaoBackup(unittest.TestCase):
             self.assertIsNotNone(e.backup_migracao)
             bk = e.backup_migracao["caminho"]
             self.assertEqual(os.stat(bk).st_mode & 0o777, 0o600)
-            self.assertEqual(m.db.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(m.db.execute("PRAGMA user_version").fetchone()[0], alfred_projetos.VERSAO_ESQUEMA)
             c = e.conversa("antiga")
             self.assertEqual((c["modo"], c["projeto_id"], c["mensagens"][0]["conteudo"]), ("local", None,
                                                                                             "pergunta antiga"))

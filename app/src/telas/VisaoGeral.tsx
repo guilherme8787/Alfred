@@ -1,13 +1,14 @@
 import { fmtCusto, MODOS, somar } from "../api";
 import { Cartao, Faixa, Kv, Pagina, Selo, Vazio } from "../componentes";
-import { useAlfred, useRota } from "../contexto";
+import { estadoLocal, useAlfred, useRota } from "../contexto";
 
 export default function VisaoGeral() {
   const { saude, decisoes, jobs, config, provedores, diario, irPara, degradacoes } = useAlfred();
   const tel = useRota<any>("/v1/harness/telemetria", [decisoes.length, jobs.length]);
   const h = somar(tel.dados?.historico);
   const executando = jobs.filter((j) => j.status === "executando");
-  const semRuntime = degradacoes.some((d) => d.id === "runtime");
+  const local = estadoLocal(provedores);  // lacuna 19: a mesma fonte do cartão e da linha "Modelo local"
+  const semRuntime = !local.disponivel;
   return (
     <Pagina titulo="Visão geral" acoes={<button onClick={() => irPara("nova")} data-testid="atalho-nova">Nova consulta</button>}>
       <div className="grade-cartoes">
@@ -36,11 +37,13 @@ export default function VisaoGeral() {
         </Cartao>
         <Cartao titulo="Fallback local" id="cartao-fallback">
           {semRuntime ? <><Selo tipo="erro">indisponível</Selo><p className="nota">Sem modelo local no ar.</p><button className="link" onClick={() => irPara("modelos")}>ver modelos</button></> :
-            <><Selo tipo="ok">disponível</Selo><p className="nota">{(provedores?.runtimes ?? []).flatMap((r: any) => (r.modelos ?? []).filter((m: any) => m.usado_no_fallback).map((m: any) => m.model_id)).join(", ")}</p></>}
+            <><Selo tipo="ok">disponível</Selo><p className="nota">{local.modelos.join(", ")}</p></>}
         </Cartao>
       </div>
       <Cartao titulo="Serviço local">
-        {saude ? <Kv itens={[["Versão", saude.versao], ["Claude CLI", saude.claude], ["Codex CLI", saude.codex], ["Ollama", saude.ollama],
+        {saude ? <Kv itens={[["Versão", saude.versao], ["Claude CLI", saude.claude], ["Codex CLI", saude.codex],
+          ["Modelo local (fallback)", local.disponivel ? `disponível: ${local.modelos.slice(0, 3).join(", ")}` : `indisponível — ${local.motivo}`],
+          ["Ollama da API compatível (--ollama)", saude.ollama],
           ["Em voo", saude.em_voo], ["Tickets", saude.tickets], ["Desde", `${Math.round((saude.uptime_s ?? 0) / 60)} min`]]} /> : <Vazio>Sem dados.</Vazio>}
         {degradacoes.length === 0 && <Faixa tipo="ok">Tudo pronto.</Faixa>}
         <button className="link" onClick={() => irPara("diagnostico")}>abrir diagnóstico</button>

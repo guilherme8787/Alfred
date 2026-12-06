@@ -89,6 +89,13 @@ export const REGRAS: Regra[] = [
   r("POST", `/v1/conversas/${CONVERSA}/supervisao`),
   r("GET", "/v1/supervisao/sv-[a-f0-9]{12}"),
   r("POST", "/v1/supervisao/sv-[a-f0-9]{12}/(pausar|retomar|intervir|cancelar)"),
+  // Fase S: conversa inicial, regime/pasta (PUT da conversa), ajustes, dicas, desfazer, preferências
+  r("POST", "/v1/conversas/inicial"),
+  r("GET", `/v1/conversas/${CONVERSA}/(ajustes|dicas|pontos)`),
+  r("POST", `/v1/conversas/${CONVERSA}/desfazer`),
+  r("POST", "/v1/dicas/(aviso_regime|skills|sandbox|supervisora|rag|projeto)"),
+  r("GET", "/v1/preferencias"),
+  r("PUT", "/v1/preferencias"),
   r("GET", "/v1/exportar", FILTROS),
   r("GET", "/v1/backlog/status", ["repo"]),
   r("POST", "/v1/backlog/(iniciar|pausar|retomar|concluir)"),

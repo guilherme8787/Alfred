@@ -49,7 +49,7 @@ class BaseSkills(BaseConversas):
             {"caminho": str(self.repo), "papel": "trabalho"}]})
         st, var, _ = self.pedir("POST", "/v1/catalogo/varrer", {"projeto_id": self.proj["id"]})
         self.assertEqual(st, 200, var)
-        st, self.conv, _ = self.pedir("POST", "/v1/conversas", {"projeto_id": self.proj["id"]})
+        st, self.conv, _ = self.pedir("POST", "/v1/conversas", {"projeto_id": self.proj["id"], "regime": "protegido"})
         self.cid = self.conv["id"]
         cat = self.pedir("GET", f"/v1/catalogo?projeto={self.proj['id']}")[1]["data"]
         self.skill = next(i for i in cat if i["tipo"] == "skill")

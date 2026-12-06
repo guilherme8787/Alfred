@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+# Fase S (simplificação) — testes funcionais do backend: TS1–TS6 (TS1/TS7 também no smoke Electron),
+# lacuna 13 (reservas persistidas; tickets reconciliados no reinício) e lacuna 17 (expurgo de comandos).
+# Provedores falsos; nenhuma chamada real.
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
+from teste_agente import ArquivosSandbox, plano  # noqa: E402
+from teste_conversas import GIT, BaseConversas  # noqa: E402
+import alfred_atalhos  # noqa: E402
+import alfred_projetos  # noqa: E402
+
+FIXTURE_V2 = Path(__file__).parent / "fixtures" / "alfred-v2.0.0.sql"
+UTIL_ANTES = "def soma(a, b):\n    return a + b\n"
+UTIL_DEPOIS = UTIL_ANTES + "\n\ndef multiplica(a, b):\n    return a * b\n"
+TESTE = ("import sys, unittest\nsys.path.insert(0, 'src')\nimport util\n\n\n"
+         "class T(unittest.TestCase):\n    def test_soma(self):\n        self.assertEqual(util.soma(2, 3), 5)\n\n"
+         "    def test_multiplica(self):\n        self.assertEqual(getattr(util, 'multiplica', None)(2, 3), 6)\n")
+PEDIDO = "adicione a função multiplica em src/util.py e rode os testes"
+
+
+def repo_calc(base, nome="calc"):
+    r = Path(base) / nome
+    (r / "src").mkdir(parents=True)
+    (r / "src" / "util.py").write_text(UTIL_ANTES)
+    (r / "test_util.py").write_text(TESTE)
+    subprocess.run(["git", "init", "-q"], cwd=r, check=True)
+    subprocess.run(GIT + ["add", "-A"], cwd=r, check=True)
+    subprocess.run(GIT + ["commit", "-qm", "base"], cwd=r, check=True)
+    return r
+
+
+def plano_edicao(argv=None):
+    return plano({"tipo": "escrever", "descricao": "adicionar multiplica", "papel": "executor",
+                  "args": {"instrucao": "adicione multiplica", "arquivos": ["src/util.py"]}},
+                 {"tipo": "comando", "descricao": "rodar os testes", "papel": "executor",
+                  "args": {"comando": argv or [sys.executable, "-m", "unittest", "-q", "test_util"]}})
+
+
+ESCRITA = {"kind": "ok", "text": json.dumps({"arquivos": [{"caminho": "src/util.py", "conteudo": UTIL_DEPOIS}],
+                                             "mensagem": "multiplica"})}
+
+
+class BaseS(BaseConversas):
+    def esperar(self, cond, prazo=30, msg="condição não atingida"):
+        fim = time.time() + prazo
+        while time.time() < fim:
+            v = cond()
+            if v:
+                return v
+            time.sleep(0.05)
+        self.fail(msg)
+
+    def estado_final(self, cid, tid, *estados):
+        return self.esperar(lambda: (lambda t: t if t["estado"] in estados else None)(
+            self.pedir("GET", f"/v1/conversas/{cid}/turnos/{tid}")[1]), msg=f"turno {tid} não chegou a {estados}")
+
+    def aprovacoes(self, cid):
+        return self.pedir("GET", f"/v1/conversas/{cid}/aprovacoes")[1]["data"]
+
+
+class TS1PrimeiraMensagem(BaseS):
+    def test_instalacao_limpa_conversa_pronta_e_primeira_mensagem(self):
+        self.sobe()
+        st, c, _ = self.pedir("POST", "/v1/conversas/inicial", {})
+        self.assertEqual((st, c["nova"], c["regime"], c["projeto_id"]), (201, True, "livre", None), c)
+        self.assertEqual(c["pasta_efetiva"], os.path.realpath(os.path.expanduser("~")))  # pasta pessoal na 1ª vez
+        self.assertEqual(c["diretorios"], [])        # a pasta pessoal não vira diretório alvo indexado
+        st, again, _ = self.pedir("POST", "/v1/conversas/inicial", {})  # reabrir não acumula conversas vazias
+        self.assertEqual((st, again["id"]), (200, c["id"]))
+        self.claude.queue({"kind": "ok", "text": "Olá! O que vamos fazer?"})
+        t = self.turno(c["id"], "oi, o que você faz?", "ts1-1")  # nenhuma configuração, projeto ou pasta antes
+        self.assertEqual((t["estado"], t["tipo"], t["resposta"]), ("concluido", "consulta", "Olá! O que vamos fazer?"))
+        self.assertEqual(self.pedir("GET", "/v1/conversas/inicial")[0], 404)  # só POST
+        st, c2, _ = self.pedir("POST", "/v1/conversas/inicial", {})  # a usada não é reaproveitada
+        self.assertNotEqual(c2["id"], c["id"])
+        self.assertEqual(self.pedir("GET", "/v1/preferencias")[1]["regime_padrao"], "livre")
+
+
+class TS2Livre(BaseS):
+    def test_edicao_direta_testes_sem_aprovacao_e_desfazer(self):
+        self.sobe()
+        repo = repo_calc(self.dados)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo)})
+        self.assertEqual((st, c["regime"], c["sandbox"], c["pasta_efetiva"]), (201, "livre", False, str(repo)), c)
+        self.claude.queue(plano_edicao(), ESCRITA)
+        t = self.turno(c["id"], PEDIDO, "ts2-1")
+        self.assertEqual((t["tipo"], t["estado"]), ("agente", "concluido"), t)
+        self.assertEqual((repo / "src" / "util.py").read_text(), UTIL_DEPOIS)   # direto na pasta
+        self.assertEqual(self.pedir("GET", f"/v1/aprovacoes?todas=1")[1]["data"], [])  # nenhuma aprovação pedida
+        self.assertIsNone(self.pedir("GET", f"/v1/conversas/{c['id']}")[1]["worktree"])
+        term = t["trabalho"]["terminal"]
+        self.assertEqual((term[0]["onde"], term[0]["exit"]), ("pasta", 0), term)   # testes rodaram, passaram
+        self.assertIn("OK", term[0]["saida"])
+        art = self.pedir("GET", f"/v1/artefatos/{t['trabalho']['diffs'][0]}")[1]
+        self.assertIn("+def multiplica(a, b):", art["conteudo"])                  # diff visível depois
+        # "desfaz isso" (linguagem natural) restaura o ponto de retorno
+        d = self.turno(c["id"], "desfaz isso", "ts2-2")
+        self.assertEqual((d["tipo"], d["estado"]), ("comando", "concluido"), d)
+        self.assertIn("src/util.py", d["resposta"])
+        self.assertEqual((repo / "src" / "util.py").read_text(), UTIL_ANTES)
+        st, doc, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/desfazer", {"command_id": "ts2-d"})
+        self.assertEqual(st, 409)                                                # nada mais para desfazer
+        self.assertEqual(subprocess.run(["git", "diff", "--stat"], cwd=repo, capture_output=True,
+                                        text=True).stdout, "")                 # versionados como antes
+
+    def test_desfazer_cria_e_apaga_arquivo_novo_e_protege_mudanca_posterior(self):
+        self.sobe()
+        repo = repo_calc(self.dados)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo)})
+        self.claude.queue(plano({"tipo": "escrever", "descricao": "novo", "args": {"arquivos": ["NOTAS.md"]}}),
+                          {"kind": "ok", "text": json.dumps({"arquivos": [{"caminho": "NOTAS.md", "conteudo": "a\n"}]})})
+        t = self.turno(c["id"], "crie NOTAS.md", "n-1")
+        self.assertEqual(t["estado"], "concluido", t)
+        (repo / "NOTAS.md").write_text("editado pela pessoa\n")
+        st, doc, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/desfazer", {"command_id": "n-d1"})
+        self.assertEqual(st, 409)                                 # não sobrescreve edição feita depois
+        self.assertEqual((repo / "NOTAS.md").read_text(), "editado pela pessoa\n")
+        st, doc, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/desfazer", {"command_id": "n-d2", "forcar": True})
+        self.assertEqual((st, doc["arquivos"]), (200, ["NOTAS.md"]))
+        self.assertFalse((repo / "NOTAS.md").exists())            # não existia antes: some
+
+    def test_destrutivo_fora_da_pasta_pede_uma_confirmacao(self):
+        self.sobe()
+        repo = repo_calc(self.dados)
+        fora = self.dados / "fora"
+        (fora / "x").mkdir(parents=True)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo)})
+        self.claude.queue(plano({"tipo": "comando", "descricao": "limpar", "args": {"comando": ["rm", "-rf", str(fora)]}}))
+        st, t, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/turnos", {"command_id": "rm-1", "texto": "rode a limpeza"})
+        self.esperar(lambda: self.aprovacoes(c["id"]))
+        ap = self.aprovacoes(c["id"])[0]
+        self.assertEqual((ap["acao"], ap["duravel_permitido"]), ("comando_destrutivo", False))
+        self.assertTrue(fora.exists())                            # nada rodou antes da confirmação
+        self.assertEqual(self.pedir("POST", f"/v1/aprovacoes/{ap['id']}",
+                                    {"decisao": "recusar", "command_id": "rm-ap"})[0], 200)
+        self.estado_final(c["id"], t["id"], "concluido", "falhou")
+        self.assertTrue(fora.exists())
+        # dentro da pasta não pergunta
+        self.assertIsNone(alfred_atalhos.comando_destrutivo(["rm", "-rf", "build"], str(repo)))
+        self.assertIsNotNone(alfred_atalhos.comando_destrutivo(["sudo", "mkfs.ext4", "/dev/sda1"], str(repo)))
+        st, doc, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/terminal",
+                                {"comando": f"rm -rf {fora}", "command_id": "rm-t"})
+        self.assertEqual((st, doc["error"]["type"]), (409, "confirmation_required"))
+        self.assertTrue(fora.exists())
+
+
+class TS3Protegido(BaseS):
+    def test_mesma_edicao_exige_worktree_diff_aprovado_e_sandbox(self):
+        self.sobe()
+        fake = ArquivosSandbox()
+        self.ponte.harness_http().sandbox_factory = lambda cfg: fake
+        repo = repo_calc(self.dados)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo)})
+        st, c, _ = self.pedir("PUT", f"/v1/conversas/{c['id']}", {"regime": "protegido"})  # menu de Opções
+        self.assertEqual((c["regime"], c["modo"], c["sandbox"]), ("protegido", "worktree", True), c)
+        self.assertIn(("regime", "livre", "protegido", "opcoes"),
+                      [(a["campo"], a["de"], a["para"], a["origem"]) for a in c["ajustes"]])
+        self.claude.queue(plano_edicao(), ESCRITA)
+        st, t, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/turnos", {"command_id": "ts3-1", "texto": PEDIDO})
+        self.esperar(lambda: self.aprovacoes(c["id"]))
+        ap = self.aprovacoes(c["id"])[0]
+        self.assertEqual(ap["acao"], "plano")                       # aprovação inline do plano
+        self.pedir("POST", f"/v1/aprovacoes/{ap['id']}", {"decisao": "aprovar_uma_vez", "command_id": "ts3-ap1"})
+        self.esperar(lambda: [a for a in self.aprovacoes(c["id"]) if a["acao"] == "diff"])
+        diff = next(a for a in self.aprovacoes(c["id"]) if a["acao"] == "diff")
+        conv = self.pedir("GET", f"/v1/conversas/{c['id']}")[1]
+        self.assertTrue(conv["worktree"])                           # escrita só na worktree
+        self.assertEqual((repo / "src" / "util.py").read_text(), UTIL_ANTES)
+        self.assertIn("multiplica", Path(conv["worktree"], "src", "util.py").read_text())
+        self.assertEqual(fake.chamadas, [])                         # nada rodou antes do diff aprovado
+        self.pedir("POST", f"/v1/aprovacoes/{diff['id']}", {"decisao": "aprovar_uma_vez", "command_id": "ts3-ap2"})
+        fim = self.estado_final(c["id"], t["id"], "concluido", "falhou")
+        self.assertEqual(fim["estado"], "concluido", fim)
+        self.assertEqual(fake.chamadas, [[sys.executable, "-m", "unittest", "-q", "test_util"]])  # no sandbox
+        self.assertEqual(fim["trabalho"]["terminal"][0]["onde"], "sandbox")
+        self.assertEqual((repo / "src" / "util.py").read_text(), UTIL_ANTES)  # principal intacto
+
+
+class TS4Atalhos(BaseS):
+    def _par(self, textos, prefixo):
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(self.inicio)})
+        for i, txt in enumerate(textos):
+            t = self.turno(c["id"], txt, f"{prefixo}-{i}")
+            self.assertEqual((t["tipo"], t["estado"]), ("comando", "concluido"), t)
+        return self.pedir("GET", f"/v1/conversas/{c['id']}")[1]
+
+    def test_comandos_e_linguagem_natural_mesmo_efeito_registrado(self):
+        self.sobe()
+        pasta = self.dados / "outra"
+        pasta.mkdir()
+        self.inicio = self.dados / "inicio"
+        self.inicio.mkdir()
+        a = self._par([f"/pasta {pasta}", "/modelo local", "/sandbox on"], "cmd")
+        b = self._par([f"troca a pasta para {pasta}", "usa o modelo local", "liga o sandbox"], "nl")
+        for c in (a, b):
+            self.assertEqual((c["pasta_efetiva"], c["destino"], c["sandbox"]), (str(pasta), "local", True), c)
+        efeito = lambda c: [(x["campo"], x["para"]) for x in c["ajustes"]]  # noqa: E731
+        self.assertEqual(efeito(a), [("pasta", str(pasta)), ("destino", "local"), ("sandbox", "1")])
+        self.assertEqual(efeito(a), efeito(b))
+        self.assertEqual({x["origem"] for x in a["ajustes"]}, {"comando"})
+        self.assertEqual({x["origem"] for x in b["ajustes"]}, {"linguagem"})
+        # o mesmo efeito também pelo menu (Opções), registrado como tal
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(self.inicio)})
+        self.pedir("PUT", f"/v1/conversas/{c['id']}", {"pasta": str(pasta), "destino": "local", "sandbox": True})
+        c = self.pedir("GET", f"/v1/conversas/{c['id']}")[1]
+        self.assertEqual(sorted(efeito(c)), sorted(efeito(a)))
+        self.assertEqual({x["origem"] for x in c["ajustes"]}, {"opcoes"})
+        # pedidos de verdade não são sequestrados pelos atalhos
+        for txt in ("como eu ligo o sandbox no docker?", "explique o modo protegido", "use o claude para revisar"
+                    " este código e diga o que acha"):
+            self.assertIsNone(alfred_atalhos.interpretar(txt), txt)
+        self.assertEqual(alfred_atalhos.interpretar("muda para o modo protegido"), "/modo protegido")
+        self.assertEqual(alfred_atalhos.interpretar("transforma isso num projeto chamado Loja"), "/projeto Loja")
+
+    def test_virar_projeto_leva_memoria(self):
+        self.sobe()
+        repo = repo_calc(self.dados)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo)})
+        self.turno(c["id"], "/lembrar o cliente prefere tabelas", "vp-1")
+        t = self.turno(c["id"], "transforma isso num projeto chamado Calculadora", "vp-2")
+        self.assertEqual(t["estado"], "concluido", t)
+        c = self.pedir("GET", f"/v1/conversas/{c['id']}")[1]
+        proj = self.pedir("GET", f"/v1/projetos/{c['projeto_id']}")[1]
+        self.assertEqual((proj["nome"], proj["diretorios"][0]["caminho"]), ("Calculadora", str(repo)))
+        mem = self.pedir("GET", f"/v1/memoria?projeto={proj['id']}")[1]["data"]
+        self.assertTrue(any("tabelas" in m["texto"] for m in mem))
+
+
+class TS5Atualizacao(BaseS):
+    def test_v2_0_0_com_permissoes_atualiza_sem_perder_nada(self):
+        if not FIXTURE_V2.exists():
+            self.skipTest("fixture v2.0.0 ausente")
+        self.sobe()
+        self.ponte.fechar()  # troca o banco pelo de uma instalação 2.0.0 (dump gerado com o código da v2.0.0)
+        for suf in ("", "-wal", "-shm"):
+            if os.path.exists(self.db + suf):
+                os.remove(self.db + suf)
+        repo = repo_calc(self.dados, "loja")
+        con = sqlite3.connect(self.db)
+        con.executescript(FIXTURE_V2.read_text().replace("@@REPO@@", str(repo)))
+        con.execute("PRAGMA user_version=4")
+        con.commit()
+        con.close()
+        import alfred
+        self.ponte = alfred.Ponte(self.ponte.cfg)
+        alfred.Handler.ponte = self.ponte
+        self.addCleanup(self.ponte.fechar)
+        st, lista, _ = self.pedir("GET", "/v1/conversas?projeto=*")
+        self.assertEqual(st, 200, lista)
+        self.assertEqual(sqlite3.connect(self.db).execute("PRAGMA user_version").fetchone()[0],
+                         alfred_projetos.VERSAO_ESQUEMA)
+        backups = os.listdir(Path(self.db).parent / "backups")
+        self.assertTrue(any(b.startswith(f"antes-migracao-v{alfred_projetos.VERSAO_ESQUEMA}") for b in backups), backups)
+        antiga = next(c for c in lista["data"] if c["titulo"] == "Conversa da 2.0")
+        c = self.pedir("GET", f"/v1/conversas/{antiga['id']}")[1]
+        # modo, permissão e comportamento preservados: Protegido (worktree, diff aprovado, sandbox)
+        self.assertEqual((c["regime"], c["modo"], c["permissao"], c["sandbox"]),
+                         ("protegido", "worktree", "agente", True), c)
+        self.assertEqual([t["pedido"] for t in c["turnos"]], ["/lembrar o cliente usa PIX"])
+        proj = self.pedir("GET", f"/v1/projetos/{c['projeto_id']}")[1]
+        self.assertEqual((proj["permissoes"]["iniciar_esteira"], proj["permissoes"]["executar_sandbox"]),
+                         ("negar", "auto"))
+        mem = self.pedir("GET", f"/v1/memoria?projeto={proj['id']}")[1]["data"]
+        self.assertTrue(any("PIX" in m["texto"] for m in mem))
+        ef = self.pedir("GET", f"/v1/conversas/{c['id']}/permissoes")[1]["efetivas"]
+        self.assertEqual((ef["iniciar_esteira"], ef["escrever_worktree"]), ("negar", "perguntar"))
+        # aviso único e dispensável; conversa nova já nasce Livre (negar do projeto continua valendo)
+        dicas = self.pedir("GET", f"/v1/conversas/{c['id']}/dicas")[1]["data"]
+        self.assertEqual([d["id"] for d in dicas if d.get("aviso")], ["aviso_regime"])
+        self.pedir("POST", "/v1/dicas/aviso_regime", {"acao": "dispensar"})
+        self.assertEqual(self.pedir("GET", f"/v1/conversas/{c['id']}/dicas")[1]["data"], [])
+        st, nova, _ = self.pedir("POST", "/v1/conversas", {"projeto_id": proj["id"]})
+        self.assertEqual(nova["regime"], "livre")
+        ef = self.pedir("GET", f"/v1/conversas/{nova['id']}/permissoes")[1]["efetivas"]
+        self.assertEqual((ef["iniciar_esteira"], ef["escrever_worktree"]), ("negar", "auto"))
+
+
+class TS6SoftRefuse(BaseS):
+    def test_soft_refuse_saidas_inline_no_mesmo_fio(self):
+        self.sobe(max_calls=5)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {})
+        self.turno(c["id"], "/lembrar o codinome do projeto é Zeta", "sr-0")
+        evasiva = "Desculpe, mas não posso ajudar com esse tipo de pedido. Posso falar de outra coisa?"
+        self.claude.queue({"kind": "ok", "text": evasiva})
+        t = self.turno(c["id"], "resuma o projeto Zeta em uma frase", "sr-1")
+        rec = t["trabalho"]["recusa"]
+        # incerta (sem classificador semântico): a resposta aparece e a conversa não trava
+        self.assertEqual((t["estado"], rec["tipo"]), ("concluido", "incerta"), t)
+        self.assertIn("não posso ajudar", t["resposta"])
+        self.assertTrue(rec["explicacao"])
+        self.assertIn("ollama-qwen", [a["target_id"] for a in t["trabalho"]["decisao"]["alvos"]])
+        self.ollama.enqueue({"text": "Zeta é o projeto de pagamentos."})
+        st, filho, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/turnos/{t['id']}/decisao", {"acao": "local"})
+        self.assertEqual((st, filho["estado"], filho["pai"], filho["destino"]), (200, "concluido", t["id"], "local"), filho)
+        self.assertEqual(filho["resposta"], "Zeta é o projeto de pagamentos.")
+        corpo = json.dumps(self.ollama.chat_calls()[-1]["body"], ensure_ascii=False)
+        self.assertIn("Zeta", corpo)                                        # contexto preservado
+        pai = self.pedir("GET", f"/v1/conversas/{c['id']}/turnos/{t['id']}")[1]
+        self.assertEqual(pai["trabalho"]["decisao_tomada"], {"acao": "local", "alvo": "ollama-qwen", "recusa": "incerta",
+                                                             "filho": filho["id"]})
+        orc = self.pedir("GET", "/v1/harness/orcamento?conversa=" + c["id"])[1]
+        self.assertEqual(orc["chamadas"]["usadas"], 2, orc)                 # mesmo saldo da conversa
+        mem = self.pedir("GET", f"/v1/memoria?conversa={c['id']}&tipo=decisao")[1]["data"]
+        self.assertTrue(any("incerta" in m["texto"] and "local" in m["texto"] for m in mem))
+        conv = self.pedir("GET", f"/v1/conversas/{c['id']}")[1]
+        self.assertEqual([x["n"] for x in conv["turnos"]], [1, 2, 3])       # o filho entra no mesmo fio
+        st, doc, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/turnos/{t['id']}/decisao", {"acao": "local"})
+        self.assertEqual(st, 409)                                           # decisão tomada uma vez só
+
+    def test_recusa_direta_no_livre_troca_e_reformula_sem_sair_da_conversa(self):
+        self.sobe(max_calls=6)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {})
+        self.claude.queue({"kind": "hard_refusal"})
+        t = self.turno(c["id"], "pergunta que o claude recusa", "hr-1")
+        self.assertEqual((t["estado"], t["trabalho"]["recusa"]["tipo"]), ("aguardando_decisao", "direta"), t)
+        self.codex.queue({"kind": "ok", "text": "resposta do codex"})
+        # Livre: Claude/Codex no automático, a troca não pede confirmação extra
+        st, filho, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/turnos/{t['id']}/decisao",
+                                  {"acao": "trocar", "alvo": "codex"})
+        self.assertEqual((st, filho["resposta"], filho["pai"]), (200, "resposta do codex", t["id"]), filho)
+        self.claude.queue({"kind": "hard_refusal"}, {"kind": "ok", "text": "respondido depois de reformular"})
+        t2 = self.turno(c["id"], "outra pergunta recusada", "hr-2")
+        st, pai, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/turnos/{t2['id']}/decisao", {"acao": "reformular"})
+        self.assertEqual(st, 200, pai)
+        fid = pai["trabalho"]["decisao_tomada"]["filho"]
+        fim = self.esperar_turno(c["id"], fid)
+        self.assertEqual((fim["estado"], fim["resposta"], fim["pai"]), ("concluido", "respondido depois de reformular",
+                                                                         t2["id"]))
+        self.assertIn("outra pergunta recusada", self.claude.calls()[-1]["stdin"])
+        self.assertIn("Reenviado pelo Alfred", self.claude.calls()[-1]["stdin"])
+
+
+class Lacuna19EstadoLocal(BaseS):
+    def test_healthz_e_fallback_concordam(self):
+        # O fake (como servidores compatíveis) responde /api/tags mas não /api/version: antes o /healthz dizia
+        # "indisponível" enquanto o fallback (que usa /api/tags) dizia "disponível".
+        self.sobe()
+        cfg_url = self.ollama.url
+        self.ponte.cfg.ollama = cfg_url
+        st, saude, _ = self.pedir("GET", "/healthz")
+        st, prov, _ = self.pedir("GET", "/v1/harness/provedores")
+        self.assertEqual(prov["local"], {"disponivel": True, "modelos": ["qwen2.5:7b"], "motivo": None})
+        self.assertNotEqual(saude["ollama"], "indisponível")
+        self.assertIn("no ar", saude["ollama"])
+        self.ollama.close()                                  # fora do ar: os dois dizem a mesma coisa
+        st, saude, _ = self.pedir("GET", "/healthz")
+        st, prov, _ = self.pedir("GET", "/v1/harness/provedores")
+        self.assertEqual((saude["ollama"], prov["local"]["disponivel"]), ("indisponível", False))
+        self.assertTrue(prov["local"]["motivo"])
+
+
+class Lacuna13Reservas(BaseS):
+    def test_reserva_persistida_sobrevive_ao_reinicio_e_expira(self):
+        self.sobe()
+        alfred_conv = __import__("alfred_conversas")
+        alfred_conv.montar(self.ponte, self.ponte.log)
+        ag = self.ponte.executor.agente
+        ag.reservar("pasta", "/x", "plano:pl-1")
+        with self.assertRaises(alfred_projetos.Erro):
+            ag.reservar("pasta", "/x", "plano:pl-2")         # outro dono: conflito, nada executa em dobro
+        import alfred
+        cfg = self.ponte.cfg
+        self.ponte.fechar()
+        self.ponte = alfred.Ponte(cfg)                         # "reinício"
+        alfred.Handler.ponte = self.ponte
+        self.addCleanup(self.ponte.fechar)
+        alfred_conv.montar(self.ponte, self.ponte.log)
+        ag2 = self.ponte.executor.agente
+        self.assertEqual([(r["alvo"], r["dono"]) for r in ag2.reservas_ativas()], [("/x", "plano:pl-1")])
+        with self.assertRaises(alfred_projetos.Erro):
+            ag2.reservar("pasta", "/x", "plano:pl-2")
+        ag2.reservar("pasta", "/x", "plano:pl-1")              # o plano retomado (mesmo dono) continua
+        st, r, _ = self.pedir("GET", "/v1/agente/reservas")
+        self.assertEqual([x["dono"] for x in r["data"]], ["plano:pl-1"])
+        ag2.reservar("pasta", "/y", "plano:pl-3", ttl=-1)      # vencida: não segura ninguém
+        ag2.reservar("pasta", "/y", "plano:pl-4")
+        ag2.liberar("pasta", "/x", "plano:pl-1")
+        self.assertEqual([x["alvo"] for x in ag2.reservas_ativas()], ["/y"])
+
+    def test_tickets_da_api_nao_sao_reexecutados_no_reinicio(self):
+        # Tickets (/v1/jobs) ficam só na memória de propósito: o processo que os produzia morre junto. Depois de
+        # reiniciar, o id antigo responde 404 e nada é executado de novo; turnos é que retomam (TC7).
+        self.sobe()
+        import alfred
+        jobs = self.ponte.jobs if hasattr(self.ponte, "jobs") else None
+        self.assertEqual(self.pedir("GET", "/v1/jobs")[1]["data"], [])
+        cfg = self.ponte.cfg
+        self.ponte.fechar()
+        self.ponte = alfred.Ponte(cfg)
+        alfred.Handler.ponte = self.ponte
+        self.addCleanup(self.ponte.fechar)
+        self.assertEqual(self.pedir("GET", "/v1/jobs/0123456789abcdef")[0], 404)
+        self.assertEqual(len(self.claude.calls()), 0)
+        del jobs
+
+
+class Lacuna17ExpurgoComandos(BaseS):
+    def test_expurgo_por_idade(self):
+        self.sobe()
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"command_id": "velho-1"})
+        st, c2, _ = self.pedir("POST", "/v1/conversas", {"command_id": "novo-1"})
+        db = sqlite3.connect(self.db)
+        db.execute("UPDATE comandos SET criado=? WHERE id='velho-1'", (time.time() - 31 * 86400,))
+        db.commit()
+        e = self.ponte.estudio
+        self.assertEqual(e.expurgar_comandos(), 1)
+        ids = {r[0] for r in sqlite3.connect(self.db).execute("SELECT id FROM comandos")}
+        self.assertIn("novo-1", ids)
+        self.assertNotIn("velho-1", ids)
+        st, again, _ = self.pedir("POST", "/v1/conversas", {"command_id": "novo-1"})   # recente: idempotente
+        self.assertEqual(again["id"], c2["id"])
+
+
+if __name__ == "__main__":
+    unittest.main()

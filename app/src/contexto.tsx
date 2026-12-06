@@ -28,23 +28,33 @@ type Ctx = {
   irPara: (t: string, params?: Record<string, any>) => void;
   params: Record<string, any>;
   aviso: (texto: string, tipo?: "ok" | "erro") => void;
+  opcoes: boolean;
+  abrirOpcoes: (v: boolean) => void;
   avisos: { id: number; texto: string; tipo: string }[];
 };
 
 const Contexto = createContext<Ctx | null>(null);
 export const useAlfred = () => useContext(Contexto)!;
 
-export function degradacoes(prov: any, val: any, app: EstadoApp | null, cfg: any): Degradacao[] {
+/** Lacuna 19: UMA fonte para "modelo local disponível" (os runtimes que o harness usa no fallback). */
+export function estadoLocal(prov: any): { disponivel: boolean; modelos: string[]; motivo: string | null; conhecido: boolean } {
+  if (!prov) return { disponivel: false, modelos: [], motivo: "verificando…", conhecido: false };
+  if (prov.local) return { ...prov.local, conhecido: true };
+  const runtimes = prov.runtimes ?? [];
+  const modelos = runtimes.filter((r: any) => r.disponivel).flatMap((r: any) => (r.modelos ?? []).filter((m: any) => !m.remoto).map((m: any) => m.model_id));
+  return { disponivel: modelos.length > 0, modelos, conhecido: true,
+    motivo: modelos.length ? null : runtimes.length ? "runtime local fora do ar ou sem modelo local baixado" : "nenhum runtime local configurado" };
+}
+
+export function degradacoes(prov: any, val: any, app: EstadoApp | null, _cfg: any): Degradacao[] {
   const d: Degradacao[] = [];
   if (app && app.sidecar.fase !== "rodando") {
     d.push({ id: "sidecar", texto: `Serviço local ${app.sidecar.fase}${app.sidecar.erro ? `: ${app.sidecar.erro}` : ""}`, tela: "diagnostico" });
     return d;
   }
   if (prov) {
-    const runtimes = prov.runtimes ?? [];
-    const locais = runtimes.filter((r: any) => r.disponivel).flatMap((r: any) => (r.modelos ?? []).filter((m: any) => !m.remoto));
-    if (!runtimes.length) d.push({ id: "runtime", texto: "Nenhum runtime local configurado: fallback e reparo locais indisponíveis", tela: "modelos" });
-    else if (!locais.length) d.push({ id: "runtime", texto: "Runtime local fora do ar ou sem modelo local: fallback e reparo locais indisponíveis", tela: "modelos" });
+    const local = estadoLocal(prov);
+    if (!local.disponivel) d.push({ id: "runtime", texto: `Modelo local indisponível (${local.motivo}): fallback e reparo locais desligados`, tela: "modelos" });
     const clis = prov.clis ?? {};
     for (const nome of ["claude", "codex"]) {
       const c = clis[nome];
@@ -55,7 +65,6 @@ export function degradacoes(prov: any, val: any, app: EstadoApp | null, cfg: any
   if (val?.sandbox && !val.sandbox.disponivel) {
     d.push({ id: "sandbox", texto: `Sandbox indisponível (${val.sandbox.engine ?? "sem engine"} / ${val.sandbox.imagem}): saídas ficam sem prova funcional`, tela: "validadores" });
   }
-  if (cfg?.app?.orcamento_pulado) d.push({ id: "teto", texto: "Sem teto de orçamento diário (onboarding pulado)", tela: "custos" });
   return d;
 }
 
@@ -77,9 +86,10 @@ export function ProvedorAlfred({ children }: { children: ReactNode }) {
     t === "claro" || t === "escuro" ? t : (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "escuro" : "claro");
   const [tema, setTema] = useState<"claro" | "escuro">(resolverTema(escolhaTema()));
   const [eventos, setEventos] = useState<Ctx["eventos"]>([]);
-  const [tela, setTela] = useState("projetos");
+  const [tela, setTela] = useState("inicio");
   const [params, setParams] = useState<Record<string, any>>({});
   const [avisos, setAvisos] = useState<Ctx["avisos"]>([]);
+  const [opcoes, abrirOpcoes] = useState(false);
   const seq = useRef(0);
   const rodando = useRef(false);
 
@@ -157,7 +167,7 @@ export function ProvedorAlfred({ children }: { children: ReactNode }) {
       ponte().aoEvento((e) => {
         setEventos((ev) => [...ev.slice(-99), { ...e, em: Date.now() }]);
         if (e.tipo === "config_alterada" || e.tipo === "sidecar_reiniciado") recarregar();
-        else if (["turno", "aprovacao", "indice", "passo", "artefato", "supervisao"].includes(e.tipo)) recarregarLateral();
+        else if (["turno", "aprovacao", "indice", "passo", "artefato", "supervisao", "ajuste"].includes(e.tipo)) recarregarLateral();
         else leve();
       }),
       ponte().aoSidecar((s) => {
@@ -184,7 +194,7 @@ export function ProvedorAlfred({ children }: { children: ReactNode }) {
     <Contexto.Provider value={{
       app, saude, config, provedores, validadores, diario, decisoes, jobs, eventos, recarregar, tela, irPara, params,
       projetos, conversas, aprovacoes, turnosAtivos, tema, definirTema, recarregarLateral,
-      aviso, avisos, degradacoes: degradacoes(provedores, validadores, app, config),
+      aviso, avisos, degradacoes: degradacoes(provedores, validadores, app, config), opcoes, abrirOpcoes,
     }}>
       {children}
     </Contexto.Provider>

@@ -1,16 +1,20 @@
-// Conversa estilo Codex (layout v3): fio central limpo, trabalho do turno recolhível, aprovações e
-// decisão de recusa inline, composer com diretórios/anexos/preset/modelo/permissão e selo de envio
-// externo; painel direito com Contexto, Diff, Arquivos e Terminal. Sem UI otimista: a mensagem só
-// aparece depois que o serviço local confirma o turno.
+// Conversa (Fase S): abre pronta para pedir. Fio central limpo, trabalho recolhível (arquivos, diff,
+// saída de comandos), alterações com "Desfazer", recusa resolvida inline (modelo local, trocar,
+// reformular, manter), dicas dispensáveis. Pasta, modo e Opções no topo; Detalhes (contexto, diff,
+// arquivos, terminal) fechado por padrão. Sem UI otimista: a mensagem só aparece depois que o
+// serviço local confirma o turno.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ErroApi, fmtCusto, fmtDur, novoId, ponte } from "../api";
 import { Carregando, Erro, Faixa, Logo, Modal, Selo, Vazio } from "../componentes";
 import { useAlfred } from "../contexto";
+import Opcoes, { MODELOS, REGIMES } from "./Opcoes";
 
 type Dir = { caminho: string; papel: string; globs: string[]; indexar: boolean; origem?: string; incluido?: boolean };
 const PAPEIS: Record<string, string> = { trabalho: "Trabalho (principal)", leitura: "Leitura", referencia: "Referência" };
-const COMANDOS: [string, string][] = [["/lembrar", "grava um fato na memória"], ["/decisao", "grava uma decisão"],
-  ["/esquecer", "apaga uma memória pelo número"], ["/memoria", "lista a memória"], ["/handoff", "resumo para continuar depois"]];
+const COMANDOS: [string, string][] = [["/pasta", "troca a pasta"], ["/modelo", "auto|claude|codex|local"], ["/modo", "livre|equilibrado|protegido"],
+  ["/sandbox", "on|off"], ["/desfazer", "volta a última edição"], ["/skills", "on|off"], ["/rag", "on|off"], ["/supervisora", "on|off [juiz]"],
+  ["/projeto", "vira projeto"], ["/custo", "gasto e teto"], ["/lembrar", "grava um fato"], ["/decisao", "grava uma decisão"], ["/memoria", "lista a memória"], ["/handoff", "resumo"]];
+const SUGESTOES = ["Explique o que tem nesta pasta", "Rode os testes e me diga o que falhou", "Crie um README para este projeto", "Revise o último commit e aponte riscos"];
 
 export function Diretorios({ itens, salvar, comOrigem = true }: { itens: Dir[]; salvar: (d: Dir[]) => Promise<void> | void; comOrigem?: boolean }) {
   const [lista, setLista] = useState<Dir[]>(itens);
@@ -71,7 +75,10 @@ function Trabalho({ t }: { t: any }) {
         {w.contexto && <div>Contexto: {w.contexto.itens} item(ns), {w.contexto.omitidos} omitido(s), {w.contexto.tokens}/{w.contexto.orcamento} tokens · busca {w.contexto.busca ?? "fts5"}</div>}
         {(w.arquivos_lidos ?? []).length > 0 && <div>Arquivos lidos: {(w.arquivos_lidos ?? []).map((a: string) => <span key={a} className="chip">{a}</span>)}</div>}
         {(w.arquivos_editados ?? []).length > 0 && <div>Editados: {(w.arquivos_editados ?? []).map((a: string) => <span key={a} className="chip">{a}</span>)}</div>}
-        {(w.comandos ?? []).length > 0 && <div>Comandos (sandbox, sem rede): {(w.comandos ?? []).map((a: string, i: number) => <code key={i} className="chip">{a}</code>)}</div>}
+        {(w.terminal ?? []).map((x: any, i: number) => (
+          <details key={i} className="saida-cmd"><summary><code>$ {x.comando}</code> <span className="nota">exit {x.exit ?? "?"} · {x.onde === "sandbox" ? "sandbox, sem rede" : "na pasta"}</span></summary>
+            <pre className="terminal-saida">{x.saida || "(sem saída)"}</pre></details>))}
+        {!(w.terminal ?? []).length && (w.comandos ?? []).length > 0 && <div>Comandos: {(w.comandos ?? []).map((a: string, i: number) => <code key={i} className="chip">{a}</code>)}</div>}
         {w.fonte && <div>Fonte: {w.fonte}{w.modelo ? ` · ${w.modelo}` : ""} · {w.tentativas ?? 0} tentativa(s){w.reparo ? " · reparo local" : ""} · validação {w.validacao}</div>}
         {(w.fases ?? []).length > 0 && <div>Fases: {(w.fases ?? []).map((f: any, i: number) => <span key={i} className="chip">{f.etapa ?? f.n}: {f.resultado ?? f.status} ({f.fonte})</span>)}</div>}
         {w.sandbox && !Array.isArray(w.sandbox) && <div>Sandbox: {w.sandbox.estado}</div>}
@@ -82,43 +89,94 @@ function Trabalho({ t }: { t: any }) {
   );
 }
 
-function Decisao({ cid, t, recarregar }: { cid: string; t: any; recarregar: () => void }) {
+function Recusa({ cid, t, recarregar, regime }: { cid: string; t: any; recarregar: () => void; regime: string }) {
   const d = t.trabalho?.decisao ?? {};
-  const [alvo, setAlvo] = useState("");
+  const r = t.trabalho?.recusa ?? { tipo: "direta", explicacao: "O provedor recusou o pedido." };
+  const alvos: any[] = d.alvos ?? [];
+  const local = alvos.find((a) => !a.envio_externo);
+  const outros = alvos.filter((a) => a.envio_externo);
+  const [alvo, setAlvo] = useState(outros[0]?.target_id ?? "");
   const [conf, setConf] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState(false);
-  const info = (d.alvos ?? []).find((a: any) => a.target_id === alvo);
-  const enviar = async (action: string) => {
+  const confirmar = regime !== "livre";
+  const info = outros.find((a) => a.target_id === alvo);
+  const enviar = async (acao: string) => {
     setErro(null); setOcupado(true);
-    try {
-      await api.post(`/v1/conversas/${cid}/turnos/${t.id}/decisao`, { action, selected_target: action === "consult_other" ? alvo : undefined, confirmar_envio_externo: conf });
-      recarregar();
-    } catch (e) { setErro((e as ErroApi).message); } finally { setOcupado(false); }
+    try { await api.post(`/v1/conversas/${cid}/turnos/${t.id}/decisao`, { acao, alvo: acao === "trocar" ? alvo : undefined, confirmar_envio_externo: conf }); recarregar(); }
+    catch (e) { setErro((e as ErroApi).message); } finally { setOcupado(false); }
   };
-  return (
-    <div className="cartao-acao" data-testid="decisao-inline">
-      <b>O provedor recusou este pedido.</b>
-      {d.recusa && <span className="nota">{d.recusa}</span>}
-      <span className="nota">Nada foi reenviado. Escolha: encerrar, reformular, ou consultar outra IA (uma chamada, no mesmo saldo da conversa).</span>
-      <div className="acoes">
-        {(d.alvos ?? []).map((a: any) => (
-          <label key={a.target_id} className="opcao" style={{ margin: 0 }}>
-            <input type="radio" name={`alvo-${t.id}`} checked={alvo === a.target_id} onChange={() => { setAlvo(a.target_id); setConf(false); }} data-testid={`alvo-inline-${a.target_id}`} />
-            {a.rotulo ?? a.target_id} {a.envio_externo ? <Selo tipo="aviso">envia para fora</Selo> : <Selo>local</Selo>}
-          </label>
-        ))}
-      </div>
-      {info?.envio_externo && <label className="opcao confirmar"><input type="checkbox" checked={conf} onChange={(e) => setConf(e.target.checked)} data-testid="confirmar-externo" />
-        Confirmo enviar este pedido para {info.provedor ?? info.target_id} (fora da máquina; custo {info.custo_usd == null ? "desconhecido" : fmtCusto(info.custo_usd)}).</label>}
-      <div className="acoes">
-        <button className="sec" onClick={() => enviar("stop")} disabled={ocupado} data-testid="decidir-encerrar">Encerrar</button>
-        <button className="sec" onClick={() => enviar("rephrase")} disabled={ocupado}>Reformular</button>
-        <button onClick={() => enviar("consult_other")} disabled={ocupado || !alvo || (info?.envio_externo && !conf)} data-testid="decidir-consultar">Consultar outra IA</button>
-      </div>
+  if (t.trabalho?.decisao_tomada) return null;
+  if (r.tipo === "incerta") return (
+    <div className="recusa-discreta" data-testid="recusa-incerta">
+      <span className="nota">{r.explicacao}</span>
+      <span className="acoes">
+        {local && <button className="link" onClick={() => enviar("local")} disabled={ocupado} data-testid="recusa-local">responder com modelo local</button>}
+        {outros.length > 0 && !confirmar && <button className="link" onClick={() => enviar("trocar")} disabled={ocupado || !alvo}>trocar para {info?.rotulo ?? alvo}</button>}
+        <button className="link" onClick={() => enviar("reformular")} disabled={ocupado}>reformular</button>
+      </span>
       <Erro erro={erro} />
     </div>
   );
+  return (
+    <div className="cartao-acao" data-testid="decisao-inline">
+      <b>{r.explicacao}</b>
+      {d.recusa && <span className="nota citacao">{d.recusa}</span>}
+      <span className="nota">Nada foi reenviado. Escolha uma saída — ela responde aqui mesmo, com o mesmo contexto e no mesmo saldo.</span>
+      <div className="acoes">
+        <button className={regime === "livre" ? "" : "sec"} onClick={() => enviar("local")} disabled={ocupado || !local} data-testid="recusa-local"
+          title={local ? `${local.rotulo} (nada sai da máquina)` : "nenhum modelo local disponível"}>Responder com modelo local</button>
+        {outros.length > 0 && <span className="acoes" style={{ gap: 4 }}>
+          <select value={alvo} onChange={(e) => { setAlvo(e.target.value); setConf(false); }} aria-label="Outro modelo" data-testid="recusa-alvo">
+            {outros.map((a) => <option key={a.target_id} value={a.target_id}>{a.rotulo ?? a.target_id}</option>)}</select>
+          <button className="sec" onClick={() => enviar("trocar")} disabled={ocupado || !alvo || (confirmar && !conf)} data-testid="recusa-trocar">Trocar e reenviar</button></span>}
+        <button className="sec" onClick={() => enviar("reformular")} disabled={ocupado} data-testid="recusa-reformular">Reformular</button>
+        <button className="fantasma" onClick={() => enviar("manter")} disabled={ocupado} data-testid="recusa-manter">Manter assim</button>
+      </div>
+      {confirmar && info && <label className="opcao confirmar"><input type="checkbox" checked={conf} onChange={(e) => setConf(e.target.checked)} data-testid="confirmar-externo" />
+        Confirmo enviar para {info.provedor ?? info.target_id} (fora da máquina; custo {info.custo_usd == null ? "desconhecido" : fmtCusto(info.custo_usd)}).</label>}
+      <Erro erro={erro} />
+    </div>
+  );
+}
+
+function Alteracoes({ cid, t, recarregar }: { cid: string; t: any; recarregar: () => void }) {
+  const { aviso } = useAlfred();
+  const [ver, setVer] = useState<any>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  const w = t.trabalho ?? {};
+  const direto = (w.pontos ?? []).length > 0;
+  const desfazer = async (forcar = false) => {
+    setErro(null);
+    try { const r = await api.post(`/v1/conversas/${cid}/desfazer`, { command_id: novoId("desf"), forcar }); aviso(`Desfeito: ${r.arquivos.join(", ")}`); recarregar(); }
+    catch (e) { setErro((e as ErroApi).message); }
+  };
+  return (
+    <div className="cartao-acao alteracoes" data-testid="cartao-diff">
+      <div><b>{direto ? "Alterou na pasta" : "Alterações na worktree"}</b> <span className="nota">{(w.arquivos_editados ?? []).join(", ")}</span></div>
+      <div className="acoes">
+        {(w.diffs ?? []).map((a: string) => <button key={a} className="sec pequeno" onClick={async () => setVer(await api.get(`/v1/artefatos/${a}`))}>Ver diff</button>)}
+        {direto && <button className="sec pequeno" onClick={() => desfazer()} data-testid="desfazer">Desfazer</button>}
+        {erro && direto && /mudaram depois/.test(erro) && <button className="perigo pequeno" onClick={() => desfazer(true)}>Desfazer mesmo assim</button>}
+      </div>
+      <Erro erro={erro} />
+      <Modal titulo={ver?.nome ?? "diff"} aberto={!!ver} fechar={() => setVer(null)}>{ver && <pre className="diff">{linhasDiff(ver.conteudo)}</pre>}</Modal>
+    </div>
+  );
+}
+
+function Dicas({ itens, cid, recarregar, aplicar }: { itens: any[]; cid: string; recarregar: () => void; aplicar: (d: any) => void }) {
+  const marcar = async (id: string, acao: string) => { try { await api.post(`/v1/dicas/${id}`, { acao }); } finally { recarregar(); } };
+  if (!itens.length) return null;
+  return <>{itens.map((d) => (
+    <div key={d.id} className={`dica ${d.aviso ? "dica-aviso" : ""}`} data-testid={`dica-${d.id}`}>
+      <span>{d.texto}</span>
+      <span className="acoes">
+        {d.acao && <button className="sec pequeno" onClick={async () => { await marcar(d.id, "aceitar"); aplicar(d.acao); }} data-testid={`dica-aceitar-${d.id}`}>{d.acao.rotulo}</button>}
+        <button className="fantasma pequeno" onClick={() => marcar(d.id, d.aviso ? "dispensar" : "recusar")} data-testid={`dica-dispensar-${d.id}`} aria-label="Dispensar">{d.aviso ? "Entendi" : "Agora não"}</button>
+      </span>
+      <span hidden>{cid}</span>
+    </div>))}</>;
 }
 
 function Aprovacao({ ap, recarregar, abrirDiff }: { ap: any; recarregar: () => void; abrirDiff: () => void }) {
@@ -314,7 +372,7 @@ function PainelDiff({ conv, recarregar }: { conv: any; recarregar: () => void })
     setErro(null);
     try { await api.post(`/v1/conversas/${conv.id}/diff/${rota}`, corpo); recarregar(); } catch (e) { setErro((e as ErroApi).message); }
   };
-  if (conv.modo !== "worktree") return <div className="painel-corpo"><Faixa tipo="info">Conversa em modo Local: o agente não escreve; diffs só em conversas Worktree.</Faixa></div>;
+  if (conv.modo !== "worktree") return <div className="painel-corpo"><Faixa tipo="info">{conv.regime === "protegido" ? "Modo Protegido sem repositório git: o agente não escreve (worktree exige git)." : "As alterações vão direto na pasta: veja o diff e desfaça pelo cartão de cada turno. A worktree só existe no modo Protegido."}</Faixa></div>;
   if (!d) return <div className="painel-corpo"><Carregando /></div>;
   if (!d.worktree) return <div className="painel-corpo"><p className="nota">A worktree é criada no primeiro passo de escrita aprovado do agente.</p></div>;
   return (
@@ -371,11 +429,18 @@ function PainelTerminal({ conv }: { conv: any }) {
   const rodar = async () => {
     setErro(null); setOcupado(true);
     try { const r = await api.post(`/v1/conversas/${conv.id}/terminal`, { comando: cmd, command_id: novoId("term") }); setSaidas((s) => [...s, { cmd, ...r }]); setCmd(""); }
-    catch (e) { setErro((e as ErroApi).message); } finally { setOcupado(false); }
+    catch (e) {
+      const err = e as ErroApi;
+      if (err.tipo === "confirmation_required" && window.confirm(`${err.message}\n\nRodar mesmo assim?`)) {
+        try { const r = await api.post(`/v1/conversas/${conv.id}/terminal`, { comando: cmd, command_id: novoId("term"), confirmar: true }); setSaidas((s) => [...s, { cmd, ...r }]); setCmd(""); }
+        catch (e2) { setErro((e2 as ErroApi).message); }
+      } else setErro(err.message);
+    } finally { setOcupado(false); }
   };
   return (
     <div className="painel-corpo" data-testid="painel-terminal">
-      <p className="nota">Roda no sandbox (rede desligada, sem privilégio) com uma cópia do diretório principal{conv.worktree ? " (worktree)" : ""}. Nada roda no seu sistema.</p>
+      {conv.sandbox ? <p className="nota">Roda no sandbox (rede desligada, sem privilégio) com uma cópia da pasta{conv.worktree ? " (worktree)" : ""}. Nada roda no seu sistema.</p>
+        : <p className="nota">Roda direto na pasta {conv.pasta_efetiva}. Comando destrutivo fora dela pede confirmação. Ligue o sandbox em Opções para isolar.</p>}
       {saidas.map((s, i) => <div key={i} className="terminal-saida">$ {s.cmd}{"\n"}{s.stdout}{s.stderr}{"\n"}[exit {s.exit_code}{s.timeout ? ", tempo esgotado" : ""}]</div>)}
       <div className="acoes"><input style={{ flex: 1 }} value={cmd} onChange={(e) => setCmd(e.target.value)} onKeyDown={(e) => e.key === "Enter" && cmd.trim() && rodar()} placeholder="python -m unittest" />
         <button className="pequeno" onClick={rodar} disabled={!cmd.trim() || ocupado}>Rodar</button></div>
@@ -385,78 +450,98 @@ function PainelTerminal({ conv }: { conv: any }) {
 }
 
 export default function Conversa() {
-  const { params, config, eventos, aviso, recarregarLateral, projetos, irPara } = useAlfred();
+  const { params, config, eventos, aviso, recarregarLateral, projetos, irPara, opcoes, abrirOpcoes, provedores } = useAlfred();
   const cid = params.id as string;
   const [conv, setConv] = useState<any>(null);
   const [aprovs, setAprovs] = useState<any[]>([]);
+  const [dicas, setDicas] = useState<any[]>([]);
   const [erro, setErro] = useState<string | null>(null);
   const [texto, setTexto] = useState("");
   const [anexos, setAnexos] = useState<string[]>([]);
-  const [presets, setPresets] = useState<any[]>([]);
-  const [preset, setPreset] = useState("");
-  const [destino, setDestino] = useState("auto");
-  const [permissao, setPermissao] = useState("perguntar");
   const [aba, setAba] = useState("contexto");
+  const [detalhes, setDetalhes] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [handoff, setHandoff] = useState<string | null>(null);
   const [supervisionar, setSupervisionar] = useState(false);
   const fim = useRef<HTMLDivElement>(null);
+  const caixa = useRef<HTMLTextAreaElement>(null);
   const carregar = useCallback(async () => {
     try {
       const [c, a] = await Promise.all([api.get(`/v1/conversas/${cid}`), api.get(`/v1/conversas/${cid}/aprovacoes`)]);
       setConv(c); setAprovs(a.data);
+      api.get(`/v1/conversas/${cid}/dicas`).then((d) => setDicas(d.data ?? [])).catch(() => setDicas([]));
     } catch (e) { setErro((e as ErroApi).message); }
   }, [cid]);
-  useEffect(() => { carregar(); api.get("/v1/harness/presets").then((r) => setPresets(r.data ?? [])).catch(() => null); }, [carregar]);
-  useEffect(() => { if (conv) { setDestino(conv.destino ?? "auto"); setPermissao(conv.permissao ?? "perguntar"); setPreset(conv.preset ?? ""); } }, [conv?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { carregar(); }, [carregar]);
   useEffect(() => { carregar(); }, [eventos.length, carregar]);
+  useEffect(() => { caixa.current?.focus(); }, [cid]);
   const executando = conv?.turnos?.some((t: any) => t.estado === "executando");
   useEffect(() => { if (!executando) return; const t = setInterval(carregar, 1200); return () => clearInterval(t); }, [executando, carregar]);
   useEffect(() => { fim.current?.scrollIntoView({ block: "end" }); }, [conv?.turnos?.length, conv?.turnos?.at?.(-1)?.estado]);
   const modo = config?.modo ?? "normal";
-  const pres = presets.find((p) => p.id === preset);
-  const externo = modo === "normal" && destino !== "local" && !(pres && pres.frontier === false);
-  const enviar = async () => {
-    const t = texto.trim();
+  const destino = conv?.destino ?? "auto";
+  const externo = modo === "normal" && destino !== "local";
+  const enviar = async (txt?: string) => {
+    const t = (txt ?? texto).trim();
     if (!t || enviando) return;
     setEnviando(true); setErro(null);
     try {
-      await api.post(`/v1/conversas/${cid}/turnos`, { command_id: novoId("turno"), texto: t, destino, permissao, preset: preset || undefined, anexos });
+      await api.post(`/v1/conversas/${cid}/turnos`, { command_id: novoId("turno"), texto: t, anexos });
       setTexto(""); setAnexos([]); await carregar(); recarregarLateral();
-    } catch (e) { setErro((e as ErroApi).message); } finally { setEnviando(false); }
+    } catch (e) { setErro((e as ErroApi).message); } finally { setEnviando(false); caixa.current?.focus(); }
   };
   const anexar = async () => { const r = await ponte().escolher("arquivo"); if (r.ok) setAnexos((a) => [...new Set([...a, ...r.caminhos])].slice(0, 20)); };
-  const salvarConversa = async (m: any) => { try { await api.put(`/v1/conversas/${cid}`, m); await carregar(); } catch (e) { setErro((e as ErroApi).message); } };
+  const salvarConversa = async (m: any) => { try { await api.put(`/v1/conversas/${cid}`, m); await carregar(); recarregarLateral(); } catch (e) { setErro((e as ErroApi).message); } };
+  const trocarPasta = async () => { const r = await ponte().escolher("diretorio"); if (r.ok && r.caminhos[0]) salvarConversa({ pasta: r.caminhos[0] }); };
+  const aplicarDica = (a: any) => {
+    if (a.conversa) salvarConversa(a.conversa);
+    else if (a.comando) enviar(a.comando);
+    else if (a.tela) irPara(a.tela, conv?.projeto_id ? { projeto: conv.projeto_id } : {});
+  };
   const ultimo = useMemo(() => [...(conv?.turnos ?? [])].reverse().find((t: any) => t.tipo !== "comando"), [conv]);
   if (!conv) return <div className="conversa"><div className="fio">{erro ? <Erro erro={erro} /> : <Carregando />}</div></div>;
   const proj = projetos.find((p) => p.id === conv.projeto_id);
-  const incluidos = conv.diretorios.filter((d: any) => d.incluido !== false);
   const aprovPorTurno = (tid: string) => aprovs.filter((a) => a.turno_id === tid && a.estado === "pendente");
   const soltas = aprovs.filter((a) => !a.turno_id && a.estado === "pendente");
+  const vazia = conv.turnos.length === 0 && (conv.mensagens?.length ?? 0) === 0;
+  const avisos = dicas.filter((d) => d.aviso);
+  const sugestoes = dicas.filter((d) => !d.aviso);
+  const pasta = conv.pasta_efetiva as string | null;
+  const nomePasta = pasta ? (pasta.split("/").filter(Boolean).pop() ?? "/") : "sem pasta";
   return (
-    <>
+    <div className={`conversa-wrap ${detalhes ? "com-detalhes" : ""}`}>
       <div className="conversa" data-testid="conversa">
         <header className="conversa-topo">
-          <h2 title={conv.titulo}>{conv.titulo || "Nova conversa"}</h2>
-          {proj ? <button className="fantasma pequeno" onClick={() => irPara("projeto", { id: proj.id })}>{proj.nome}</button> : <Selo>Avulsa</Selo>}
-          <Selo tipo="info">{conv.modo === "worktree" ? "Worktree" : "Local"}</Selo>
-          <button className="sec pequeno" onClick={() => setAba("diff")} data-testid="topo-diff">Diff</button>
-          <button className="sec pequeno" onClick={() => setAba("terminal")} data-testid="topo-terminal">Terminal</button>
-          <button className="sec pequeno" onClick={() => setSupervisionar(true)} data-testid="topo-supervisionar">Supervisionar</button>
-          <button className="fantasma pequeno" onClick={async () => setHandoff((await api.get(`/v1/conversas/${cid}/handoff`)).markdown)}>Handoff</button>
+          <h2 title={conv.titulo}>{vazia ? "Nova conversa" : conv.titulo}</h2>
+          <button className="chip-pasta" onClick={trocarPasta} title={`Pasta de trabalho: ${pasta ?? "nenhuma"} — clique para trocar`} data-testid="topo-pasta">📁 {nomePasta}</button>
+          {proj && <button className="fantasma pequeno" onClick={() => irPara("projeto", { id: proj.id })}>{proj.nome}</button>}
+          <button className={`selo-modo modo-${conv.regime}`} onClick={() => abrirOpcoes(true)} title={REGIMES[conv.regime]?.desc} data-testid="topo-modo">{REGIMES[conv.regime]?.nome ?? conv.regime}</button>
+          <button className="sec pequeno" onClick={() => setDetalhes((d) => !d)} aria-pressed={detalhes} data-testid="topo-detalhes">Detalhes</button>
+          <button className="sec pequeno" onClick={() => abrirOpcoes(true)} data-testid="topo-opcoes">Opções</button>
         </header>
         <div className="fio">
           <div className="fio-dentro">
-            {conv.turnos.length === 0 && conv.mensagens?.length === 0 && (
-              <Vazio><Logo tamanho={56} /><b>Como posso ajudar?</b>
-                <span>O contexto vem dos diretórios alvo ({incluidos.length}) e da memória do {proj ? "projeto" : "Alfred"}. Use / para comandos.</span></Vazio>
+            {avisos.length > 0 && <Dicas itens={avisos} cid={cid} recarregar={carregar} aplicar={aplicarDica} />}
+            {vazia && (
+              <div className="boas-vindas" data-testid="boas-vindas"><Logo tamanho={56} /><h1>O que vamos fazer?</h1>
+                <span className="nota">Trabalhando em <b title={pasta ?? ""}>{pasta ?? "nenhuma pasta"}</b> · modo {REGIMES[conv.regime]?.nome} · modelo {MODELOS[destino]}</span>
+                <div className="sugestoes">{SUGESTOES.map((x, i) => <button key={x} className="sugestao" onClick={() => { setTexto(x); caixa.current?.focus(); }} data-testid={`sugestao-${i}`}>{x}</button>)}</div>
+              </div>
             )}
             {conv.turnos.length === 0 && (conv.mensagens ?? []).map((m: any, i: number) => m.papel === "user"
               ? <div key={i} className="msg-usuario">{m.conteudo}</div>
               : <div key={i} className="msg-alfred"><Logo tamanho={26} /><div className="corpo">{m.conteudo}</div></div>)}
-            {conv.turnos.map((t: any) => (
-              <div key={t.id} style={{ display: "grid", gap: 10 }} data-testid={`turno-${t.n}`}>
+            {conv.turnos.map((t: any) => t.tipo === "comando" ? (
+              <div key={t.id} className="turno-ajuste" data-testid={`turno-${t.n}`}>
                 <div className="msg-usuario">{t.pedido}</div>
+                <div className={`ajuste ${t.estado === "falhou" ? "erro" : ""}`} data-testid={`resposta-${t.n}`}>
+                  {t.estado === "executando" ? "…" : t.estado === "falhou" ? t.erro : t.resposta}
+                  {t.trabalho?.atalho && <span className="nota"> · {t.trabalho.atalho}</span>}</div>
+              </div>
+            ) : (
+              <div key={t.id} style={{ display: "grid", gap: 10 }} data-testid={`turno-${t.n}`}>
+                {t.pai ? <div className="filho-rotulo nota">↳ {t.trabalho?.origem_recusa?.acao === "reformular" ? "reformulado e reenviado" : `respondido por ${MODELOS[t.destino] ?? t.destino}`} depois da recusa no turno {t.trabalho?.origem_recusa?.turno}</div>
+                  : <div className="msg-usuario">{t.pedido}</div>}
                 <div className="msg-alfred">
                   <Logo tamanho={26} />
                   <div className="corpo">
@@ -465,65 +550,63 @@ export default function Conversa() {
                     {t.resposta && <div data-testid={`resposta-${t.n}`}>{t.resposta}</div>}
                     {t.estado === "falhou" && <Faixa tipo="erro">{t.erro}</Faixa>}
                     {t.estado === "cancelado" && <span className="nota">{t.erro}</span>}
-                    {t.estado === "aguardando_decisao" && <Decisao cid={cid} t={t} recarregar={carregar} />}
+                    {t.trabalho?.recusa && t.choice_id && <Recusa cid={cid} t={t} recarregar={carregar} regime={conv.regime} />}
+                    {t.trabalho?.decisao_tomada && <span className="nota">Recusa {t.trabalho.decisao_tomada.recusa ?? ""}: você escolheu {t.trabalho.decisao_tomada.acao}.</span>}
                     {t.tipo === "supervisao" && t.trabalho?.supervisao_id && <Supervisao sid={t.trabalho.supervisao_id} recarregar={carregar} />}
-                    {(t.trabalho?.diffs ?? []).length > 0 && <div className="cartao-acao" data-testid="cartao-diff">
-                      <b>Alterações na worktree</b><span className="nota">{(t.trabalho.arquivos_editados ?? []).join(", ")}</span>
-                      <div className="acoes"><button className="sec pequeno" onClick={() => setAba("diff")}>Revisar diff</button></div></div>}
-                    {aprovPorTurno(t.id).map((a) => <Aprovacao key={a.id} ap={a} recarregar={carregar} abrirDiff={() => setAba("diff")} />)}
+                    {(t.trabalho?.diffs ?? []).length > 0 && <Alteracoes cid={cid} t={t} recarregar={carregar} />}
+                    {aprovPorTurno(t.id).map((a) => <Aprovacao key={a.id} ap={a} recarregar={carregar} abrirDiff={() => { setAba("diff"); setDetalhes(true); }} />)}
                   </div>
                 </div>
               </div>
             ))}
-            {soltas.map((a) => <Aprovacao key={a.id} ap={a} recarregar={carregar} abrirDiff={() => setAba("diff")} />)}
+            {soltas.map((a) => <Aprovacao key={a.id} ap={a} recarregar={carregar} abrirDiff={() => { setAba("diff"); setDetalhes(true); }} />)}
+            {sugestoes.length > 0 && <Dicas itens={sugestoes} cid={cid} recarregar={carregar} aplicar={aplicarDica} />}
             <div ref={fim} />
           </div>
         </div>
         <div className="composer-area">
           <div className="composer" data-testid="composer">
-            <div className="chips">
-              {incluidos.map((d: any) => <span key={d.caminho} className="chip" title={d.caminho}>{d.papel === "trabalho" ? "● " : ""}{d.caminho.split("/").pop()}</span>)}
+            {anexos.length > 0 && <div className="chips">
               {anexos.map((a) => <span key={a} className="chip" title={a}>📎 {a.split("/").pop()} <button className="fantasma pequeno" onClick={() => setAnexos((x) => x.filter((y) => y !== a))}>×</button></span>)}
-              <button className="fantasma pequeno" onClick={() => setAba("contexto")} data-testid="definir-diretorios">Definir diretórios</button>
-            </div>
-            {texto.startsWith("/") && <div className="comandos-barra">{COMANDOS.map(([c, d]) => <span key={c} className="chip"><b>{c}</b> {d}</span>)}</div>}
-            <textarea rows={2} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Peça algo ao Alfred — / para comandos"
+            </div>}
+            {texto.startsWith("/") && <div className="comandos-barra">{COMANDOS.filter(([c]) => c.startsWith(texto.split(" ")[0])).map(([c, d]) => <span key={c} className="chip"><b>{c}</b> {d}</span>)}</div>}
+            <textarea ref={caixa} rows={2} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Peça algo — por exemplo: crie um script que… (/ para atalhos)" autoFocus
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); enviar(); } }} data-testid="composer-texto" aria-label="Mensagem" />
             <div className="composer-barra">
-              <button className="fantasma pequeno" onClick={anexar} title="Anexar arquivo dos diretórios alvo">Anexar</button>
-              <select value={preset} onChange={(e) => setPreset(e.target.value)} aria-label="Preset" data-testid="composer-preset">
-                <option value="">preset: padrão</option>{presets.map((p) => <option key={p.id} value={p.id}>{p.nome}</option>)}
-              </select>
-              <select value={destino} onChange={(e) => { setDestino(e.target.value); salvarConversa({ destino: e.target.value }); }} aria-label="Modelo" data-testid="composer-destino">
-                <option value="auto">modelo: automático (preset)</option><option value="local">local</option>
-                <option value="claude" disabled={modo !== "normal"}>Claude CLI</option><option value="codex" disabled={modo !== "normal"}>Codex CLI</option>
-              </select>
-              <select value={permissao} onChange={(e) => { setPermissao(e.target.value); salvarConversa({ permissao: e.target.value }); }} aria-label="Permissão" data-testid="composer-permissao">
-                <option value="perguntar">perguntar antes de escrever</option><option value="agente">agente com plano aprovado</option><option value="conversar">só conversar</option>
+              <button className="fantasma pequeno" onClick={anexar} title="Anexar arquivo">Anexar</button>
+              <select value={destino} onChange={(e) => salvarConversa({ destino: e.target.value })} aria-label="Modelo" data-testid="composer-destino">
+                {Object.entries(MODELOS).map(([k, v]) => <option key={k} value={k} disabled={modo !== "normal" && (k === "claude" || k === "codex")}>{v}</option>)}
               </select>
               {externo ? <Selo tipo="aviso" titulo="Este turno pode enviar o pedido e o contexto para fora da máquina">↗ envio externo</Selo>
                 : <Selo titulo="Nada sai da máquina">local</Selo>}
-              <button className="enviar" onClick={enviar} disabled={!texto.trim() || enviando} aria-label="Enviar" data-testid="composer-enviar">↑</button>
+              <button className="enviar" onClick={() => enviar()} disabled={!texto.trim() || enviando} aria-label="Enviar" data-testid="composer-enviar">↑</button>
             </div>
           </div>
           <Erro erro={erro} />
         </div>
       </div>
-      <aside className="painel-dir" aria-label="Painel da conversa">
+      {detalhes && <aside className="painel-dir" aria-label="Detalhes da conversa" data-testid="painel-detalhes">
         <div className="abas" role="tablist">
           {[["contexto", "Contexto"], ["diff", "Diff"], ["arquivos", "Arquivos"], ["terminal", "Terminal"]].map(([k, v]) => (
             <button key={k} role="tab" aria-selected={aba === k} className={aba === k ? "ativo" : ""} onClick={() => setAba(k)} data-testid={`aba-${k}`}>{v}</button>))}
+          <button className="fantasma pequeno" style={{ marginLeft: "auto" }} onClick={() => setDetalhes(false)} aria-label="Fechar detalhes">×</button>
         </div>
         {aba === "contexto" && <PainelContexto conv={conv} ultimo={ultimo} recarregar={carregar} textoAtual={texto} />}
         {aba === "diff" && <PainelDiff conv={conv} recarregar={carregar} />}
         {aba === "arquivos" && <PainelArquivos conv={conv} ultimo={ultimo} />}
         {aba === "terminal" && <PainelTerminal conv={conv} />}
-      </aside>
+        <div className="acoes painel-rodape">
+          <button className="sec pequeno" onClick={() => setSupervisionar(true)} data-testid="topo-supervisionar">Supervisionar um trabalho</button>
+          <button className="fantasma pequeno" onClick={async () => setHandoff((await api.get(`/v1/conversas/${cid}/handoff`)).markdown)}>Handoff</button>
+        </div>
+      </aside>}
+      <Opcoes conv={conv} aberto={opcoes} fechar={() => abrirOpcoes(false)} mudou={(o) => { if (o === "detalhes") setDetalhes(true); carregar(); recarregarLateral(); }} />
       <NovaSupervisao cid={cid} aberto={supervisionar} fechar={() => setSupervisionar(false)} recarregar={carregar} />
       <Modal titulo="Handoff da conversa" aberto={handoff !== null} fechar={() => setHandoff(null)}
         rodape={<button className="sec" onClick={async () => { await ponte().copiar(handoff ?? ""); aviso("Handoff copiado"); }}>Copiar</button>}>
         <pre className="json">{handoff}</pre>
       </Modal>
-    </>
+      <span hidden>{provedores ? "" : ""}</span>
+    </div>
   );
 }

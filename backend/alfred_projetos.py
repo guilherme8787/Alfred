@@ -31,9 +31,9 @@ def redact(texto):
     from harness.execution.minimize import redact as _r
     return _r(texto)
 
-VERSAO_ESQUEMA = 4
+VERSAO_ESQUEMA = 5
 MODOS_CONVERSA = ("local", "worktree")
-PERMISSOES_CONVERSA = ("perguntar", "agente", "conversar")
+PERMISSOES_CONVERSA = ("auto", "perguntar", "agente", "conversar")
 DESTINOS = ("auto", "local", "claude", "codex")
 TIPOS_MEMORIA = ("fato", "decisao", "resumo")
 ESTADOS_TURNO = ("executando", "aguardando_decisao", "aguardando_aprovacao", "concluido", "falhou", "cancelado")
@@ -289,6 +289,52 @@ CREATE TABLE IF NOT EXISTS supervisao_rodadas (
     UNIQUE (supervisao_id, n)
 );
 """
+# v5 (Fase S): regime da conversa (Livre/Equilibrado/Protegido), pasta de trabalho, ajustes registrados,
+# pontos de retorno ("desfaz isso"), preferências/dicas, reservas persistidas e turno filho (pai).
+ESQUEMA_V5 = """
+CREATE TABLE IF NOT EXISTS ajustes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversa_id TEXT,
+    campo TEXT NOT NULL,
+    de TEXT,
+    para TEXT,
+    origem TEXT NOT NULL,
+    turno_id TEXT,
+    criado REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ajustes_conversa ON ajustes(conversa_id, id);
+CREATE TABLE IF NOT EXISTS pontos_retorno (
+    id TEXT PRIMARY KEY,
+    conversa_id TEXT NOT NULL,
+    turno_id TEXT,
+    raiz TEXT NOT NULL,
+    arquivos TEXT NOT NULL,
+    criado REAL NOT NULL,
+    desfeito REAL
+);
+CREATE INDEX IF NOT EXISTS pontos_conversa ON pontos_retorno(conversa_id, criado);
+CREATE TABLE IF NOT EXISTS preferencias (
+    chave TEXT PRIMARY KEY,
+    valor TEXT NOT NULL,
+    atualizado REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reservas (
+    tipo TEXT NOT NULL,
+    alvo TEXT NOT NULL,
+    dono TEXT NOT NULL,
+    desde REAL NOT NULL,
+    expira REAL NOT NULL,
+    PRIMARY KEY (tipo, alvo)
+);
+CREATE INDEX IF NOT EXISTS comandos_criado ON comandos(criado);
+"""
+COLUNAS_V5_CONVERSA = (("regime", "TEXT"), ("pasta", "TEXT"), ("sandbox", "INTEGER NOT NULL DEFAULT 0"),
+                       ("teto_usd", "REAL"), ("skills_ligadas", "INTEGER NOT NULL DEFAULT 1"),
+                       ("supervisora", "TEXT NOT NULL DEFAULT '{}'"))
+REGIMES = ("livre", "equilibrado", "protegido")
+REGIME_PADRAO = "livre"
+ORIGENS_AJUSTE = ("opcoes", "comando", "linguagem", "migracao", "sistema")
+COMANDOS_TTL_S = 30 * 86400   # idempotência: respostas de comandos ficam 30 dias (lacuna 17)
 
 COLUNAS_CONVERSA = (
     ("projeto_id", "TEXT"), ("modo", "TEXT NOT NULL DEFAULT 'local'"), ("estado", "TEXT NOT NULL DEFAULT 'ociosa'"),
@@ -351,9 +397,11 @@ class Estudio:
         self.lock = memoria.lock
         self.proibidos = tuple(p for p in dados_proibidos if p)
         self.backup_migracao = None
+        self.ao_ajuste = None  # ligado ao barramento pelo montador (evento "ajuste" só com ids)
         self._indexando = {}
         self._idx_lock = threading.Lock()
         self.migrar()
+        self.expurgar_comandos()
 
     # ------------------------------------------------------------ migração
     def migrar(self):
@@ -368,12 +416,44 @@ class Estudio:
             self.backup_migracao = self.m.backup(prefixo=f"antes-migracao-v{VERSAO_ESQUEMA}")
         if versao < 3:
             self._migrar_v3()
+        if versao < 4:
+            with self.lock:
+                self.db.execute("BEGIN")
+                try:
+                    for stmt in [s for s in ESQUEMA_V4.split(";") if s.strip()]:
+                        self.db.execute(stmt)
+                    self.db.execute("PRAGMA user_version=4")
+                    self.db.execute("COMMIT")
+                except Exception:
+                    self.db.execute("ROLLBACK")
+                    raise
+        self._migrar_v5(tem_dados)
+
+    def _migrar_v5(self, tem_dados):
+        """Fase S: o padrão novo é Livre, mas conversas que já existiam mantêm o comportamento que tinham
+        (Protegido: worktree, diff aprovado, sandbox) — nada configurado na v2.0.0 se perde (A5)."""
         with self.lock:
             self.db.execute("BEGIN")
             try:
-                for stmt in [s for s in ESQUEMA_V4.split(";") if s.strip()]:
+                cols = {r[1] for r in self.db.execute("PRAGMA table_info(conversas)")}
+                for nome, tipo in COLUNAS_V5_CONVERSA:
+                    if nome not in cols:
+                        self.db.execute(f"ALTER TABLE conversas ADD COLUMN {nome} {tipo}")
+                if "pai" not in {r[1] for r in self.db.execute("PRAGMA table_info(turnos)")}:
+                    self.db.execute("ALTER TABLE turnos ADD COLUMN pai TEXT")
+                for stmt in [s for s in ESQUEMA_V5.split(";") if s.strip()]:
                     self.db.execute(stmt)
-                self.db.execute("PRAGMA user_version=4")
+                agora = time.time()
+                antigas = [r[0] for r in self.db.execute("SELECT id FROM conversas WHERE regime IS NULL")]
+                for cid in antigas:
+                    self.db.execute("UPDATE conversas SET regime='protegido', sandbox=1 WHERE id=?", (cid,))
+                    self.db.execute("INSERT INTO ajustes (conversa_id, campo, de, para, origem, criado)"
+                                    " VALUES (?,?,?,?,?,?)", (cid, "regime", None, "protegido", "migracao", agora))
+                if tem_dados:
+                    # Aviso único e dispensável na primeira abertura depois de atualizar.
+                    self.db.execute("INSERT OR IGNORE INTO preferencias VALUES (?,?,?)",
+                                    ("dica:aviso_regime", _j("pendente"), agora))
+                self.db.execute("PRAGMA user_version=5")
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")
@@ -688,6 +768,13 @@ class Estudio:
         d["escopo"] = self.escopo_de(l)
         d["pendentes"] = self.db.execute("SELECT COUNT(*) FROM aprovacoes WHERE conversa_id=? AND estado='pendente'",
                                          (d["id"],)).fetchone()[0]
+        d["regime"] = d.get("regime") or REGIME_PADRAO
+        d["sandbox"] = bool(d.get("sandbox")) or d["regime"] == "protegido"
+        d["sandbox_escolhido"] = bool(d.get("sandbox"))
+        d["skills_ligadas"] = bool(d.get("skills_ligadas", 1))
+        d["supervisora"] = {"ligada": False, "juiz": "auto", **_l(d.get("supervisora"), {})}
+        princ = self._principal(d)
+        d["pasta_efetiva"] = princ["caminho"] if princ else d.get("pasta")
         return d
 
     def _herdar_dirs(self, cid, pid):
@@ -709,8 +796,20 @@ class Estudio:
             raise Erro(400, "corpo deve ser objeto JSON")
         pid = doc.get("projeto_id") or None
         modo = doc.get("modo")
-        permissao = doc.get("permissao") or "perguntar"
+        permissao = doc.get("permissao") or "auto"
         destino = doc.get("destino") or "auto"
+        regime = doc.get("regime") or self.pref("regime_padrao", REGIME_PADRAO)
+        if regime not in REGIMES:
+            raise Erro(400, f"regime deve ser um de {REGIMES}")
+        pasta = None
+        if doc.get("pasta"):
+            pasta = self.resolver_pasta(doc["pasta"])
+        elif not pid and not doc.get("diretorios"):
+            pasta = self.pasta_inicial()
+        if pasta and not doc.get("diretorios"):
+            alvo = self._alvo_da_pasta(pasta)
+            if alvo:
+                doc = {**doc, "diretorios": [{"caminho": alvo, "papel": "trabalho", "indexar": False}]}
         if permissao not in PERMISSOES_CONVERSA:
             raise Erro(400, f"permissao deve ser uma de {PERMISSOES_CONVERSA}")
         if destino not in DESTINOS:
@@ -738,8 +837,9 @@ class Estudio:
                 titulo = " ".join(str(doc.get("titulo") or "Nova conversa").split())[:120]
                 self.db.execute(
                     "INSERT INTO conversas (id, titulo, criada, atualizada, projeto_id, modo, estado, preset, destino,"
-                    " permissao) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (cid, titulo, agora, agora, pid, modo, "ociosa", doc.get("preset") or None, destino, permissao))
+                    " permissao, regime, pasta, sandbox, teto_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (cid, titulo, agora, agora, pid, modo, "ociosa", doc.get("preset") or None, destino, permissao,
+                     regime, pasta, int(bool(doc.get("sandbox"))), self._teto(doc.get("teto_usd"))))
                 if pid:
                     self._herdar_dirs(cid, pid)
                 for d in dirs:
@@ -774,6 +874,10 @@ class Estudio:
                 "SELECT * FROM turnos WHERE conversa_id=? ORDER BY n", (cid,))]
             d["mensagens"] = [dict(m) for m in self.db.execute(
                 "SELECT papel, conteudo, criada, chamada_id FROM mensagens WHERE conversa_id=? ORDER BY id", (cid,))]
+            d["ajustes"] = [dict(a) for a in self.db.execute(
+                "SELECT * FROM ajustes WHERE conversa_id=? ORDER BY id DESC LIMIT 100", (cid,))][::-1]
+            d["gasto_usd"] = self.db.execute("SELECT COALESCE(SUM(custo_usd),0) FROM turnos WHERE conversa_id=?",
+                                             (cid,)).fetchone()[0]
         return d
 
     def conversas(self, projeto_id=None, avulsas=False, limite=200):
@@ -793,12 +897,31 @@ class Estudio:
                 args).fetchall()
         return [{**dict(l), "arquivada": bool(l["arquivada"])} for l in ls]
 
-    def atualizar_conversa(self, cid, doc):
+    def atualizar_conversa(self, cid, doc, origem="opcoes", turno_id=None):
         if not isinstance(doc, dict):
             raise Erro(400, "corpo deve ser objeto JSON")
         if "modo" in doc:
             raise Erro(400, "o modo (Local/Worktree) é escolhido na criação e fica fixo na conversa")
+        if origem not in ORIGENS_AJUSTE:
+            origem = "opcoes"
+        if "pasta" in doc:
+            self.definir_pasta(cid, doc["pasta"], origem=origem, turno_id=turno_id)
         mudar = {}
+        if "regime" in doc:
+            if doc["regime"] not in REGIMES:
+                raise Erro(400, f"regime deve ser um de {REGIMES}")
+            mudar["regime"] = doc["regime"]
+        if "sandbox" in doc:
+            mudar["sandbox"] = int(bool(doc["sandbox"]))
+        if "teto_usd" in doc:
+            mudar["teto_usd"] = self._teto(doc["teto_usd"])
+        if "skills_ligadas" in doc:
+            mudar["skills_ligadas"] = int(bool(doc["skills_ligadas"]))
+        if "supervisora" in doc:
+            sv = doc["supervisora"]
+            if not isinstance(sv, dict) or (sv.get("juiz") not in (None, *DESTINOS)):
+                raise Erro(400, "supervisora deve ser {ligada: bool, juiz: auto|local|claude|codex}")
+            mudar["supervisora"] = _j({"ligada": bool(sv.get("ligada")), "juiz": sv.get("juiz") or "auto"})
         if "titulo" in doc:
             t = " ".join(str(doc["titulo"] or "").split())[:120]
             if not t:
@@ -827,10 +950,17 @@ class Estudio:
                     mudar["projeto_id"] = pid
             self.db.execute("BEGIN")
             try:
+                for k, v in mudar.items():
+                    antes = c[k] if k in c.keys() else None
+                    if k in ("titulo", "arquivada", "projeto_id") or str(antes) == str(v):
+                        continue
+                    self._ajuste(cid, k, antes, v, origem, turno_id)
                 if mudar:
                     mudar["atualizada"] = time.time()
                     self.db.execute("UPDATE conversas SET " + ", ".join(f"{k}=?" for k in mudar) + " WHERE id=?",
                                     (*mudar.values(), cid))
+                if mudar.get("regime") == "protegido":
+                    self._preparar_protegido(cid)
                 if mudar.get("projeto_id"):
                     self._herdar_dirs(cid, mudar["projeto_id"])
                 if "titulo" in mudar:
@@ -841,6 +971,189 @@ class Estudio:
                 self.db.execute("ROLLBACK")
                 raise
             return self._conv_dict(self._conversa(cid))
+
+    # ---------------------------------------------- Fase S: regime, pasta, ajustes
+    @staticmethod
+    def _teto(v):
+        if v in (None, "", 0):
+            return None
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or v > 100000:
+            raise Erro(400, "teto_usd deve ser número >= 0 (0 ou vazio = sem teto)")
+        return float(v)
+
+    def _ajuste(self, cid, campo, de, para, origem, turno_id=None):
+        """Registro do que mudou na conversa (menu de Opções, comando / ou linguagem natural)."""
+        if self.ao_ajuste is not None:
+            try:
+                self.ao_ajuste({"conversa_id": cid, "campo": campo, "origem": origem})
+            except Exception:  # noqa: BLE001 — evento é aviso, nunca falha o ajuste
+                pass
+        self.db.execute("INSERT INTO ajustes (conversa_id, campo, de, para, origem, turno_id, criado)"
+                        " VALUES (?,?,?,?,?,?,?)", (cid, campo, None if de is None else str(de),
+                                                    None if para is None else str(para), origem, turno_id, time.time()))
+
+    def registrar_ajuste(self, cid, campo, de, para, origem, turno_id=None):
+        with self.lock:
+            self._ajuste(cid, campo, de, para, origem, turno_id)
+
+    def ajustes(self, cid, limite=200):
+        with self.lock:
+            return [dict(a) for a in self.db.execute("SELECT * FROM ajustes WHERE conversa_id=? ORDER BY id DESC LIMIT ?",
+                                                     (cid, limite))][::-1]
+
+    def pref(self, chave, padrao=None):
+        with self.lock:
+            l = self.db.execute("SELECT valor FROM preferencias WHERE chave=?", (chave,)).fetchone()
+        return padrao if l is None else _l(l[0], padrao)
+
+    def definir_pref(self, chave, valor):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO preferencias VALUES (?,?,?)", (chave, _j(valor), time.time()))
+
+    def resolver_pasta(self, caminho):
+        """Pasta de trabalho da conversa: qualquer diretório da pessoa, inclusive a pasta pessoal; nunca a
+        raiz do sistema nem os dados do próprio Alfred (que continuam protegidos dentro dela)."""
+        if not isinstance(caminho, str) or not caminho.strip() or "\x00" in caminho or len(caminho) > 4096:
+            raise Erro(400, "pasta inválida")
+        cam = os.path.expanduser(caminho.strip())
+        if not os.path.isabs(cam):
+            raise Erro(400, "use caminho absoluto (ou ~/...)")
+        real = os.path.realpath(cam)
+        if not os.path.isdir(real):
+            raise Erro(400, f"não é uma pasta: {caminho}")
+        if real in fontes.PROIBIDOS:
+            raise Erro(400, f"pasta do sistema não pode ser pasta de trabalho: {real}")
+        for p in self.proibidos:
+            rp = os.path.realpath(p)
+            if real == rp or real.startswith(rp + os.sep):
+                raise Erro(400, "os dados do próprio Alfred não podem ser pasta de trabalho")
+        return real
+
+    def _alvo_da_pasta(self, pasta):
+        """A pasta também vira diretório alvo principal (sem indexação) quando pode ser alvo (não é a pasta
+        pessoal inteira): assim contexto, worktree e sandbox enxergam a mesma pasta."""
+        try:
+            return fontes.resolver_diretorio(pasta, self.proibidos)
+        except fontes.ErroFonte:
+            return None
+
+    def pasta_inicial(self):
+        ult = self.pref("ultima_pasta")
+        if ult:
+            try:
+                return self.resolver_pasta(ult)
+            except Erro:
+                pass
+        return os.path.realpath(os.path.expanduser("~"))
+
+    def definir_pasta(self, cid, caminho, origem="opcoes", turno_id=None):
+        pasta = self.resolver_pasta(caminho)
+        alvo = self._alvo_da_pasta(pasta)
+        with self.lock:
+            c = self._conv_dict(self._conversa(cid))
+            princ = self._principal(c)
+            if c.get("worktree") and (princ is None or princ["caminho"] != alvo):
+                raise Erro(409, "a conversa já tem worktree (Protegido): a pasta principal não pode mudar", "conflict")
+            dirs = []
+            for d in c["diretorios"]:
+                if d["papel"] == "trabalho" and d["caminho"] != alvo:
+                    if d["origem"] == "conversa":
+                        continue
+                    d = {**d, "incluido": False}
+                if d["caminho"] == alvo:
+                    d = {**d, "papel": "trabalho", "incluido": True}
+                dirs.append(d)
+            if alvo and not any(d["caminho"] == alvo for d in dirs):
+                dirs.insert(0, {"caminho": alvo, "papel": "trabalho", "globs": ["**/*"], "indexar": False,
+                                "origem": "conversa", "incluido": True})
+            self.db.execute("BEGIN")
+            try:
+                self.db.execute("DELETE FROM conversa_diretorios WHERE conversa_id=?", (cid,))
+                for d in dirs:
+                    self.db.execute("INSERT INTO conversa_diretorios VALUES (?,?,?,?,?,?,?)",
+                                    (cid, d["caminho"], d["papel"], _j(d["globs"]), int(d["indexar"]), d["origem"],
+                                     int(d.get("incluido", True))))
+                self.db.execute("UPDATE conversas SET pasta=?, atualizada=? WHERE id=?", (pasta, time.time(), cid))
+                if c.get("pasta_efetiva") != pasta:
+                    self._ajuste(cid, "pasta", c.get("pasta_efetiva"), pasta, origem, turno_id)
+                self.db.execute("INSERT OR REPLACE INTO preferencias VALUES (?,?,?)",
+                                ("ultima_pasta", _j(pasta), time.time()))
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+            return self._conv_dict(self._conversa(cid))
+
+    def _preparar_protegido(self, cid):
+        """Protegido: a pasta vira diretório principal e, num repositório git, a escrita passa a ser só na
+        worktree (modo Worktree). Chamado dentro da transação de atualizar_conversa."""
+        c = self._conv_dict(self._conversa(cid))
+        princ = self._principal(c)
+        if princ is None and c.get("pasta"):
+            alvo = self._alvo_da_pasta(c["pasta"])
+            if alvo:
+                self.db.execute("INSERT OR REPLACE INTO conversa_diretorios VALUES (?,?,?,?,?,?,?)",
+                                (cid, alvo, "trabalho", _j(["**/*"]), 0, "conversa", 1))
+                princ = {"caminho": alvo}
+        if princ and c["modo"] != "worktree" and fontes.eh_repositorio(princ["caminho"]):
+            self.db.execute("UPDATE conversas SET modo='worktree' WHERE id=?", (cid,))
+            self._ajuste(cid, "modo", c["modo"], "worktree", "sistema")
+
+    def conversa_inicial(self):
+        """A1: a primeira tela é uma conversa pronta. Reaproveita a avulsa vazia mais recente; senão cria uma
+        na última pasta usada (ou na pasta pessoal)."""
+        with self.lock:
+            l = self.db.execute(
+                "SELECT c.id FROM conversas c WHERE c.projeto_id IS NULL AND c.arquivada=0"
+                " AND NOT EXISTS (SELECT 1 FROM turnos t WHERE t.conversa_id=c.id)"
+                " AND NOT EXISTS (SELECT 1 FROM mensagens m WHERE m.conversa_id=c.id)"
+                " ORDER BY c.criada DESC LIMIT 1").fetchone()
+        if l is not None:
+            return self.conversa(l[0]), False
+        return self.conversa(self.criar_conversa({})["id"]), True
+
+    def promover_a_projeto(self, cid, nome=None, origem="comando", turno_id=None):
+        """'Transforma isso num projeto': a conversa avulsa vira a primeira conversa de um projeto novo; memória,
+        busca, índice e catálogo do escopo avulso passam para o projeto (nada se perde)."""
+        c = self.conversa(cid)
+        if c["projeto_id"]:
+            raise Erro(409, "a conversa já está num projeto", "conflict")
+        princ = self._principal(c)
+        nome = " ".join(str(nome or c["titulo"] or "Projeto").split())[:120] or "Projeto"
+        proj = self.criar_projeto({"nome": nome, "indexacao": False, "diretorios": [] if princ is None else [
+            {"caminho": princ["caminho"], "papel": "trabalho", "indexar": True, "globs": princ["globs"]}]})
+        antigo, pid = "avulsa:" + cid, proj["id"]
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                self.db.execute("UPDATE memoria SET escopo=?, conversa_id=NULL WHERE escopo=?", (pid, antigo))
+                self.db.execute("UPDATE busca SET escopo=? WHERE escopo=?", (pid, antigo))
+                for t in ("fontes", "trechos", "catalogo"):
+                    cols = {r[1] for r in self.db.execute(f"PRAGMA table_info({t})")}
+                    if "escopo" in cols:
+                        self.db.execute(f"UPDATE {t} SET escopo=? WHERE escopo=?", (pid, antigo))
+                self.db.execute("UPDATE conversas SET projeto_id=?, atualizada=? WHERE id=?", (pid, time.time(), cid))
+                if princ is not None:
+                    self.db.execute("UPDATE conversa_diretorios SET origem='projeto' WHERE conversa_id=? AND caminho=?",
+                                    (cid, princ["caminho"]))
+                self._ajuste(cid, "projeto", None, pid, origem, turno_id)
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+        return self.projeto(pid)
+
+    def gasto_conversa(self, cid):
+        with self.lock:
+            return self.db.execute("SELECT COALESCE(SUM(custo_usd),0) FROM turnos WHERE conversa_id=?",
+                                   (cid,)).fetchone()[0]
+
+    def expurgar_comandos(self, idade_s=COMANDOS_TTL_S, agora=None):
+        """Lacuna 17: respostas de idempotência mais velhas que `idade_s` saem (repetir um command_id tão antigo
+        conta como comando novo — nenhum cliente reenvia depois de 30 dias)."""
+        limite = (agora or time.time()) - idade_s
+        with self.lock:
+            return self.db.execute("DELETE FROM comandos WHERE criado < ?", (limite,)).rowcount
 
     def definir_diretorios(self, cid, itens):
         """G40: lista por conversa (papel, globs, indexação, origem, incluído). Sobrescreve a lista inteira."""
@@ -925,7 +1238,7 @@ class Estudio:
         d["custo_conhecido"] = bool(d.get("custo_conhecido", 1))
         return d
 
-    def criar_turno(self, cid, doc):
+    def criar_turno(self, cid, doc, pai=None):
         """Idempotente por (conversa, command_id): repetir devolve o mesmo turno (fechar e reabrir não duplica)."""
         if not isinstance(doc, dict):
             raise Erro(400, "corpo deve ser objeto JSON")
@@ -948,22 +1261,32 @@ class Estudio:
             permissao = doc.get("permissao") or c["permissao"] or "perguntar"
             if permissao not in PERMISSOES_CONVERSA:
                 raise Erro(400, f"permissao deve ser uma de {PERMISSOES_CONVERSA}")
-            tipo = "comando" if texto.lstrip().startswith("/") else (
-                "agente" if permissao == "agente" else "consulta")
-            if doc.get("tipo") == "supervisao":
-                tipo = "supervisao"
+            import alfred_atalhos
+            atalho = None if texto.lstrip().startswith("/") else alfred_atalhos.interpretar(texto)
+            tem_pasta = bool(c["pasta"]) or self.db.execute(
+                "SELECT 1 FROM conversa_diretorios WHERE conversa_id=? AND papel='trabalho' AND incluido=1",
+                (cid,)).fetchone() is not None
+            if texto.lstrip().startswith("/") or atalho:
+                tipo = "comando"
+            elif permissao == "agente" or (permissao == "auto" and tem_pasta and alfred_atalhos.parece_acao(texto)):
+                tipo = "agente"
+            else:
+                tipo = "consulta"
+            if doc.get("tipo") in ("supervisao", "consulta"):
+                tipo = doc["tipo"]  # supervisão (Supervisora) ou consulta forçada (saída de recusa)
             if ativo is not None and tipo != "comando":
                 raise Erro(409, "já há um turno executando nesta conversa; aguarde ou cancele", "conflict")
             n = self.db.execute("SELECT COALESCE(MAX(n),0)+1 FROM turnos WHERE conversa_id=?", (cid,)).fetchone()[0]
             tid = "t" + uuid.uuid4().hex[:15]
             agora = time.time()
             pedido = texto.strip()
+            trabalho = {"atalho": atalho, "origem_atalho": "linguagem"} if atalho else {}
             self.db.execute(
                 "INSERT INTO turnos (id, conversa_id, n, command_id, criado, atualizado, tipo, pedido, preset, destino,"
-                " permissao, request_id, estado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " permissao, request_id, estado, trabalho, pai) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (tid, cid, n, comando, agora, agora, tipo, pedido, doc.get("preset") or c["preset"], destino,
-                 permissao, "turno-" + tid, "executando"))
-            if c["titulo"] in ("", "Nova conversa"):
+                 permissao, "turno-" + tid, "executando", _j(trabalho), pai))
+            if c["titulo"] in ("", "Nova conversa") and tipo != "comando":
                 titulo = " ".join(pedido.split())[:80]
                 self.db.execute("UPDATE conversas SET titulo=? WHERE id=?", (titulo, cid))
                 self._fts_del("conversa", cid)

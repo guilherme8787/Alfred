@@ -347,7 +347,7 @@ class Supervisora:
                                       " acao='supervisao' AND estado='pendente'", (time.time(), s["turno_id"]))
             with self.e.lock:
                 self.e.db.execute("UPDATE turnos SET estado='executando' WHERE id=?", (s["turno_id"],))
-            threading.Thread(target=self.rodar, args=(sid,), daemon=True).start()
+            self.ponte.fundo.iniciar(self.rodar, sid)
         elif acao == "cancelar":
             if s["estado"] in ("concluida", "encerrada", "aceita_pelo_usuario"):
                 raise Erro(409, "supervisão já terminou", "conflict")

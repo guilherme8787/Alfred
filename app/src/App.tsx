@@ -1,8 +1,8 @@
-// Layout v3: sidebar de projetos e conversas, conversa central, painel direito (na conversa) e
-// ferramentas (as telas do harness) num grupo recolhível. Monocromático; logo preservado.
+// Fase S (D8): abre direto numa conversa pronta; sidebar mínima (Nova conversa, recentes, projetos);
+// tudo o mais atrás de Opções. As telas completas continuam existindo, acessíveis pelas Opções.
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
-import { fmtCusto, ponte } from "./api";
+import { api, fmtCusto, novoId, ponte } from "./api";
 import { Estado, Faixa, Logo, Modal } from "./componentes";
 import { ProvedorAlfred, useAlfred } from "./contexto";
 import Api from "./telas/Api";
@@ -20,7 +20,8 @@ import NovaConsulta from "./telas/NovaConsulta";
 import Onboarding from "./telas/Onboarding";
 import Privacidade from "./telas/Privacidade";
 import Projeto from "./telas/Projeto";
-import Projetos, { NovaConversa } from "./telas/Projetos";
+import Opcoes from "./telas/Opcoes";
+import Projetos from "./telas/Projetos";
 import Skills from "./telas/Skills";
 import Sobre from "./telas/Sobre";
 import Validadores from "./telas/Validadores";
@@ -42,19 +43,20 @@ export const TELAS: { id: string; nome: string; atalho?: string; C: () => React.
   { id: "api", nome: "API e bridge", C: Api },
   { id: "diagnostico", nome: "Diagnóstico", C: Diagnostico },
   { id: "config", nome: "Configurações", atalho: "Ctrl+,", C: Configuracoes },
+  { id: "onboarding", nome: "Assistente de configuração", C: Onboarding },
   { id: "sobre", nome: "Sobre", C: Sobre },
 ];
 const PRINCIPAIS: Record<string, () => React.JSX.Element> = { projetos: Projetos, projeto: Projeto, conversa: Conversa };
 
 const ATALHOS: [string, string][] = [
-  ["Ctrl+N", "Nova conversa"], ["Enter", "Enviar (Shift+Enter quebra linha)"], ["/", "Comandos no composer"],
+  ["Ctrl+N", "Nova conversa"], ["Enter", "Enviar (Shift+Enter quebra linha)"], ["/", "Comandos no composer (/pasta, /modo…)"],
   ["Ctrl+P", "Projetos"], ["Ctrl+D", "Caixa de decisões"], ["Ctrl+J", "Jobs"], ["Ctrl+H", "Busca e histórico"],
-  ["Ctrl+M", "Contexto e memória"], ["Ctrl+,", "Configurações"], ["Ctrl+R", "Recarregar dados"],
+  ["Ctrl+M", "Contexto e memória"], ["Ctrl+,", "Opções"], ["Ctrl+R", "Recarregar dados"],
   ["Ctrl+W", "Fechar para a bandeja"], ["Ctrl+Q", "Sair (avisa se houver trabalho)"], ["?", "Esta ajuda"],
 ];
 
-function Lateral({ novaConversa, sair, ajuda }: { novaConversa: () => void; sair: () => void; ajuda: () => void }) {
-  const { projetos, conversas, tela, params, irPara, decisoes, aprovacoes, diario, config } = useAlfred();
+function Lateral({ novaConversa, sair, ajuda, opcoes }: { novaConversa: () => void; sair: () => void; ajuda: () => void; opcoes: () => void }) {
+  const { projetos, conversas, tela, params, irPara, decisoes, aprovacoes, diario } = useAlfred();
   const [filtro, setFiltro] = useState("");
   const [abertos, setAbertos] = useState<Record<string, boolean>>({});
   const f = filtro.trim().toLowerCase();
@@ -65,7 +67,8 @@ function Lateral({ novaConversa, sair, ajuda }: { novaConversa: () => void; sair
   }, [conversas]);
   const casa = (t: string) => !f || (t ?? "").toLowerCase().includes(f);
   const pendentes = decisoes.length + aprovacoes.length;
-  const modo = config?.modo ?? "…";
+  // Recentes: conversas com conteúdo (a vazia aberta agora também aparece), mais novas primeiro.
+  const recentes = conversas.filter((c) => (c.n_turnos > 0 || c.mensagens > 0 || (tela === "conversa" && params.id === c.id)) && casa(c.titulo)).slice(0, 15);
   const itemConversa = (c: any) => (
     <button key={c.id} className={`item ${tela === "conversa" && params.id === c.id ? "ativo" : ""}`}
       onClick={() => irPara("conversa", { id: c.id })} data-testid={`conv-${c.id}`} title={c.titulo}>
@@ -75,68 +78,52 @@ function Lateral({ novaConversa, sair, ajuda }: { novaConversa: () => void; sair
     </button>
   );
   return (
-    <nav className="lateral" aria-label="Projetos e conversas">
+    <nav className="lateral" aria-label="Conversas e projetos">
       <div className="lateral-topo">
         <Logo tamanho={30} />
         <span className="nome">Alfred</span>
       </div>
-      <div className="lateral-busca">
-        <input placeholder="Buscar projetos e conversas" value={filtro} onChange={(e) => setFiltro(e.target.value)}
-          data-testid="busca-lateral" aria-label="Buscar projetos e conversas" />
-      </div>
       <div className="lateral-acoes">
         <button onClick={novaConversa} data-testid="nova-conversa">+ Nova conversa</button>
       </div>
-      <div className="lateral-lista">
-        <button className={`item ${tela === "projetos" ? "ativo" : ""}`} onClick={() => irPara("projetos")} data-testid="ir-projetos">
-          <span className="titulo">Projetos</span>
-        </button>
-        {projetos.filter((p) => casa(p.nome) || (porProjeto[p.id] ?? []).some((c) => casa(c.titulo))).map((p) => {
-          const convs = (porProjeto[p.id] ?? []).filter((c) => casa(c.titulo) || casa(p.nome));
-          const aberto = abertos[p.id] ?? true;
-          return (
-            <div className="grupo" key={p.id}>
-              <div className="grupo-cab">
-                <button className="fantasma pequeno" onClick={() => setAbertos((a) => ({ ...a, [p.id]: !aberto }))}
-                  aria-expanded={aberto}>{aberto ? "▾" : "▸"}</button>
-                <button className="link" style={{ textDecoration: "none", flex: 1, textAlign: "left" }}
-                  onClick={() => irPara("projeto", { id: p.id })} data-testid={`proj-${p.id}`}>{p.nome}</button>
-              </div>
-              {aberto && convs.map(itemConversa)}
-            </div>
-          );
-        })}
-        {(porProjeto._avulsas ?? []).filter((c) => casa(c.titulo)).length > 0 && (
-          <div className="grupo">
-            <div className="grupo-cab">Avulsas</div>
-            {(porProjeto._avulsas ?? []).filter((c) => casa(c.titulo)).map(itemConversa)}
-          </div>
-        )}
+      <div className="lateral-busca">
+        <input placeholder="Buscar conversas" value={filtro} onChange={(e) => setFiltro(e.target.value)}
+          data-testid="busca-lateral" aria-label="Buscar conversas e projetos" />
       </div>
-      <div className="ferramentas">
-        <details open={TELAS.some((t) => t.id === tela)}>
-          <summary>Ferramentas</summary>
-          {TELAS.map((t) => (
-            <button key={t.id} className={`item ${t.id === tela ? "ativo" : ""}`} onClick={() => irPara(t.id)} title={t.atalho} data-tela={t.id}>
-              <span className="titulo">{t.nome}</span>
-              {t.id === "decisoes" && pendentes > 0 && <span className="contador alerta">{pendentes}</span>}
-            </button>
-          ))}
-        </details>
+      <div className="lateral-lista">
+        <div className="grupo" data-testid="recentes">
+          <div className="grupo-cab">Recentes</div>
+          {recentes.length === 0 && <div className="nota" style={{ padding: "2px 9px" }}>Suas conversas aparecem aqui.</div>}
+          {recentes.map(itemConversa)}
+        </div>
+        <div className="grupo">
+          <div className="grupo-cab">
+            <button className="link" style={{ textDecoration: "none", color: "inherit" }} onClick={() => irPara("projetos")} data-testid="ir-projetos">Projetos</button>
+          </div>
+          {projetos.filter((p) => casa(p.nome) || (porProjeto[p.id] ?? []).some((c) => casa(c.titulo))).map((p) => {
+            const convs = (porProjeto[p.id] ?? []).filter((c) => casa(c.titulo) || casa(p.nome));
+            const aberto = abertos[p.id] ?? false;
+            return (
+              <div key={p.id}>
+                <div className="item-projeto">
+                  <button className="fantasma pequeno" onClick={() => setAbertos((a) => ({ ...a, [p.id]: !aberto }))} aria-expanded={aberto}>{aberto ? "▾" : "▸"}</button>
+                  <button className={`item ${tela === "projeto" && params.id === p.id ? "ativo" : ""}`} onClick={() => irPara("projeto", { id: p.id })} data-testid={`proj-${p.id}`}>
+                    <span className="titulo">{p.nome}</span><span className="sub">{convs.length}</span></button>
+                </div>
+                {aberto && <div className="sub-lista">{convs.map(itemConversa)}</div>}
+              </div>
+            );
+          })}
+          {projetos.length === 0 && <div className="nota" style={{ padding: "2px 9px" }}>Nenhum ainda — diga "transforma isso num projeto".</div>}
+        </div>
       </div>
       <div className="lateral-rodape">
+        <button className="sec" onClick={opcoes} data-testid="abrir-opcoes">Opções</button>
         <div className="linha">
-          <button className={pendentes ? "alerta pequeno" : "sec pequeno"} onClick={() => irPara("decisoes")} data-testid="selo-decisoes">
-            decisões: {pendentes}
-          </button>
-          <span className="selo" title="Modo de privacidade">modo {modo}</span>
+          {diario && <span className="nota" data-testid="orcamento-dia" title="Gasto de hoje (sem bloquear nada por padrão)">
+            hoje: {fmtCusto(diario.custo_usd, diario.custo_usd_conhecido, diario.chamadas_sem_custo)}</span>}
+          {pendentes > 0 && <button className="alerta pequeno" onClick={() => irPara("decisoes")} data-testid="selo-decisoes">decisões: {pendentes}</button>}
         </div>
-        {diario && (
-          <button className="fantasma pequeno" style={{ textAlign: "left" }} onClick={() => irPara("custos")} data-testid="orcamento-dia">
-            hoje: {fmtCusto(diario.custo_usd, diario.custo_usd_conhecido, diario.chamadas_sem_custo)}
-            {diario.sem_teto ? " · sem teto" : diario.percentual !== null ? ` · ${diario.percentual}% do teto` : ""}
-          </button>
-        )}
         <div className="linha">
           <button className="link" onClick={ajuda}>Atalhos (?)</button>
           <button className="link" onClick={sair} data-testid="sair">Sair</button>
@@ -148,20 +135,33 @@ function Lateral({ novaConversa, sair, ajuda }: { novaConversa: () => void; sair
 
 function Moldura() {
   const ctx = useAlfred();
-  const { app, config, tela, irPara, degradacoes, avisos, recarregar, params } = ctx;
+  const { app, tela, irPara, degradacoes, avisos, recarregar, recarregarLateral, params, aviso, opcoes, abrirOpcoes } = ctx;
   const [ajuda, setAjuda] = useState(false);
-  const [nova, setNova] = useState(false);
+  const setOpcoes = abrirOpcoes;
   const [sairJobs, setSairJobs] = useState<number | null>(null);
   const sair = async () => { const r = await ponte().sair(false); if (!r.ok) setSairJobs(r.jobs ?? 1); };
+  const novaConversa = async () => {
+    try { const c = await api.post("/v1/conversas", { command_id: novoId("nova") }); await recarregarLateral(); irPara("conversa", { id: c.id }); }
+    catch (e) { aviso((e as Error).message, "erro"); }
+  };
+  const rodando = app?.sidecar.fase === "rodando";
+
+  // A1: ao abrir, cai numa conversa pronta (reaproveita a avulsa vazia; senão cria na última pasta).
+  useEffect(() => {
+    if (tela !== "inicio" || !rodando) return;
+    api.post("/v1/conversas/inicial", {}).then(async (c: any) => { await recarregarLateral(); irPara("conversa", { id: c.id }); })
+      .catch(() => irPara("projetos"));
+  }, [tela, rodando, irPara, recarregarLateral]);
 
   useEffect(() => {
     const f = async (e: KeyboardEvent) => {
       const emCampo = (e.target as HTMLElement)?.closest("input, textarea, select");
       const k = e.key.toLowerCase();
       if (e.ctrlKey && !e.altKey) {
-        const mapa: Record<string, string> = { d: "decisoes", j: "jobs", h: "historico", m: "memoria", ",": "config", p: "projetos" };
+        const mapa: Record<string, string> = { d: "decisoes", j: "jobs", h: "historico", m: "memoria", p: "projetos" };
         if (mapa[k]) { e.preventDefault(); irPara(mapa[k]); return; }
-        if (k === "n") { e.preventDefault(); setNova(true); return; }
+        if (k === ",") { e.preventDefault(); setOpcoes(true); return; }
+        if (k === "n") { e.preventDefault(); novaConversa(); return; }
         if (k === "r") { e.preventDefault(); recarregar(); return; }
         if (k === "w") { e.preventDefault(); ponte().esconder(); return; }
         if (k === "q") { e.preventDefault(); sair(); return; }
@@ -170,37 +170,32 @@ function Moldura() {
     };
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
-  }, [irPara, recarregar]);
+  }, [irPara, recarregar]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!app) return <div className="inicial"><Logo tamanho={72} /><span>Iniciando o Alfred…</span></div>;
-  const precisaOnboarding = config && !config.app?.onboarding_concluido;
+  if (!app || (tela === "inicio" && app.sidecar.fase !== "falhou")) return <div className="inicial"><Logo tamanho={72} /><span>{app ? "Abrindo uma conversa…" : "Iniciando o Alfred…"}</span></div>;
   const Principal = PRINCIPAIS[tela];
   const Tela = Principal ?? TELAS.find((t) => t.id === tela)?.C ?? Projetos;
-  const naConversa = tela === "conversa" && !precisaOnboarding;
+  const naConversa = tela === "conversa";
 
   return (
-    <div className={`moldura ${naConversa ? "com-painel" : ""}`}>
-      <Lateral novaConversa={() => setNova(true)} sair={sair} ajuda={() => setAjuda(true)} />
+    <div className={`moldura ${naConversa ? "na-conversa" : ""}`}>
+      <Lateral novaConversa={novaConversa} sair={sair} ajuda={() => setAjuda(true)} opcoes={() => setOpcoes(true)} />
       {naConversa ? <Conversa key={params.id} /> : <div className="centro">
-        {degradacoes.length > 0 && !precisaOnboarding && (
+        {degradacoes.some((d) => d.id === "sidecar") && (
           <div className="degradacoes" data-testid="degradacoes">
-            {degradacoes.map((d) => (
-              <Faixa key={d.id} tipo={d.id === "sidecar" ? "erro" : "aviso"}>
-                {d.texto} <button className="link" onClick={() => irPara(d.tela)}>ver</button>
-              </Faixa>
-            ))}
+            {degradacoes.filter((d) => d.id === "sidecar").map((d) => (
+              <Faixa key={d.id} tipo="erro">{d.texto} <button className="link" onClick={() => irPara(d.tela)}>ver</button></Faixa>))}
           </div>
         )}
         {app.sidecar.fase !== "rodando" && app.sidecar.fase !== "falhou" && (
           <div className="degradacoes"><Faixa tipo="info">Serviço local {app.sidecar.fase}…</Faixa></div>
         )}
-        {precisaOnboarding ? <main className="conteudo"><Onboarding /></main>
-          : <main className="conteudo" data-testid="conteudo"><div className="conteudo estreito" style={{ padding: 0, overflow: "visible" }}><Tela /></div></main>}
+        <main className="conteudo" data-testid="conteudo"><div className="conteudo estreito" style={{ padding: 0, overflow: "visible" }}><Tela /></div></main>
       </div>}
       <div className="avisos" aria-live="polite">
         {avisos.map((a) => <div key={a.id} className={`aviso aviso-${a.tipo}`}>{a.texto}</div>)}
       </div>
-      <NovaConversa aberto={nova} fechar={() => setNova(false)} />
+      {!naConversa && <Opcoes aberto={opcoes} fechar={() => setOpcoes(false)} />}
       <Modal titulo="Atalhos de teclado" aberto={ajuda} fechar={() => setAjuda(false)}>
         <table className="tabela"><tbody>{ATALHOS.map(([k, v]) => <tr key={k}><td><kbd>{k}</kbd></td><td>{v}</td></tr>)}</tbody></table>
       </Modal>

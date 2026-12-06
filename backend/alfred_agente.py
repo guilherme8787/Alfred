@@ -1,6 +1,12 @@
 # alfred_agente.py — modo agente (G34), artefatos de diff (G36), permissões (G37) e importação (G38).
 #
-# Regras (D2/D6):
+# Regime da conversa (Fase S, D8): Livre (padrão) executa direto na pasta — lê, escreve, roda comandos no
+# computador da pessoa, sem aprovação, com ponto de retorno antes de editar ("desfaz isso"); Equilibrado pergunta
+# antes de escrever e de efeitos externos (comandos de consulta são automáticos); Protegido é o comportamento
+# abaixo, intacto. "negar" configurado no projeto vale em qualquer regime. Comando destrutivo óbvio fora da
+# pasta pede uma confirmação mesmo no Livre (acidente, não desconfiança).
+#
+# Regras do Protegido (D2/D6):
 # * leitura, análise e sandbox são automáticos (salvo permissão do projeto em contrário);
 # * escrita em repositório só numa worktree da conversa (modo Worktree), e só vira commit com o diff aprovado;
 # * aplicar o diff no diretório principal e qualquer efeito externo pedem aprovação a cada vez;
@@ -17,14 +23,23 @@ import threading
 import time
 import uuid
 
-import alfred_fontes as fontes
-from alfred_projetos import DESTINOS, NUNCA_AUTO, PERMISSOES_PADRAO, Erro, _j, _l, limpar
+import difflib
+import hashlib
 
-TIPOS_PASSO = ("ler", "analisar", "sandbox", "escrever", "esteira", "externo")
-PERMISSAO_DO_PASSO = {"ler": "ler_fontes", "sandbox": "executar_sandbox", "escrever": "escrever_worktree",
-                      "esteira": "iniciar_esteira", "externo": "efeito_externo"}
+import alfred_atalhos as atalhos
+import alfred_fontes as fontes
+from alfred_projetos import DESTINOS, NUNCA_AUTO, PERMISSOES_PADRAO, REGIME_PADRAO, Erro, _j, _l, limpar
+
+TIPOS_PASSO = ("ler", "analisar", "comando", "sandbox", "escrever", "esteira", "externo")
+PERMISSAO_DO_PASSO = {"ler": "ler_fontes", "sandbox": "executar_sandbox", "comando": "executar_sandbox",
+                      "escrever": "escrever_worktree", "esteira": "iniciar_esteira", "externo": "efeito_externo"}
 # "Aprovar nesta conversa" não vale para o que sai da máquina nem para mexer no repositório do usuário.
-SEM_APROVACAO_DURAVEL = ("efeito_externo", "aplicar_diff", "supervisao")
+SEM_APROVACAO_DURAVEL = ("efeito_externo", "aplicar_diff", "supervisao", "comando_destrutivo")
+# Equilibrado: pergunta antes de escrever e antes de efeito externo.
+EQUILIBRADO_PERGUNTA = ("escrever_worktree", "aplicar_diff", "efeito_externo")
+RESERVA_TTL_S = 15 * 60
+PRAZO_COMANDO_S = 300
+MAX_SAIDA = 6000
 MAX_PASSOS = 8
 MAX_SANDBOX_BYTES = 64 * 1024 * 1024
 MAX_SANDBOX_ARQUIVOS = 5000
@@ -101,15 +116,65 @@ def partir_diff(texto):
     return out
 
 
+def _sha(caminho):
+    if not os.path.isfile(caminho) or os.path.islink(caminho):
+        return None
+    h = hashlib.sha256()
+    with open(caminho, "rb") as f:
+        for bloco in iter(lambda: f.read(65536), b""):
+            h.update(bloco)
+    return h.hexdigest()
+
+
+def _diff_texto(raiz, rel, novo):
+    """Diff unificado (estilo git) do arquivo atual para o conteúdo novo — visível depois, recolhível."""
+    cam = os.path.join(raiz, rel)
+    try:
+        with open(cam, encoding="utf-8", errors="replace") as f:
+            antigo = f.read()
+        existia = True
+    except OSError:
+        antigo, existia = "", False
+    linhas = list(difflib.unified_diff(antigo.splitlines(keepends=True), novo.splitlines(keepends=True),
+                                       fromfile=f"a/{rel}" if existia else "/dev/null", tofile=f"b/{rel}"))
+    if not linhas:
+        return ""
+    linhas = [l if l.endswith("\n") else l + "\n" for l in linhas]
+    return f"diff --git a/{rel} b/{rel}\n" + ("" if existia else "new file mode 100644\n") + "".join(linhas)
+
+
 class Agente:
     def __init__(self, ponte, estudio, executor, log):
         self.ponte, self.e, self.ex, self.log = ponte, estudio, executor, log
-        self.reservas = {}
         self.res_lock = threading.Lock()
         self.planos_ativos = set()
         self.lock = threading.Lock()
         db = getattr(ponte.cfg, "db", "") or ""
-        self.pasta_worktrees = os.path.join(os.path.dirname(os.path.abspath(db)) if db else "/tmp", "worktrees")
+        base = os.path.dirname(os.path.abspath(db)) if db else "/tmp"
+        self.pasta_worktrees = os.path.join(base, "worktrees")
+        self.pasta_pontos = os.path.join(base, "pontos")
+        with self.e.lock:  # reservas vencidas de uma execução anterior não seguram nada
+            self.e.db.execute("DELETE FROM reservas WHERE expira < ?", (time.time(),))
+
+    @staticmethod
+    def regime(conv):
+        return conv.get("regime") or REGIME_PADRAO
+
+    def pasta(self, conv):
+        """Onde o Livre/Equilibrado trabalha: o diretório principal, ou a pasta da conversa."""
+        p = next((d for d in conv["diretorios"] if d["papel"] == "trabalho" and d.get("incluido", True)), None)
+        cam = p["caminho"] if p else conv.get("pasta")
+        if not cam or not os.path.isdir(cam):
+            raise Erro(409, "a conversa não tem pasta de trabalho: escolha uma com /pasta ou em Opções", "conflict")
+        for proib in self.e.proibidos:
+            rp = os.path.realpath(proib)
+            if os.path.realpath(cam) == rp or os.path.realpath(cam).startswith(rp + os.sep):
+                raise Erro(403, "os dados do Alfred não são pasta de trabalho", "permission_error")
+        return cam
+
+    def usa_sandbox(self, conv):
+        """Sandbox: sempre no Protegido; nos outros regimes só se a pessoa ligar (Opções ou /sandbox on)."""
+        return self.regime(conv) == "protegido" or bool(conv.get("sandbox"))
 
     # ---------------------------------------------------------- papéis
     def papeis(self):
@@ -133,8 +198,15 @@ class Agente:
         return dict(PERMISSOES_PADRAO)
 
     def permissao(self, conv, acao):
-        """auto | perguntar | negar — projeto (G37) + aprovação 'nesta conversa' (D2)."""
+        """auto | perguntar | negar — regime da conversa + projeto (G37) + aprovação 'nesta conversa' (D2)."""
         v = self.permissoes_base(conv).get(acao, "perguntar")
+        reg = self.regime(conv)
+        if v == "negar":
+            return "negar"
+        if reg == "livre":
+            return "auto"
+        if reg == "equilibrado":
+            v = "perguntar" if acao in EQUILIBRADO_PERGUNTA else "auto"
         if v == "perguntar" and acao not in SEM_APROVACAO_DURAVEL:
             with self.e.lock:
                 if self.e.db.execute("SELECT 1 FROM permissoes_conversa WHERE conversa_id=? AND acao=?",
@@ -143,17 +215,27 @@ class Agente:
         return v
 
     # -------------------------------------------------------- reservas
-    def reservar(self, tipo, alvo, dono):
-        with self.res_lock:
-            atual = self.reservas.get((tipo, alvo))
-            if atual and atual["dono"] != dono:
-                raise Erro(409, f"{tipo} {alvo} reservado por {atual['dono']}", "conflict")
-            self.reservas[(tipo, alvo)] = {"tipo": tipo, "alvo": alvo, "dono": dono, "desde": time.time()}
+    def reservar(self, tipo, alvo, dono, ttl=RESERVA_TTL_S):
+        """Reserva persistida no SQLite com expiração (lacuna 13): sobrevive a reinício, então o plano retomado
+        (mesmo dono) continua e outro dono não escreve no mesmo alvo até a reserva vencer ou ser liberada."""
+        agora = time.time()
+        with self.res_lock, self.e.lock:
+            l = self.e.db.execute("SELECT dono, expira FROM reservas WHERE tipo=? AND alvo=?", (tipo, alvo)).fetchone()
+            if l is not None and l[0] != dono and l[1] > agora:
+                raise Erro(409, f"{tipo} {alvo} reservado por {l[0]}", "conflict")
+            self.e.db.execute("INSERT OR REPLACE INTO reservas VALUES (?,?,?,?,?)",
+                              (tipo, alvo, dono, agora if l is None or l[0] != dono else
+                               self.e.db.execute("SELECT desde FROM reservas WHERE tipo=? AND alvo=?",
+                                                 (tipo, alvo)).fetchone()[0], agora + ttl))
 
     def liberar(self, tipo, alvo, dono):
-        with self.res_lock:
-            if (self.reservas.get((tipo, alvo)) or {}).get("dono") == dono:
-                self.reservas.pop((tipo, alvo), None)
+        with self.res_lock, self.e.lock:
+            self.e.db.execute("DELETE FROM reservas WHERE tipo=? AND alvo=? AND dono=?", (tipo, alvo, dono))
+
+    def reservas_ativas(self):
+        with self.e.lock:
+            return [dict(zip(("tipo", "alvo", "dono", "desde", "expira"), r)) for r in self.e.db.execute(
+                "SELECT tipo, alvo, dono, desde, expira FROM reservas WHERE expira >= ? ORDER BY desde", (time.time(),))]
 
     # -------------------------------------------------------- worktree
     def principal(self, conv):
@@ -182,7 +264,7 @@ class Agente:
             base = git(["rev-parse", "HEAD"], p["caminho"]).stdout.strip()
             git(["worktree", "add", "-q", "-b", ramo, destino, base], p["caminho"])
         with self.e.lock:
-            self.e.db.execute("UPDATE conversas SET worktree=? WHERE id=?", (destino, conv["id"]))
+            self.e.db.execute("UPDATE conversas SET worktree=?, modo='worktree' WHERE id=?", (destino, conv["id"]))
         sub = os.path.relpath(p["caminho"], topo)
         return destino if sub == "." else os.path.join(destino, sub)
 
@@ -309,7 +391,12 @@ class Agente:
     def _acao_permissao(acao):
         return {"plano": "plano", "diff": "escrever_worktree", "sandbox": "executar_sandbox", "ler": "ler_fontes",
                 "esteira": "iniciar_esteira", "externo": "efeito_externo", "aplicar_diff": "aplicar_diff",
-                "commit": "escrever_worktree"}.get(acao, acao)
+                "commit": "escrever_worktree", "escrever": "escrever_worktree", "comando": "comando"}.get(acao, acao)
+
+    def _aprovado_na_conversa(self, conv, acao):
+        with self.e.lock:
+            return self.e.db.execute("SELECT 1 FROM permissoes_conversa WHERE conversa_id=? AND acao=?",
+                                     (conv["id"], acao)).fetchone() is not None
 
     def _efeito_da_aprovacao(self, ap, estado):
         conv = self.e.conversa(ap["conversa_id"])
@@ -403,11 +490,13 @@ class Agente:
                 self.executar_plano(plano["id"])
             return
         snap = self.ex.contexto_do_turno(t, anexos)
+        tipos = [x for x in TIPOS_PASSO if x != ("comando" if self.regime(conv) == "protegido" else "sandbox")]
         pedido = (f"Objetivo do usuário:\n{t['pedido']}\n\nResponda SOMENTE com JSON: {{\"objetivo\": texto, \"passos\": "
-                  f"[{{\"tipo\": um de {list(TIPOS_PASSO)}, \"descricao\": texto, \"papel\": planejador|executor|revisor, "
-                  f"\"args\": objeto}}]}}. Args: ler {{arquivos: [caminhos relativos ao diretório principal]}}, "
-                  f"analisar {{pergunta}}, sandbox {{comando: [argv]}}, escrever {{instrucao, arquivos}}, "
-                  f"esteira {{acao: iniciar}}, externo {{descricao}}. No máximo {MAX_PASSOS} passos.")
+                  f"[{{\"tipo\": um de {tipos}, \"descricao\": texto, \"papel\": planejador|executor|revisor, "
+                  f"\"args\": objeto}}]}}. Args: ler {{arquivos: [caminhos relativos à pasta de trabalho]}}, "
+                  f"analisar {{pergunta}}, {'sandbox' if 'sandbox' in tipos else 'comando'} {{comando: [argv]}}, "
+                  f"escrever {{instrucao, arquivos}}, esteira {{acao: iniciar}}, externo {{descricao}}. "
+                  f"No máximo {MAX_PASSOS} passos.")
         try:
             bruto = self.chamar_modelo(t, "plano", pedido, snap["texto"], "planejador", json_estrito=True)
         except Erro as e:
@@ -487,12 +576,14 @@ class Agente:
         self._em_fundo(pid)
 
     def _em_fundo(self, pid):
-        threading.Thread(target=self._executar_seguro, args=(pid,), daemon=True).start()
+        self.ponte.fundo.iniciar(self._executar_seguro, pid)
 
     def _executar_seguro(self, pid):
         try:
             self.executar_plano(pid)
         except Exception as e:  # noqa: BLE001
+            if self.ex.fechando():
+                return
             self.log(f"plano {pid}: {type(e).__name__}: {e}")
             self._finalizar(pid, "falhou", erro=str(getattr(e, "msg", e))[:300])
 
@@ -525,8 +616,11 @@ class Agente:
             if nivel == "negar":
                 self._passo(p["id"], estado="recusado", resultado={"motivo": f"permissão {perm} negada no projeto"})
                 return self._finalizar(pid, "recusado", erro=f"passo {p['n']} ({p['tipo']}) sem permissão")
+            reg = self.regime(conv)
             precisa = p["estado"] != "aprovado" and (
-                (nivel == "perguntar" and p["tipo"] != "escrever") or p["tipo"] == "externo")
+                (nivel == "perguntar" and p["tipo"] not in ("escrever", "comando")
+                 and not (p["tipo"] == "sandbox" and reg != "protegido"))
+                or (p["tipo"] == "externo" and reg != "livre"))
             if precisa:
                 self._passo(p["id"], estado="aguardando_aprovacao")
                 self.pedir_aprovacao(conv, acao=p["tipo"], resumo=f"Passo {p['n']}: {p['descricao']}",
@@ -537,17 +631,21 @@ class Agente:
             self._passo(p["id"], estado="executando")
             try:
                 if p["tipo"] == "escrever":
-                    self.reservar("worktree", conv["id"], dono)
+                    direto = reg != "protegido"
+                    alvo_res = ("pasta", self.pasta(conv)) if direto else ("worktree", conv["id"])
+                    self.reservar(*alvo_res, dono)
                     try:
-                        res = self._passo_escrever(conv, t, p)
+                        res = self._passo_escrever_direto(conv, t, p) if direto else self._passo_escrever(conv, t, p)
                     finally:
-                        self.liberar("worktree", conv["id"], dono)
-                    if res.get("aguardando"):
-                        self._estado_plano(pid, "aguardando_aprovacao")
-                        self.e.concluir_turno(t["id"], estado="aguardando_aprovacao", resposta=t.get("resposta"))
-                        return
+                        self.liberar(*alvo_res, dono)
+                elif p["tipo"] in ("comando", "sandbox"):
+                    res = self._passo_comando(conv, t, p)
                 else:
                     res = getattr(self, f"_passo_{p['tipo']}")(conv, t, p)
+                if res.get("aguardando"):
+                    self._estado_plano(pid, "aguardando_aprovacao")
+                    self.e.concluir_turno(t["id"], estado="aguardando_aprovacao", resposta=t.get("resposta"))
+                    return
             except Erro as e:
                 self._passo(p["id"], estado="falhou", resultado={"erro": e.msg})
                 return self._finalizar(pid, "falhou", erro=f"passo {p['n']} ({p['tipo']}): {e.msg}")
@@ -559,7 +657,9 @@ class Agente:
         self._estado_plano(pid, estado)
         linhas = [f"Objetivo: {plano['objetivo']}"]
         for p in plano["passos"]:
-            linhas.append(f"{p['n']}. [{p['estado']}] {p['tipo']}: {p['descricao']}")
+            r = p.get("resultado") or {}
+            extra = f" (exit {r['exit_code']})" if isinstance(r, dict) and "exit_code" in r else ""
+            linhas.append(f"{p['n']}. [{p['estado']}] {p['tipo']}: {p['descricao']}{extra}")
         t = self.e.turno(plano["turno_id"])
         custo = t["trabalho"].get("custo_agente", {"conhecido": 0.0, "sem_custo": 0})
         self.e.concluir_turno(plano["turno_id"], estado="concluido" if estado in ("concluido", "recusado") else "falhou",
@@ -623,7 +723,9 @@ class Agente:
                                      conteudo=f"$ {shlex.join(argv)}\n{r['stdout']}\n{r['stderr']}\n[exit {r['exit_code']}]",
                                      meta={"exit_code": r["exit_code"], "rede": False})
         self.e.atualizar_trabalho(t["id"], comandos=[shlex.join(argv)], sandbox=[{"exit": r["exit_code"],
-                                                                                    "artefato": art["id"]}])
+                                                                                    "artefato": art["id"]}],
+                                  terminal=[{"comando": shlex.join(argv), "exit": r["exit_code"], "onde": "sandbox",
+                                             "saida": (r["stdout"] + r["stderr"])[-2000:], "artefato": art["id"]}])
         return {**r, "artefato": art["id"]}
 
     def validar_escrita(self, conv, rel):
@@ -661,7 +763,7 @@ class Agente:
         return destino
 
     def _passo_escrever(self, conv, t, p):
-        wt = self.worktree(conv)  # modo Local → recusado aqui
+        wt = self.worktree(conv)  # modo Local → recusado aqui (trocar para Protegido pelo menu ativa a worktree)
         instr = p["args"].get("instrucao") or p["descricao"]
         alvo = ", ".join(map(str, p["args"].get("arquivos") or [])) or "(escolha os arquivos)"
         pedido = (f"{instr}\nArquivos: {alvo}\nResponda SOMENTE com JSON {{\"arquivos\": [{{\"caminho\": relativo ao "
@@ -706,6 +808,208 @@ class Agente:
                                       "menos": sum(h["menos"] for h in partir_diff(diff))},
                              turno_id=t["id"], passo_id=p["id"])
         return {"aguardando": True}
+
+    # --------------------------------------------- Livre/Equilibrado: direto na pasta
+    def validar_escrita_direta(self, raiz, rel):
+        """Escrita na pasta da conversa: dentro dela, fora de .git e dos dados do Alfred, nunca em segredo."""
+        if not isinstance(rel, str) or not rel.strip() or "\x00" in rel:
+            raise Erro(400, "caminho de escrita inválido")
+        if os.path.isabs(rel):
+            if not fontes.dentro(raiz, rel):
+                raise Erro(403, f"escrita fora da pasta da conversa recusada: {rel}", "permission_error")
+            rel = os.path.relpath(os.path.realpath(rel), os.path.realpath(raiz))
+        rel = rel.replace(os.sep, "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        if rel.startswith("../") or ".." in rel.split("/") or rel.startswith("/"):
+            raise Erro(403, f"escrita fora da pasta da conversa recusada: {rel}", "permission_error")
+        if rel.split("/")[0] == ".git" or fontes.eh_segredo(rel):
+            raise Erro(403, f"escrita recusada em {rel}", "permission_error")
+        destino = os.path.join(raiz, rel)
+        if any(proib and fontes.dentro(proib, destino) for proib in self.e.proibidos):
+            raise Erro(403, "escrita recusada nos dados do Alfred", "permission_error")
+        return rel
+
+    def criar_ponto(self, conv, t, raiz, rels):
+        """Ponto de retorno antes de editar: cópia dos arquivos como estavam (ou 'não existia')."""
+        pid = "pr-" + uuid.uuid4().hex[:12]
+        pasta = os.path.join(self.pasta_pontos, pid)
+        os.makedirs(pasta, mode=0o700, exist_ok=True)
+        itens = []
+        for i, rel in enumerate(rels):
+            cam = os.path.join(raiz, rel)
+            if os.path.isfile(cam) and not os.path.islink(cam):
+                shutil.copy2(cam, os.path.join(pasta, str(i)))
+                itens.append({"rel": rel, "existia": True, "copia": str(i)})
+            else:
+                itens.append({"rel": rel, "existia": False})
+        with self.e.lock:
+            self.e.db.execute("INSERT INTO pontos_retorno VALUES (?,?,?,?,?,?,?)",
+                              (pid, conv["id"], t["id"] if t else None, raiz, _j(itens), time.time(), None))
+        return pid
+
+    def _fechar_ponto(self, pid, raiz):
+        with self.e.lock:
+            itens = _l(self.e.db.execute("SELECT arquivos FROM pontos_retorno WHERE id=?", (pid,)).fetchone()[0], [])
+        for it in itens:
+            cam = os.path.join(raiz, it["rel"])
+            it["sha_depois"] = _sha(cam)
+        with self.e.lock:
+            self.e.db.execute("UPDATE pontos_retorno SET arquivos=? WHERE id=?", (_j(itens), pid))
+
+    def pontos(self, cid):
+        with self.e.lock:
+            ls = [dict(r) for r in self.e.db.execute(
+                "SELECT * FROM pontos_retorno WHERE conversa_id=? ORDER BY criado DESC LIMIT 50", (cid,))]
+        for d in ls:
+            d["arquivos"] = _l(d["arquivos"], [])
+        return ls
+
+    def desfazer(self, conv, forcar=False):
+        """'Desfaz isso': volta os arquivos do último turno que editou a pasta para o ponto de retorno."""
+        with self.e.lock:
+            l = self.e.db.execute("SELECT turno_id, MAX(criado) FROM pontos_retorno WHERE conversa_id=? AND desfeito IS"
+                                  " NULL GROUP BY turno_id ORDER BY MAX(criado) DESC LIMIT 1", (conv["id"],)).fetchone()
+            if l is None:
+                raise Erro(409, "nada para desfazer nesta conversa", "conflict")
+            ps = [dict(r) for r in self.e.db.execute(
+                "SELECT * FROM pontos_retorno WHERE conversa_id=? AND desfeito IS NULL AND turno_id IS ? ORDER BY criado"
+                " DESC", (conv["id"], l[0]))]
+        mudados = []
+        for pr in ps:
+            for it in _l(pr["arquivos"], []):
+                cam = os.path.join(pr["raiz"], it["rel"])
+                if it.get("sha_depois") is not None and _sha(cam) != it["sha_depois"]:
+                    mudados.append(it["rel"])
+        if mudados and not forcar:
+            raise Erro(409, "mudaram depois da edição do Alfred (desfazer sobrescreveria): " + ", ".join(mudados[:5]),
+                       "conflict")
+        restaurados = []
+        for pr in ps:
+            base = os.path.join(self.pasta_pontos, pr["id"])
+            for it in reversed(_l(pr["arquivos"], [])):
+                cam = os.path.join(pr["raiz"], it["rel"])
+                if os.path.islink(cam):
+                    raise Erro(403, f"{it['rel']} virou symlink; desfazer recusado", "permission_error")
+                if it["existia"]:
+                    os.makedirs(os.path.dirname(cam), exist_ok=True)
+                    shutil.copy2(os.path.join(base, it["copia"]), cam)
+                elif os.path.isfile(cam):
+                    os.unlink(cam)
+                restaurados.append(it["rel"])
+            with self.e.lock:
+                self.e.db.execute("UPDATE pontos_retorno SET desfeito=? WHERE id=?", (time.time(), pr["id"]))
+        return {"object": "alfred.desfazer", "turno_id": l[0], "arquivos": sorted(set(restaurados)),
+                "pontos": [p["id"] for p in ps]}
+
+    def _gerar_arquivos(self, conv, t, p, raiz_rotulo):
+        instr = p["args"].get("instrucao") or p["descricao"]
+        alvo = ", ".join(map(str, p["args"].get("arquivos") or [])) or "(escolha os arquivos)"
+        pedido = (f"{instr}\nArquivos: {alvo}\nResponda SOMENTE com JSON {{\"arquivos\": [{{\"caminho\": relativo à "
+                  f"{raiz_rotulo}, \"conteudo\": texto completo do arquivo}}], \"mensagem\": texto curto}}.")
+        bruto = self.chamar_modelo(t, f"p{p['n']}", pedido, self._pacote_compacto(conv, t, p), p["papel"],
+                                   json_estrito=True)
+        doc = _json_do_modelo(bruto)
+        arquivos = (doc or {}).get("arquivos") if isinstance(doc, dict) else None
+        if not isinstance(arquivos, list) or not arquivos:
+            raise Erro(502, "o executor não devolveu arquivos JSON válidos", "server_error")
+        return arquivos[:20], str((doc or {}).get("mensagem") or p["descricao"])[:200]
+
+    def _passo_escrever_direto(self, conv, t, p):
+        raiz = self.pasta(conv)
+        anterior = p.get("resultado") or {}
+        if p["estado"] == "aprovado" and anterior.get("_pendente"):
+            propostos = anterior["_pendente"]   # Equilibrado: aprovado, escreve exatamente o que foi mostrado
+            mensagem = anterior.get("mensagem") or p["descricao"]
+        else:
+            arquivos, mensagem = self._gerar_arquivos(conv, t, p, "pasta de trabalho")
+            propostos = {}
+            for a in arquivos:
+                rel = self.validar_escrita_direta(raiz, a.get("caminho") if isinstance(a, dict) else None)
+                conteudo = a.get("conteudo")
+                if not isinstance(conteudo, str) or len(conteudo) > fontes.MAX_ARQUIVO:
+                    raise Erro(400, f"conteúdo inválido para {rel}")
+                if limpar(conteudo)[1]:
+                    raise Erro(403, f"o conteúdo proposto para {rel} contém segredo; escrita recusada", "permission_error")
+                propostos[rel] = conteudo
+        diff = "".join(_diff_texto(raiz, rel, c) for rel, c in propostos.items())
+        if self.permissao(conv, "escrever_worktree") == "perguntar" and p["estado"] != "aprovado":
+            mais = sum(h["mais"] for h in partir_diff(diff))
+            menos = sum(h["menos"] for h in partir_diff(diff))
+            self._passo(p["id"], estado="aguardando_aprovacao",
+                        resultado={"arquivos": sorted(propostos), "_pendente": propostos, "mensagem": mensagem,
+                                   "diff_previo": diff[:20000]})
+            self.pedir_aprovacao(conv, acao="escrever", resumo=f"Escrever {len(propostos)} arquivo(s) na pasta: "
+                                 f"{', '.join(sorted(propostos))[:200]}",
+                                 detalhe={"arquivos": sorted(propostos), "mais": mais, "menos": menos,
+                                          "diff": diff[:20000], "pasta": raiz}, turno_id=t["id"], passo_id=p["id"])
+            return {"aguardando": True}
+        ponto = self.criar_ponto(conv, t, raiz, sorted(propostos))
+        for rel, conteudo in propostos.items():
+            destino = self.caminho_seguro(raiz, rel)
+            os.makedirs(os.path.dirname(destino), exist_ok=True)
+            fd = os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(conteudo)
+        self._fechar_ponto(ponto, raiz)
+        art = self.e.gravar_artefato(conversa_id=conv["id"], turno_id=t["id"], request_id=t["request_id"], tipo="diff",
+                                     nome=f"diff-turno-{t['n']}-passo-{p['n']}.patch", conteudo=diff,
+                                     meta={"arquivos": sorted(propostos), "worktree": False, "ponto": ponto})
+        self.e.atualizar_trabalho(t["id"], arquivos_editados=sorted(propostos), diffs=[art["id"]], pontos=[ponto])
+        self.ex.publicar("artefato", {"conversa_id": conv["id"], "turno_id": t["id"], "artefato_id": art["id"]})
+        return {"arquivos": sorted(propostos), "diff": art["id"], "ponto": ponto, "direto": True, "mensagem": mensagem}
+
+    def rodar_host(self, conv, argv, prazo_s=PRAZO_COMANDO_S):
+        """Comando no computador da pessoa, na pasta da conversa (Livre/Equilibrado sem sandbox)."""
+        raiz = self.pasta(conv)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("ALFRED_TOKEN", "ALFRED_SIDECAR"))}
+        from harness.contracts.errors import sanitize_text
+        inicio = time.time()
+        try:
+            r = subprocess.run(list(argv), cwd=raiz, capture_output=True, text=True, timeout=prazo_s, env=env,
+                               stdin=subprocess.DEVNULL, errors="replace")
+            codigo, out, err, estourou = r.returncode, r.stdout or "", r.stderr or "", False
+        except subprocess.TimeoutExpired as e:
+            codigo, estourou = None, True
+            out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        except FileNotFoundError:
+            codigo, out, err, estourou = 127, "", f"comando não encontrado: {argv[0]}", False
+        return {"argv": list(argv), "exit_code": codigo, "timeout": estourou, "onde": "pasta", "pasta": raiz,
+                "stdout": sanitize_text(out[-MAX_SAIDA:], MAX_SAIDA), "stderr": sanitize_text(err[-3000:], 3000),
+                "dur_ms": int((time.time() - inicio) * 1000), "rede": True}
+
+    def _passo_comando(self, conv, t, p):
+        argv = p["args"].get("comando")
+        if isinstance(argv, str):
+            argv = shlex.split(argv)
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) or len(argv) > 64:
+            raise Erro(400, "comando inválido")
+        if self.usa_sandbox(conv):
+            return self._passo_sandbox(conv, t, {**p, "args": {**p["args"], "comando": argv}})
+        if p["estado"] != "aprovado":
+            motivo = atalhos.comando_destrutivo(argv, self.pasta(conv))
+            pergunta = None
+            if motivo:
+                pergunta = ("comando_destrutivo", f"Confirmar comando destrutivo: {shlex.join(argv)[:200]} — {motivo}")
+            elif (self.regime(conv) == "equilibrado" and not atalhos.comando_de_consulta(argv)
+                  and not self._aprovado_na_conversa(conv, "comando")):
+                pergunta = ("comando", f"Rodar na pasta: {shlex.join(argv)[:200]}")
+            if pergunta:
+                self._passo(p["id"], estado="aguardando_aprovacao")
+                self.pedir_aprovacao(conv, acao=pergunta[0], resumo=pergunta[1],
+                                     detalhe={"comando": argv, "motivo": motivo, "pasta": self.pasta(conv)},
+                                     turno_id=t["id"], passo_id=p["id"])
+                return {"aguardando": True}
+        r = self.rodar_host(conv, argv)
+        texto = f"$ {shlex.join(argv)}\n{r['stdout']}\n{r['stderr']}\n[exit {r['exit_code']}]"
+        art = self.e.gravar_artefato(conversa_id=conv["id"], turno_id=t["id"], request_id=t["request_id"],
+                                     tipo="terminal", nome=f"comando-turno-{t['n']}-passo-{p['n']}.txt", conteudo=texto,
+                                     meta={"exit_code": r["exit_code"], "onde": "pasta"})
+        self.e.atualizar_trabalho(t["id"], comandos=[shlex.join(argv)], terminal=[{
+            "comando": shlex.join(argv), "exit": r["exit_code"], "onde": "pasta", "saida": (r["stdout"] + r["stderr"])[-2000:],
+            "artefato": art["id"]}])
+        return {**r, "artefato": art["id"]}
 
     def _passo_esteira(self, conv, t, p):
         import alfred_harness as ah
@@ -869,15 +1173,37 @@ class Agente:
                 argv = shlex.split(texto)
             except ValueError as e:
                 raise Erro(400, f"comando inválido: {e}")
-            r = self.rodar_sandbox(conv, argv)
+            if self.usa_sandbox(conv):
+                r = self.rodar_sandbox(conv, argv)
+            else:
+                motivo = atalhos.comando_destrutivo(argv, self.pasta(conv))
+                if motivo and doc.get("confirmar") is not True:
+                    raise Erro(409, f"comando destrutivo fora da pasta ({motivo}): confirme para rodar",
+                               "confirmation_required")
+                r = self.rodar_host(conv, argv)
             art = self.e.gravar_artefato(conversa_id=cid, turno_id=None, request_id=None, tipo="terminal",
                                          nome=f"terminal-{int(time.time())}.txt",
                                          conteudo=f"$ {texto}\n{r['stdout']}\n{r['stderr']}\n[exit {r['exit_code']}]",
-                                         meta={"exit_code": r["exit_code"], "rede": False})
+                                         meta={"exit_code": r["exit_code"], "rede": r["rede"],
+                                               "onde": r.get("onde", "sandbox")})
             res = {**r, "artefato_id": art["id"], "object": "alfred.terminal"}
             with self.e.lock:
                 self.e._comando_gravar(cmd, "terminal", cid, res)
             return res
+        if sub == ["desfazer"] and metodo == "POST":
+            doc = corpo(h)
+            cmd = doc.get("command_id")
+            with self.e.lock:
+                feito = self.e._comando_feito(cmd, "desfazer", cid)
+            if feito:
+                return feito
+            res = self.desfazer(conv, forcar=doc.get("forcar") is True)
+            with self.e.lock:
+                self.e._comando_gravar(cmd, "desfazer", cid, res)
+            self.e.registrar_ajuste(cid, "desfazer", None, ",".join(res["arquivos"])[:500], "opcoes")
+            return res
+        if sub == ["pontos"] and metodo == "GET":
+            return {"object": "list", "data": self.pontos(cid)}
         if sub == ["planos"] and metodo == "GET":
             return {"object": "list", "data": self.planos(cid)}
         if sub == ["aprovacoes"] and metodo == "GET":
@@ -904,8 +1230,7 @@ class Agente:
             if p[1:] == ["papeis"] and metodo == "GET":
                 return {"object": "alfred.agente.papeis", "papeis": self.papeis()}
             if p[1:] == ["reservas"] and metodo == "GET":
-                with self.res_lock:
-                    return {"object": "list", "data": list(self.reservas.values())}
+                return {"object": "list", "data": self.reservas_ativas()}
         return None
 
 

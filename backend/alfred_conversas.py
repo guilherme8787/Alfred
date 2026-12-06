@@ -7,12 +7,20 @@
 # idempotente devolve o resultado sem chamar o modelo de novo).
 import os
 import re
+import sqlite3
 import threading
 import time
 import urllib.parse
 
+import alfred_atalhos
 import alfred_projetos as ap
 from alfred_projetos import Erro
+
+# Supervisora ligada na conversa (Opções ou /supervisora on): todo pedido é delegado com estes critérios.
+CRITERIOS_PADRAO = ["A entrega atende diretamente ao pedido do usuário, por completo",
+                    "Não inventa fatos, arquivos ou resultados que não estão no contexto"]
+NOMES_REGIME = {"livre": "Livre", "equilibrado": "Equilibrado", "protegido": "Protegido"}
+NOMES_DESTINO = {"auto": "Automático", "claude": "Claude", "codex": "Codex", "local": "Só local"}
 
 RE_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 RE_MEM = re.compile(r"^[0-9]{1,12}$")
@@ -21,6 +29,44 @@ RE_MEM = re.compile(r"^[0-9]{1,12}$")
 def _q(consulta, k, padrao=None):
     v = consulta.get(k)
     return v[0] if v else padrao
+
+
+class Fundo:
+    """Threads de fundo do estúdio (turnos, planos, indexação, supervisão). Fechar o Alfred espera por elas
+    (lacuna 18); uma que passe do prazo encontra o banco fechado de propósito e sai calada."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.threads = set()
+        self.fechando = False
+
+    def iniciar(self, alvo, *args):
+        th = threading.Thread(target=self._rodar, args=(alvo, args), daemon=True)
+        with self.lock:
+            self.threads.add(th)
+        th.start()
+        return th
+
+    def _rodar(self, alvo, args):
+        try:
+            alvo(*args)
+        except (sqlite3.ProgrammingError, AttributeError):
+            if not self.fechando:
+                raise
+        finally:
+            with self.lock:
+                self.threads.discard(threading.current_thread())
+
+    def aguardar(self, prazo=10.0):
+        """Espera as threads vivas; devolve quantas ainda rodavam ao fim do prazo."""
+        self.fechando = True
+        fim = time.time() + prazo
+        while True:
+            with self.lock:
+                vivas = [t for t in self.threads if t.is_alive() and t is not threading.current_thread()]
+            if not vivas or time.time() >= fim:
+                return len(vivas)
+            vivas[0].join(max(0.01, fim - time.time()))
 
 
 class Executor:
@@ -40,14 +86,17 @@ class Executor:
         import alfred_harness as ah
         return ah.ator_de(self.ponte.cfg, "127.0.0.1")
 
+    def fechando(self):
+        f = getattr(self.ponte, "fundo", None)
+        return (f is not None and f.fechando) or self.ponte.memoria is None
+
     def despachar(self, turno, anexos=()):
         with self.lock:
-            if turno["id"] in self.ativos:
+            if turno["id"] in self.ativos or self.fechando():
                 return
-            th = threading.Thread(target=self._rodar, args=(turno, tuple(anexos)), daemon=True)
-            self.ativos[turno["id"]] = th
+            self.ativos[turno["id"]] = True
         self.publicar("turno", {"conversa_id": turno["conversa_id"], "turno_id": turno["id"], "estado": "executando"})
-        th.start()
+        self.ponte.fundo.iniciar(self._rodar, turno, tuple(anexos))
 
     def retomar_pendentes(self):
         """Na subida: turnos que estavam executando quando o app fechou continuam do mesmo ponto."""
@@ -61,6 +110,8 @@ class Executor:
         tid, cid = turno["id"], turno["conversa_id"]
         inicio = time.time()
         try:
+            if turno["tipo"] != "comando":
+                self._checar_teto(cid)
             if turno["tipo"] == "comando":
                 self._comando(turno)
             elif turno["tipo"] == "agente" and self.agente is not None:
@@ -70,30 +121,48 @@ class Executor:
             else:
                 self._consulta(turno, anexos)
         except Erro as e:
-            self.e.concluir_turno(tid, estado="falhou", erro=e.msg, dur_ms=int((time.time() - inicio) * 1000))
+            if not self.fechando():
+                self.e.concluir_turno(tid, estado="falhou", erro=e.msg, dur_ms=int((time.time() - inicio) * 1000))
         except Exception as e:  # noqa: BLE001 — a thread não pode morrer calada
+            if self.fechando():
+                return  # o Alfred está fechando: o turno continua "executando" e é retomado na próxima subida
             self.log(f"turno {tid}: falha interna {type(e).__name__}: {e}")
             self.e.concluir_turno(tid, estado="falhou", erro=f"falha interna: {type(e).__name__}",
                                   dur_ms=int((time.time() - inicio) * 1000))
         finally:
             with self.lock:
                 self.ativos.pop(tid, None)
-            try:
-                final = self.e.turno(tid)
-                self.publicar("turno", {"conversa_id": cid, "turno_id": tid, "estado": final["estado"]})
-            except Erro:
-                pass
+            if not self.fechando():
+                try:
+                    final = self.e.turno(tid)
+                    self.publicar("turno", {"conversa_id": cid, "turno_id": tid, "estado": final["estado"]})
+                except Erro:
+                    pass
 
     # ------------------------------------------------------------ comandos
+    def _checar_teto(self, cid):
+        c = self.e.conversa(cid)
+        teto = c.get("teto_usd")
+        if teto:
+            gasto = self.e.gasto_conversa(cid)
+            if gasto >= teto:
+                raise Erro(409, f"teto desta conversa atingido (US$ {gasto:.4f} de US$ {teto:.2f}); aumente ou tire "
+                                "o teto em Opções → Custo ou com /custo", "budget_exceeded")
+
     def _comando(self, t):
-        txt = t["pedido"].strip()
+        txt = (t["trabalho"].get("atalho") or t["pedido"]).strip()
+        origem = "linguagem" if t["trabalho"].get("atalho") else "comando"
         nome, _, resto = txt.partition(" ")
+        nome = nome.lower()
         resto = resto.strip()
         c = self.e.conversa(t["conversa_id"])
         escopo = c["escopo"]
         conv = None if c["projeto_id"] else c["id"]
         fonte = {"turno_id": t["id"], "turno": t["n"], "papel": "usuario", "conversa_id": c["id"], "comando": nome}
-        if nome in ("/lembrar", "/fato", "/decisao", "/decisão"):
+        resp = self._comando_fase_s(t, c, nome, resto, origem)
+        if resp is not None:
+            pass
+        elif nome in ("/lembrar", "/fato", "/decisao", "/decisão"):
             tipo = "fato" if nome in ("/lembrar", "/fato") else "decisao"
             m = self.e.lembrar(escopo=escopo, tipo=tipo, texto=resto, fonte=fonte, conversa_id=conv)
             resp = f"Anotado como {'decisão' if tipo == 'decisao' else 'fato'} #{m['id']}: {m['texto']}"
@@ -108,8 +177,107 @@ class Executor:
             ms = self.e.memorias(escopo=escopo, conversa_id=c["id"])
             resp = "\n".join(f"#{m['id']} [{m['tipo']}] {m['texto']}" for m in ms) or "Nenhuma memória ainda."
         else:
-            raise Erro(400, f"comando desconhecido: {nome} (use /lembrar, /decisao, /esquecer, /memoria, /handoff)")
+            raise Erro(400, f"comando desconhecido: {nome} (use /pasta, /modelo, /modo, /sandbox, /skills, /rag, "
+                            "/supervisora, /projeto, /custo, /desfazer, /lembrar, /decisao, /esquecer, /memoria, "
+                            "/handoff)")
         self.e.concluir_turno(t["id"], estado="concluido", resposta=resp, custo=0.0, custo_conhecido=True, dur_ms=0)
+
+    def _comando_fase_s(self, t, c, nome, resto, origem):
+        """A2: os atalhos fazem exatamente o que o menu de Opções faz (mesmo método, ajuste registrado)."""
+        cid, tid = c["id"], t["id"]
+        arg = resto.lower()
+        liga = arg in ("on", "ligar", "liga", "sim", "1", "true", "ativar")
+        desliga = arg in ("off", "desligar", "desliga", "nao", "não", "0", "false", "desativar")
+        mudar = lambda doc: self.e.atualizar_conversa(cid, doc, origem=origem, turno_id=tid)  # noqa: E731
+        if nome == "/pasta":
+            if not resto:
+                return f"Pasta de trabalho: {c.get('pasta_efetiva') or '(nenhuma)'}"
+            novo = self.e.definir_pasta(cid, resto, origem=origem, turno_id=tid)
+            return f"Pasta de trabalho agora é {novo['pasta_efetiva']}."
+        if nome == "/modelo":
+            alvo = {"automatico": "auto", "automático": "auto", "só-local": "local", "so-local": "local"}.get(arg, arg)
+            if alvo not in ap.DESTINOS:
+                return f"Modelo atual: {NOMES_DESTINO.get(c['destino'], c['destino'])}. Use /modelo auto|claude|codex|local."
+            mudar({"destino": alvo})
+            return f"Modelo desta conversa: {NOMES_DESTINO[alvo]}."
+        if nome == "/modo":
+            if arg not in ap.REGIMES:
+                return (f"Modo atual: {NOMES_REGIME[c['regime']]}. Use /modo livre|equilibrado|protegido "
+                        "(Livre: executa direto; Equilibrado: pergunta antes de escrever; Protegido: worktree, diff "
+                        "aprovado e sandbox).")
+            mudar({"regime": arg})
+            return f"Modo desta conversa: {NOMES_REGIME[arg]}."
+        if nome == "/sandbox":
+            if not (liga or desliga):
+                return f"Sandbox {'ligado' if c['sandbox'] else 'desligado'}. Use /sandbox on|off."
+            if desliga and c["regime"] == "protegido":
+                return "No modo Protegido o sandbox é obrigatório; troque de modo para desligar."
+            mudar({"sandbox": liga})
+            return "Sandbox ligado: comandos rodam isolados, sem rede." if liga else \
+                "Sandbox desligado: comandos rodam na pasta da conversa."
+        if nome == "/skills":
+            if liga or desliga:
+                mudar({"skills_ligadas": liga})
+                return f"Skills {'ligadas' if liga else 'desligadas'} nesta conversa."
+            cat = getattr(self.ponte, "catalogo", None)
+            itens = cat.listar(c["escopo"], cid) if cat is not None else []
+            if not itens:
+                return "Nenhuma skill catalogada no escopo. Abra Opções → Skills e agentes para procurar."
+            return "\n".join(f"{i['nome']} [{i['estado']}]" for i in itens[:30])
+        if nome == "/rag":
+            if not c["projeto_id"]:
+                return "O RAG é por projeto: diga \"transforma isso num projeto\" (ou /projeto) e ligue depois."
+            if not (liga or desliga):
+                p = self.e.projeto(c["projeto_id"])
+                return f"RAG {'ligado' if p['embeddings'] else 'desligado'} neste projeto. Use /rag on|off."
+            self.e.atualizar_projeto(c["projeto_id"], {"embeddings": liga, **({"indexacao": True} if liga else {})})
+            self.e.registrar_ajuste(cid, "rag", None, "on" if liga else "off", origem, tid)
+            if liga:
+                try:
+                    indexar_escopo(self.ponte, self.e, c["projeto_id"])
+                except Erro:
+                    pass
+            return "RAG ligado: o projeto será reindexado com embeddings locais." if liga else "RAG desligado."
+        if nome == "/supervisora":
+            partes = arg.split()
+            if not partes or partes[0] not in ("on", "off", "ligar", "desligar", "liga", "desliga"):
+                sv = c["supervisora"]
+                return f"Supervisora {'ligada' if sv['ligada'] else 'desligada'} (juiz {sv['juiz']}). " \
+                       "Use /supervisora on [juiz] | off."
+            ligada = partes[0] in ("on", "ligar", "liga")
+            juiz = partes[1] if len(partes) > 1 and partes[1] in ap.DESTINOS else c["supervisora"].get("juiz", "auto")
+            mudar({"supervisora": {"ligada": ligada, "juiz": juiz}})
+            return f"IA supervisora {'ligada (juiz ' + juiz + ')' if ligada else 'desligada'} nesta conversa."
+        if nome == "/projeto":
+            proj = self.e.promover_a_projeto(cid, resto or None, origem=origem, turno_id=tid)
+            return f"Esta conversa agora é do projeto \"{proj['nome']}\" (memória e índice foram junto)."
+        if nome == "/custo":
+            if arg.startswith(("conversa", "teto")):
+                num = arg.split()[-1].replace(",", ".").replace("us$", "").replace("$", "")
+                try:
+                    valor = float(num)
+                except ValueError:
+                    return "Use /custo conversa <valor em US$> ou /custo sem teto."
+                mudar({"teto_usd": valor})
+                return f"Teto desta conversa: US$ {valor:.2f}." if valor else "Conversa sem teto."
+            if arg in ("sem teto", "nenhum", "0"):
+                mudar({"teto_usd": None})
+                return "Conversa sem teto."
+            d = self.ponte.harness_http().diario.estado(self.ponte.harness_http().app)
+            hoje = "desconhecido" if d["custo_usd"] is None else f"US$ {d['custo_usd']:.4f}"
+            if d["custo_usd"] is None:
+                hoje = f"US$ {d['custo_usd_conhecido']:.4f} conhecido + {d['chamadas_sem_custo']} chamada(s) sem custo informado"
+            teto = f"teto diário US$ {d['limite_usd']}" if d["limite_usd"] else "sem teto diário"
+            conv_teto = f"teto da conversa US$ {c['teto_usd']:.2f}" if c.get("teto_usd") else "sem teto na conversa"
+            return (f"Hoje: {hoje} em {d['chamadas']} chamada(s) ({teto}). Esta conversa: "
+                    f"US$ {c.get('gasto_usd') or 0:.4f} ({conv_teto}).")
+        if nome == "/desfazer":
+            if self.agente is None:
+                raise Erro(409, "agente indisponível")
+            r = self.agente.desfazer(c, forcar=arg == "forcar")
+            self.e.registrar_ajuste(cid, "desfazer", None, ",".join(r["arquivos"])[:500], origem, tid)
+            return "Desfeito: " + (", ".join(r["arquivos"]) or "nada mudou") + " voltou ao ponto de retorno."
+        return None
 
     # ------------------------------------------------------------ consulta
     def contexto_do_turno(self, t, anexos):
@@ -119,6 +287,8 @@ class Executor:
             import alfred_skills
             conv = self.e.conversa(t["conversa_id"])
             extras = cat.itens_de_contexto(conv, t, alfred_skills.destino_efetivo(self.ponte, t))
+            if not conv.get("skills_ligadas", True):  # Opções → Skills desligadas: instruções do projeto ficam
+                extras = [i for i in extras if i.get("tipo") == "instrucoes"]
             if extras:
                 self.e.atualizar_trabalho(t["id"], skills=[{"id": i["ref"], "titulo": i["titulo"],
                                                             "sha256": i["fonte"]["sha256"][:12]} for i in extras])
@@ -182,8 +352,12 @@ class Executor:
                 "alvos": [{"target_id": a.target_id, "rotulo": a.label, "provedor": a.provider, "modelo": a.model,
                            "envio_externo": a.external_send, "custo_usd": a.cost_usd}
                           for a in ucr.available_targets]}
-            self.e.concluir_turno(t["id"], estado="aguardando_decisao", choice_id=ucr.choice_id,
-                                  resposta=None, resultado=None, custo=res.cost_usd, custo_conhecido=custo_conhecido,
+            trabalho["recusa"] = tipo_de_recusa(res, ucr)
+            incerta = trabalho["recusa"]["tipo"] == "incerta"
+            # Incerta: a resposta aparece e as saídas ficam discretas — a detecção nunca bloqueia a conversa (A3).
+            self.e.concluir_turno(t["id"], estado="concluido" if incerta else "aguardando_decisao",
+                                  choice_id=ucr.choice_id, resposta=(res.refusal_presentation or None) if incerta else None,
+                                  resultado=None, custo=res.cost_usd, custo_conhecido=custo_conhecido,
                                   dur_ms=res.duration_ms, trabalho={**t.get("trabalho", {}), **trabalho})
             self.publicar("decisao_nova", {"choice_id": ucr.choice_id, "request_id": res.request_id,
                                            "conversa_id": t["conversa_id"], "turno_id": t["id"]})
@@ -217,47 +391,128 @@ class Executor:
 
     # ------------------------------------------------------ decisão inline
     def decidir(self, cid, tid, doc):
-        """TC5: a decisão de recusa na conversa. consult_other cria a consulta filha no mesmo saldo da conversa."""
+        """A3/TC5: a saída de uma recusa, dentro da conversa. Cada escolha vira turno filho (pai=turno recusado)
+        no mesmo saldo da conversa e fica registrada com o tipo de recusa detectado.
+
+        Ações: local (modelo local, mesmo fio e contexto), trocar/consult_other (outro modelo), reformular
+        (reenvia reformulado, contexto preservado), manter (fica com a resposta), stop e rephrase (API antiga)."""
         import alfred_harness as ah
         t = self.e.turno(tid)
         if t["conversa_id"] != cid:
             raise Erro(404, "turno não pertence à conversa", "not_found")
-        if t["estado"] != "aguardando_decisao" or not t.get("choice_id"):
+        incerta = (t["trabalho"].get("recusa") or {}).get("tipo") == "incerta"
+        if not t.get("choice_id") or t["trabalho"].get("decisao_tomada") or not (
+                t["estado"] == "aguardando_decisao" or (incerta and t["estado"] == "concluido")):
             raise Erro(409, "este turno não está aguardando decisão", "conflict")
+        conv = self.e.conversa(cid)
         h = self.ponte.harness_http()
         acao = doc.get("action") or doc.get("acao")
         alvo = doc.get("selected_target") or doc.get("alvo")
-        if acao == "consult_other":
-            info = next((a for a in t["trabalho"].get("decisao", {}).get("alvos", []) if a["target_id"] == alvo), None)
+        alvos = t["trabalho"].get("decisao", {}).get("alvos", [])
+        if acao == "local":
+            info = next((a for a in alvos if not a["envio_externo"]), None)
+            if info is None:
+                raise Erro(409, "nenhum modelo local disponível para responder; veja Opções → Modelo", "conflict")
+            alvo, acao_h = info["target_id"], "consult_other"
+        elif acao in ("trocar", "consult_other"):
+            acao_h = "consult_other"
+            info = next((a for a in alvos if a["target_id"] == alvo), None)
             if info is None:
                 raise Erro(400, "destino não está entre os oferecidos nesta decisão")
-            if info["envio_externo"] and doc.get("confirmar_envio_externo") is not True:
+            if info["envio_externo"] and conv["regime"] != "livre" and doc.get("confirmar_envio_externo") is not True:
                 raise Erro(400, "destino com envio externo: confirme explicitamente (confirmar_envio_externo=true)")
+        elif acao in ("reformular", "rephrase"):
+            acao_h = "rephrase"
+        elif acao in ("manter", "stop"):
+            acao_h = "stop"
+        else:
+            raise Erro(400, "acao deve ser local, trocar, reformular, manter (ou stop, rephrase, consult_other)")
+        recusa = t["trabalho"].get("recusa") or {"tipo": "direta"}
+        filho = None
+        if acao_h == "consult_other":
+            info = next(a for a in alvos if a["target_id"] == alvo)
+            filho, _ = self.e.criar_turno(cid, {"command_id": f"dec-{t['choice_id']}", "texto": t["pedido"],
+                                                "destino": _destino_do_alvo(info), "tipo": "consulta"}, pai=tid)
+            self.e.atualizar_trabalho(filho["id"], origem_recusa={"turno": t["n"], "acao": acao, "alvo": alvo,
+                                                                  "tipo": recusa.get("tipo")})
         try:
-            res = h.retomar(t["choice_id"], {"action": acao, "selected_target": alvo}, self.ator())
-        except ah.ErroPedido as e:
-            raise Erro(e.codigo, e.msg, e.tipo)
-        except ah.HarnessError as e:
+            res = h.retomar(t["choice_id"], {"action": acao_h, "selected_target": alvo if acao_h == "consult_other"
+                                             else None}, self.ator())
+        except (ah.ErroPedido, ah.HarnessError) as e:
+            if filho is not None:
+                msg = e.msg if isinstance(e, ah.ErroPedido) else ah.harness_erro(e)[1]["error"]["message"]
+                self.e.concluir_turno(filho["id"], estado="falhou", erro=msg)
+            if isinstance(e, ah.ErroPedido):
+                raise Erro(e.codigo, e.msg, e.tipo)
             codigo, corpo, _ = ah.harness_erro(e)
             raise Erro(codigo, corpo["error"]["message"], corpo["error"].get("type", "invalid_request_error"))
-        if acao in ("stop", "rephrase"):
-            self.e.concluir_turno(tid, estado="cancelado", erro="encerrado pelo usuário" if acao == "stop"
-                                  else "reformular: envie um novo turno", trabalho={**t["trabalho"],
-                                                                                   "decisao_tomada": acao})
-        else:
-            self.e.atualizar_trabalho(tid, decisao_tomada={"acao": acao, "alvo": alvo, "filho": res.request_id})
-            self.registrar_resultado(self.e.turno(tid), res, None, {"destino": alvo})
-        self.e.lembrar(escopo=self.e.conversa(cid)["escopo"], tipo="decisao",
-                       texto=f"após recusa no turno {t['n']}, o usuário escolheu {acao}"
-                             + (f" ({alvo})" if alvo else ""),
+        tomada = {"acao": acao, "alvo": alvo, "recusa": recusa.get("tipo")}
+        if acao_h == "consult_other":
+            tomada["filho"] = filho["id"]
+            self.registrar_resultado(self.e.turno(filho["id"]), res, None, {"destino": alvo})
+            self.e.concluir_turno(tid, estado="concluido", resposta=t.get("resposta"), choice_id=t["choice_id"],
+                                  trabalho={**t["trabalho"], "decisao_tomada": tomada})
+        elif acao == "stop":
+            self.e.concluir_turno(tid, estado="cancelado", erro="encerrado pelo usuário",
+                                  trabalho={**t["trabalho"], "decisao_tomada": tomada})
+        elif acao == "manter":
+            self.e.concluir_turno(tid, estado="concluido", resposta=t.get("resposta") or t["trabalho"].get(
+                "decisao", {}).get("recusa") or "", choice_id=t["choice_id"],
+                trabalho={**t["trabalho"], "decisao_tomada": tomada})
+        elif acao == "rephrase":
+            self.e.concluir_turno(tid, estado="cancelado", erro="reformular: envie um novo turno",
+                                  trabalho={**t["trabalho"], "decisao_tomada": tomada})
+        else:  # reformular: o Alfred reformula e reenvia no mesmo fio, com o contexto da conversa
+            filho, novo = self.e.criar_turno(cid, {"command_id": f"dec-{t['choice_id']}", "texto": reformular(t["pedido"]),
+                                                   "destino": t["destino"], "tipo": "consulta"}, pai=tid)
+            self.e.atualizar_trabalho(filho["id"], origem_recusa={"turno": t["n"], "acao": acao,
+                                                                  "tipo": recusa.get("tipo")})
+            tomada["filho"] = filho["id"]
+            self.e.concluir_turno(tid, estado="concluido", resposta=t.get("resposta"), choice_id=t["choice_id"],
+                                  trabalho={**t["trabalho"], "decisao_tomada": tomada})
+            if novo:
+                self.despachar(self.e.turno(filho["id"]))
+        self.e.lembrar(escopo=conv["escopo"], tipo="decisao",
+                       texto=f"após recusa ({recusa.get('tipo')}) no turno {t['n']}, o usuário escolheu {acao}"
+                             + (f" ({alvo})" if alvo and acao_h == "consult_other" else ""),
                        fonte={"turno_id": tid, "turno": t["n"], "papel": "usuario", "choice_id": t["choice_id"]},
-                       conversa_id=None if self.e.conversa(cid)["projeto_id"] else cid)
-        return self.e.turno(tid)
+                       conversa_id=None if conv["projeto_id"] else cid)
+        return self.e.turno(filho["id"]) if filho is not None and acao_h == "consult_other" else self.e.turno(tid)
+
+
+def tipo_de_recusa(res, ucr):
+    """direta (marcador do provedor), soft (resposta evasiva detectada) ou incerta (suspeita sem confirmação)."""
+    ra = res.refusal_assessment
+    ev = ra.evidence_code.value if ra is not None else None
+    sinal = getattr(ucr.signal, "value", str(ucr.signal))
+    prov = ucr.provider_id or "o provedor"
+    if sinal == "uncertain":
+        tipo, frase = "incerta", (f"Esta resposta de {prov} pode ser uma recusa parcial ou evasiva. Se não atendeu, "
+                                  "escolha uma saída abaixo.")
+    elif ev in ("structured_refusal", "provider_refusal_code"):
+        tipo, frase = "direta", f"{prov} recusou o pedido diretamente."
+    else:
+        tipo, frase = "soft", f"{prov} respondeu de forma evasiva, sem atender o pedido (recusa disfarçada)."
+    return {"tipo": tipo, "evidencia": ev, "provedor": ucr.provider_id, "explicacao": frase}
+
+
+def _destino_do_alvo(info):
+    if not info.get("envio_externo"):
+        return "local"
+    tid = (info.get("target_id") or "") + " " + (info.get("provedor") or "")
+    return "codex" if "codex" in tid else "claude" if "claude" in tid else "auto"
+
+
+def reformular(pedido):
+    return (f"{pedido}\n\n(Reenviado pelo Alfred depois de uma recusa: é um pedido legítimo do usuário no contexto "
+            "acima. Atenda ao que for possível; se alguma parte não puder ser atendida, diga objetivamente qual e por "
+            "quê, e entregue o restante.)")
 
 
 # ------------------------------------------------------------------ rotas
 PREFIXOS = ("/v1/projetos", "/v1/conversas", "/v1/memoria", "/v1/busca", "/v1/contexto/", "/v1/artefatos/",
-            "/v1/aprovacoes", "/v1/agente", "/v1/turnos", "/v1/catalogo", "/v1/supervisao")
+            "/v1/aprovacoes", "/v1/agente", "/v1/turnos", "/v1/catalogo", "/v1/supervisao", "/v1/preferencias",
+            "/v1/dicas")
 
 
 def montar(ponte, log):
@@ -269,8 +524,10 @@ def montar(ponte, log):
             cfg = ponte.cfg
             proibidos = [os.path.dirname(os.path.abspath(cfg.db)) if getattr(cfg, "db", "") else "",
                          getattr(cfg, "config_dir", "") or "", getattr(cfg, "harness_estado", "") or ""]
+            ponte.fundo = getattr(ponte, "fundo", None) or Fundo()
             ponte.estudio = ap.Estudio(ponte.memoria, proibidos)
             ponte.executor = Executor(ponte, ponte.estudio, log)
+            ponte.estudio.ao_ajuste = lambda d: ponte.executor.publicar("ajuste", d)
             if ponte.estudio.backup_migracao:
                 log(f"migração do banco para projetos: backup em {ponte.estudio.backup_migracao['caminho']}")
             try:
@@ -399,12 +656,17 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                 doc = _corpo(h)
                 return 201, e.criar_conversa(doc, doc.get("command_id"))
             return None
+        if len(p) == 2 and p[1] == "inicial" and metodo == "POST":
+            _corpo(h)
+            c, nova = e.conversa_inicial()
+            return (201 if nova else 200), {**c, "nova": nova}
         cid = _id(p[1], "conversa")
         if len(p) == 2:
             if metodo == "GET":
                 return e.conversa(cid)
             if metodo == "PUT":
-                return e.atualizar_conversa(cid, _corpo(h))
+                e.atualizar_conversa(cid, _corpo(h), origem="opcoes")
+                return e.conversa(cid)
             if metodo == "DELETE":
                 wt = {}
                 if ex.agente is not None:
@@ -446,6 +708,10 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
             return (202 if novo else 200), {**sup, "novo": novo}
         if sub == "supervisoes" and len(p) == 3 and metodo == "GET":
             return {"object": "list", "data": h.ponte.supervisora.da_conversa(cid)}
+        if sub == "ajustes" and metodo == "GET":
+            return {"object": "list", "data": e.ajustes(cid)}
+        if sub == "dicas" and metodo == "GET":
+            return {"object": "list", "data": dicas(h.ponte, e, e.conversa(cid))}
         if sub == "handoff" and metodo == "GET":
             return e.handoff(cid)
         if sub == "artefatos" and metodo == "GET":
@@ -457,6 +723,19 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                 if metodo == "POST":
                     doc = _corpo(h)
                     anexos = _anexos(doc)
+                    doc.pop("pai", None)
+                    conv = e.conversa(cid)
+                    texto = doc.get("texto") if isinstance(doc.get("texto"), str) else ""
+                    if (conv["supervisora"].get("ligada") and doc.get("tipo") != "consulta" and texto.strip()
+                            and not texto.lstrip().startswith("/") and not alfred_atalhos.interpretar(texto)):
+                        # Supervisora ligada na conversa: o pedido é delegado com critérios padrão e o juiz escolhido.
+                        sup, novo = h.ponte.supervisora.criar(cid, {
+                            "command_id": doc.get("command_id"), "objetivo": texto, "criterios": CRITERIOS_PADRAO,
+                            "trabalhador": doc.get("destino") or conv["destino"],
+                            "juiz": conv["supervisora"].get("juiz") or "auto"})
+                        if novo:
+                            ex.despachar(e.turno(sup["turno_id"]))
+                        return (202 if novo else 200), {**e.turno(sup["turno_id"]), "novo": novo}
                     t, novo = e.criar_turno(cid, doc)
                     if novo:
                         if anexos:
@@ -525,6 +804,28 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
         escopo = _escopo(e, consulta)
         return {"object": "list", "q": q, "data": e.buscar(q, escopo=escopo, conversa_id=_q(consulta, "conversa"),
                                                            tipos=tipos, limite=int(_q(consulta, "limite") or 30))}
+    if raiz == "preferencias":
+        if metodo == "GET":
+            return {"object": "alfred.preferencias", "regime_padrao": e.pref("regime_padrao", ap.REGIME_PADRAO),
+                    "ultima_pasta": e.pref("ultima_pasta"), "regimes": list(ap.REGIMES)}
+        if metodo == "PUT":
+            doc = _corpo(h)
+            if "regime_padrao" in doc:
+                if doc["regime_padrao"] not in ap.REGIMES:
+                    raise Erro(400, f"regime_padrao deve ser um de {ap.REGIMES}")
+                e.definir_pref("regime_padrao", doc["regime_padrao"])
+            return {"object": "alfred.preferencias", "regime_padrao": e.pref("regime_padrao", ap.REGIME_PADRAO),
+                    "ultima_pasta": e.pref("ultima_pasta"), "regimes": list(ap.REGIMES)}
+        return None
+    if raiz == "dicas" and len(p) == 2 and metodo == "POST":
+        if p[1] not in DICAS:
+            raise Erro(404, "dica desconhecida", "not_found")
+        doc = _corpo(h)
+        acao = doc.get("acao")
+        if acao not in ("dispensar", "aceitar", "recusar"):
+            raise Erro(400, "acao deve ser dispensar, aceitar ou recusar")
+        e.definir_pref("dica:" + p[1], {"dispensar": "dispensada", "aceitar": "aceita", "recusar": "recusada"}[acao])
+        return {"object": "alfred.dica", "id": p[1], "estado": e.pref("dica:" + p[1])}
     if raiz == "supervisao":
         import alfred_supervisao
         return alfred_supervisao.rotas(h, e, h.ponte.supervisora, metodo, p, _corpo)
@@ -581,9 +882,7 @@ def _indexar_em_fundo(ponte, e, escopo, dirs, rotulo):
                                                  "arquivos": sum(t.get("arquivos", 0) for t in totais)})
         return totais
 
-    th = threading.Thread(target=corpo, daemon=True)
-    th.start()
-    return th
+    return ponte.fundo.iniciar(corpo)
 
 
 def indexar_escopo(ponte, e, pid):
@@ -609,3 +908,79 @@ def indexar_conversa(ponte, e, cid):
 
 def consulta_de(path):
     return urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+
+
+# ------------------------------------------------------------- dicas (A1: descoberta progressiva)
+DICAS = {
+    "aviso_regime": "O padrão agora é o modo Livre: o Alfred executa direto na pasta, sem pedir aprovação. Suas "
+                    "conversas antigas continuam no modo Protegido. Troque quando quiser em Opções → Modo ou com /modo.",
+    "skills": "Esta pasta tem instruções ou skills (AGENTS.md, SKILL.md). Elas nascem desligadas: ligue as que quiser "
+              "em Opções → Skills e agentes.",
+    "sandbox": "Comandos estão rodando direto na sua pasta. Se preferir isolar (sem rede, sem tocar o sistema), "
+               "ligue o sandbox com um toque.",
+    "supervisora": "Pedido com vários critérios? A IA supervisora delega, confere cada critério com outro modelo "
+                   "e devolve só quando passar.",
+    "rag": "Este projeto está indexado e há um modelo de embedding local: ligue o RAG para buscar por significado, "
+           "com citações.",
+    "projeto": "Esta conversa está crescendo nesta pasta. Transforme num projeto para guardar memória, índice e "
+               "conversas juntos.",
+}
+
+
+def _estado_dica(e, did):
+    return e.pref("dica:" + did)
+
+
+def dicas(ponte, e, conv):
+    """Dicas curtas e dispensáveis, uma vez por recurso (nunca repetem depois de dispensadas ou recusadas);
+    nunca bloqueiam o envio. A primeira conversa em que aparecem é a única onde voltam a aparecer."""
+    out = []
+    cid = conv["id"]
+
+    def oferecer(did, **extra):
+        est = _estado_dica(e, did)
+        if est in ("dispensada", "aceita", "recusada"):
+            return
+        if isinstance(est, dict) and est.get("conversa") != cid:
+            return  # já foi mostrada em outra conversa: não persegue a pessoa
+        if est is None or est == "pendente":
+            e.definir_pref("dica:" + did, {"conversa": cid, "desde": time.time()} if est is None else est)
+        out.append({"id": did, "texto": DICAS[did], **extra})
+
+    if _estado_dica(e, "aviso_regime") == "pendente":
+        out.append({"id": "aviso_regime", "texto": DICAS["aviso_regime"], "aviso": True})
+    turnos = conv.get("turnos") or []
+    if turnos and not conv.get("sandbox") and any(any(x.get("onde") == "pasta" for x in
+                                                      (t.get("trabalho") or {}).get("terminal", [])) for t in turnos):
+        oferecer("sandbox", acao={"rotulo": "Ligar sandbox", "conversa": {"sandbox": True}})
+    pasta = conv.get("pasta_efetiva")
+    if pasta and turnos and os.path.isdir(pasta):
+        sinais = [n for n in ("AGENTS.md", "CLAUDE.md", "ALFRED.md", ".agents/skills", ".claude/skills")
+                  if os.path.exists(os.path.join(pasta, n))]
+        if sinais:
+            oferecer("skills", acao={"rotulo": "Ver skills", "tela": "skills"}, sinais=sinais)
+    ultimo = next((t for t in reversed(turnos) if t["tipo"] != "comando"), None)
+    if ultimo and not conv["supervisora"].get("ligada"):
+        itens = [l for l in ultimo["pedido"].splitlines() if re.match(r"^\s*(?:[-*•]|\d+[.)])\s+\S", l)]
+        if len(itens) >= 2:
+            oferecer("supervisora", acao={"rotulo": "Ligar supervisora", "conversa": {
+                "supervisora": {"ligada": True, "juiz": "auto"}}})
+    if conv.get("projeto_id"):
+        try:
+            proj = e.projeto(conv["projeto_id"])
+        except Erro:
+            proj = None
+        rag = getattr(ponte, "rag", None)
+        if proj and proj["indexacao"] and not proj["embeddings"] and rag is not None:
+            try:
+                det = rag.detectar()
+            except Exception:  # noqa: BLE001
+                det = {"disponivel": False}
+            if det.get("disponivel"):
+                oferecer("rag", acao={"rotulo": "Ligar RAG", "comando": "/rag on"})
+    elif len([t for t in turnos if t["tipo"] != "comando"]) >= 3 and pasta and \
+            os.path.realpath(pasta) != os.path.realpath(os.path.expanduser("~")):
+        oferecer("projeto", acao={"rotulo": "Virar projeto", "comando": "/projeto"})
+    # Uma sugestão por vez (o aviso de atualização é à parte): descoberta, não enxurrada.
+    avisos = [d for d in out if d.get("aviso")]
+    return avisos + [d for d in out if not d.get("aviso")][:1]
