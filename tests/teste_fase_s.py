@@ -357,6 +357,27 @@ class Lacuna19EstadoLocal(BaseS):
         self.assertTrue(prov["local"]["motivo"])
 
 
+class Lacuna4PrazoDaApi(unittest.TestCase):
+    """O intermitente da ponte (teste_alfred.ChavesDeAPI.test_prazo_encerra_a_chamada, reproduzido na rodada 17
+    de 20 no laço da baseline): o caminho em que o timeout do SOCKET vence o vigia de prazo, forçado aqui."""
+
+    def test_timeout_do_socket_e_o_mesmo_prazo(self):
+        import socket
+        import alfred
+        cfg = alfred.flags(["--db", ""])
+        cfg.chaves = {"openrouter": "chave-de-teste"}
+        p = alfred.Ponte(cfg)
+        self.addCleanup(p.fechar)
+        r = alfred.Resultado()
+        for exc in (socket.timeout("timed out"), TimeoutError("timed out")):
+            p.http_vigiado = lambda abrir, timeout, vivo, exc=exc: (None, b"", "", exc)
+            p.chamar_api(r, "openrouter", "x/y", "", "oi", None, "", 0, 7, None)
+            self.assertEqual(r.erro, "a chamada passou de 7s e foi encerrada")
+        p.http_vigiado = lambda abrir, timeout, vivo: (None, b"", "", ConnectionRefusedError("recusada"))
+        p.chamar_api(r, "openrouter", "x/y", "", "oi", None, "", 0, 7, None)
+        self.assertIn("não consegui falar com", r.erro)   # outros erros continuam com a causa
+
+
 class Lacuna13Reservas(BaseS):
     def test_reserva_persistida_sobrevive_ao_reinicio_e_expira(self):
         self.sobe()
