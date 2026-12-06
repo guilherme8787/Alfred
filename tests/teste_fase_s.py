@@ -204,6 +204,68 @@ class TS2Livre(BaseS):
         self.assertTrue(fora.exists())
 
 
+class N1DesfazerComandos(BaseS):
+    """TS2 ampliado (2.2.0): 'desfaz isso' cobre efeitos de comandos do agente, com e sem git."""
+
+    def _fluxo(self, repo, cmd_prefixo):
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo)})
+        gerador = [sys.executable, "-c", "open('test_util.py','w').write('# gerado\\n'); open('novo.txt','w').write('x')"]
+        self.claude.queue(plano({"tipo": "comando", "descricao": "apagar", "args": {"comando": ["rm", "src/util.py"]}},
+                                {"tipo": "comando", "descricao": "gerar", "args": {"comando": gerador}}))
+        t = self.turno(c["id"], "rode a limpeza e o gerador", f"{cmd_prefixo}-1")
+        self.assertEqual(t["estado"], "concluido", t)
+        self.assertEqual(self.pedir("GET", "/v1/aprovacoes?todas=1")[1]["data"], [])   # Livre: nada perguntado
+        self.assertFalse((repo / "src" / "util.py").exists())
+        self.assertEqual((repo / "test_util.py").read_text(), "# gerado\n")
+        self.assertTrue((repo / "novo.txt").exists())
+        d = self.turno(c["id"], "desfaz isso", f"{cmd_prefixo}-2")
+        self.assertEqual(d["estado"], "concluido", d)
+        self.assertEqual((repo / "src" / "util.py").read_text(), UTIL_ANTES)            # apagado volta
+        self.assertEqual((repo / "test_util.py").read_text(), TESTE)                       # reescrito volta
+        self.assertFalse((repo / "novo.txt").exists())                                     # criado sai
+        self.assertIn("Ficou de fora", d["resposta"])
+        self.assertIn("fora da pasta", d["resposta"])
+        return c, d
+
+    def test_com_git_restaura_apagado_e_reescrito_sem_tocar_no_historico(self):
+        self.sobe()
+        repo = repo_calc(self.dados)
+        antes = subprocess.run(["git", "for-each-ref"], cwd=repo, capture_output=True, text=True).stdout
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout
+        (repo / "rascunho.md").write_text("não rastreado\n")                  # não rastreado também volta
+        c, d = self._fluxo(repo, "g")
+        self.assertIn(".gitignore", d["resposta"])
+        self.assertEqual((repo / "rascunho.md").read_text(), "não rastreado\n")
+        self.assertEqual(subprocess.run(["git", "for-each-ref"], cwd=repo, capture_output=True, text=True).stdout, antes)
+        self.assertEqual(subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout, head)
+        self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True,
+                                        text=True).stdout, "?? rascunho.md\n")          # índice da pessoa intacto
+
+    def test_sem_git_restaura_pela_copia(self):
+        self.sobe()
+        repo = repo_calc(self.dados, "semgit")
+        import shutil
+        shutil.rmtree(repo / ".git")
+        self._fluxo(repo, "s")
+
+    def test_copia_parcial_avisa(self):
+        self.sobe()
+        import alfred_agente
+        repo = repo_calc(self.dados, "grande")
+        import shutil
+        shutil.rmtree(repo / ".git")
+        (repo / "dados.bin").write_bytes(b"0" * 4096)
+        limite = alfred_agente.COPIA_MAX_BYTES
+        alfred_agente.COPIA_MAX_BYTES = 1024
+        self.addCleanup(setattr, alfred_agente, "COPIA_MAX_BYTES", limite)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo)})
+        self.claude.queue(plano({"tipo": "comando", "descricao": "apagar", "args": {"comando": ["rm", "dados.bin"]}}))
+        self.turno(c["id"], "rode a limpeza", "p-1")
+        d = self.turno(c["id"], "desfaz isso", "p-2")
+        self.assertIn("cópia parcial", d["resposta"])
+        self.assertFalse((repo / "dados.bin").exists())                 # não coube: não volta, e a conversa diz
+
+
 class Equilibrado(BaseS):
     def test_pergunta_antes_de_escrever_e_de_comando_que_nao_e_consulta(self):
         self.sobe()

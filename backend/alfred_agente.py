@@ -38,6 +38,10 @@ SEM_APROVACAO_DURAVEL = ("efeito_externo", "aplicar_diff", "supervisao", "comand
 # Equilibrado: pergunta antes de escrever e antes de efeito externo.
 EQUILIBRADO_PERGUNTA = ("escrever_worktree", "aplicar_diff", "efeito_externo")
 RESERVA_TTL_S = 15 * 60
+# N1: checkpoint da pasta antes de comando (sem git): cópia com limite; acima disso a cópia é parcial e avisada.
+COPIA_MAX_BYTES = 200 * 1024 * 1024
+COPIA_MAX_ARQUIVOS = 20000
+FORA_COMANDO = "efeitos fora da pasta (rede, outros diretórios, processos e serviços) não são desfeitos"
 PRAZO_COMANDO_S = 300
 MAX_SAIDA = 6000
 MAX_PASSOS = 8
@@ -71,13 +75,13 @@ def _json_do_modelo(texto):
     return None
 
 
-def git(args, cwd, timeout=60, check=True):
+def git(args, cwd, timeout=60, check=True, env_extra=None, texto=True):
     r = subprocess.run(["git", "-c", "core.quotepath=false", "-c", "commit.gpgsign=false", *args], cwd=cwd,
-                       capture_output=True, text=True, timeout=timeout,
+                       capture_output=True, text=texto, timeout=timeout,
                        env={**{k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL")},
                             "GIT_AUTHOR_NAME": "Alfred", "GIT_AUTHOR_EMAIL": "alfred@localhost.invalid",
                             "GIT_COMMITTER_NAME": "Alfred", "GIT_COMMITTER_EMAIL": "alfred@localhost.invalid",
-                            "GIT_TERMINAL_PROMPT": "0"})
+                            "GIT_TERMINAL_PROMPT": "0", **(env_extra or {})})
     if check and r.returncode != 0:
         raise Erro(409, f"git {args[0]} falhou: {(r.stderr or r.stdout).strip()[:300]}", "conflict")
     return r
@@ -873,8 +877,135 @@ class Agente:
             d["arquivos"] = _l(d["arquivos"], [])
         return ls
 
+    # ------------------------------------------------ N1: checkpoint antes de comando
+    def _arvore(self, topo, sub):
+        """Árvore git do estado ATUAL da pasta (rastreados + não rastreados, respeitando .gitignore), feita num
+        índice temporário: o índice, a árvore de trabalho, os ramos e as refs da pessoa ficam intocados."""
+        import tempfile
+        fd, idx = tempfile.mkstemp(prefix="alfred-idx-")
+        os.close(fd)
+        os.unlink(idx)
+        try:
+            env = {"GIT_INDEX_FILE": idx}
+            git(["add", "-A", "--", sub or "."], topo, env_extra=env, timeout=300)
+            return git(["write-tree"], topo, env_extra=env).stdout.strip()
+        finally:
+            if os.path.exists(idx):
+                os.unlink(idx)
+
+    def checkpoint_pasta(self, conv, t, raiz):
+        """Ponto de retorno antes de um comando do agente (Livre/Equilibrado): árvore git quando a pasta está num
+        repositório; senão cópia dos arquivos com limite. Devolve o id do ponto."""
+        pid = "pr-" + uuid.uuid4().hex[:12]
+        topo = fontes.eh_repositorio(raiz)
+        if topo:
+            sub = os.path.relpath(os.path.realpath(raiz), os.path.realpath(topo))
+            sub = "" if sub == "." else sub
+            info = {"tipo": "git", "topo": topo, "sub": sub, "arvore": self._arvore(topo, sub)}
+        else:
+            base = os.path.join(self.pasta_pontos, pid, "copia")
+            os.makedirs(base, mode=0o700, exist_ok=True)
+            copiados, total, fora, pulados = [], 0, 0, []
+            for atual, dirs, arqs in os.walk(raiz):
+                dirs[:] = [d for d in dirs if d not in fontes.PODA and not any(
+                    pr and fontes.dentro(pr, os.path.join(atual, d)) for pr in self.e.proibidos)]
+                for nome in arqs:
+                    cam = os.path.join(atual, nome)
+                    rel = os.path.relpath(cam, raiz)
+                    if os.path.islink(cam) or not os.path.isfile(cam):
+                        continue
+                    tam = os.path.getsize(cam)
+                    if len(copiados) >= COPIA_MAX_ARQUIVOS or total + tam > COPIA_MAX_BYTES:
+                        fora += 1
+                        continue
+                    destino = os.path.join(base, rel)
+                    os.makedirs(os.path.dirname(destino), mode=0o700, exist_ok=True)
+                    shutil.copy2(cam, destino)
+                    copiados.append(rel)
+                    total += tam
+            pulados = sorted({d for d in os.listdir(raiz) if d in fontes.PODA and os.path.isdir(os.path.join(raiz, d))})
+            info = {"tipo": "copia", "arquivos": copiados, "bytes": total, "parcial": fora > 0, "fora_do_limite": fora,
+                    "limite_bytes": COPIA_MAX_BYTES, "limite_arquivos": COPIA_MAX_ARQUIVOS, "pastas_ignoradas": pulados}
+        with self.e.lock:
+            self.e.db.execute("INSERT INTO pontos_retorno VALUES (?,?,?,?,?,?,?)",
+                              (pid, conv["id"], t["id"] if t else None, raiz, _j(info), time.time(), None))
+        return pid
+
+    def _fechar_checkpoint(self, pid):
+        with self.e.lock:
+            l = self.e.db.execute("SELECT arquivos FROM pontos_retorno WHERE id=?", (pid,)).fetchone()
+        info = _l(l[0], {})
+        if info.get("tipo") == "git":
+            info["arvore_depois"] = self._arvore(info["topo"], info["sub"])
+            with self.e.lock:
+                self.e.db.execute("UPDATE pontos_retorno SET arquivos=? WHERE id=?", (_j(info), pid))
+
+    def _restaurar_git(self, info, raiz):
+        """Volta a pasta para a árvore do checkpoint: grava o conteúdo de cada arquivo dela e apaga o que surgiu
+        depois (não ignorado). Devolve (restaurados, notas do que ficou de fora)."""
+        topo, sub, arv = info["topo"], info["sub"], info["arvore"]
+        agora = self._arvore(topo, sub)
+        listar = lambda t: {l.split("\t", 1)[1]: l.split("\t", 1)[0].split() for l in  # noqa: E731
+                            git(["ls-tree", "-r", "-z", t], topo).stdout.split("\0") if "\t" in l}
+        antes, depois = listar(arv), listar(agora)
+        mexidos, fora = [], []
+        for caminho, (modo, _tipo, obj) in antes.items():
+            if depois.get(caminho, [None, None, None])[2] == obj:
+                continue
+            destino = os.path.join(topo, caminho)
+            if modo == "120000" or not fontes.dentro(raiz, destino):
+                fora.append(f"{caminho} (symlink ou fora da pasta)")
+                continue
+            if os.path.islink(destino):
+                os.unlink(destino)
+            os.makedirs(os.path.dirname(destino), exist_ok=True)
+            with open(destino, "wb") as f:
+                f.write(git(["cat-file", "blob", obj], topo, texto=False).stdout)
+            os.chmod(destino, 0o755 if modo == "100755" else 0o644)
+            mexidos.append(os.path.relpath(destino, raiz))
+        for caminho in depois:
+            if caminho not in antes:
+                destino = os.path.join(topo, caminho)
+                if fontes.dentro(raiz, destino) and (os.path.isfile(destino) or os.path.islink(destino)):
+                    os.unlink(destino)
+                    mexidos.append(os.path.relpath(destino, raiz))
+        fora.append("arquivos ignorados pelo .gitignore não entram no ponto de retorno")
+        return mexidos, fora
+
+    def _restaurar_copia(self, pid, info, raiz):
+        base = os.path.join(self.pasta_pontos, pid, "copia")
+        mexidos, fora = [], []
+        guardados = set(info["arquivos"])
+        for rel in guardados:
+            destino = os.path.join(raiz, rel)
+            origem = os.path.join(base, rel)
+            if os.path.isfile(destino) and not os.path.islink(destino) and _sha(destino) == _sha(origem):
+                continue
+            if os.path.islink(destino):
+                os.unlink(destino)
+            os.makedirs(os.path.dirname(destino), exist_ok=True)
+            shutil.copy2(origem, destino)
+            mexidos.append(rel)
+        if info.get("parcial"):
+            fora.append(f"cópia parcial: {info['fora_do_limite']} arquivo(s) acima do limite de "
+                        f"{info['limite_bytes'] // (1024 * 1024)} MiB/{info['limite_arquivos']} arquivos não foram "
+                        "guardados e não voltam; arquivos novos não foram apagados")
+        else:  # cópia completa: o que surgiu depois (fora das pastas ignoradas) sai
+            for atual, dirs, arqs in os.walk(raiz):
+                dirs[:] = [d for d in dirs if d not in fontes.PODA and not any(
+                    pr and fontes.dentro(pr, os.path.join(atual, d)) for pr in self.e.proibidos)]
+                for nome in arqs:
+                    rel = os.path.relpath(os.path.join(atual, nome), raiz)
+                    if rel not in guardados and os.path.isfile(os.path.join(atual, nome)):
+                        os.unlink(os.path.join(atual, nome))
+                        mexidos.append(rel)
+        if info.get("pastas_ignoradas"):
+            fora.append("pastas de dependências/caches não guardadas: " + ", ".join(info["pastas_ignoradas"]))
+        return mexidos, fora
+
     def desfazer(self, conv, forcar=False):
-        """'Desfaz isso': volta os arquivos do último turno que editou a pasta para o ponto de retorno."""
+        """'Desfaz isso': volta a pasta ao estado de antes do último turno que mexeu nela — escrita direta e efeitos
+        de comandos —, em ordem reversa. Diz exatamente o que ficou de fora."""
         with self.e.lock:
             l = self.e.db.execute("SELECT turno_id, MAX(criado) FROM pontos_retorno WHERE conversa_id=? AND desfeito IS"
                                   " NULL GROUP BY turno_id ORDER BY MAX(criado) DESC LIMIT 1", (conv["id"],)).fetchone()
@@ -883,32 +1014,50 @@ class Agente:
             ps = [dict(r) for r in self.e.db.execute(
                 "SELECT * FROM pontos_retorno WHERE conversa_id=? AND desfeito IS NULL AND turno_id IS ? ORDER BY criado"
                 " DESC", (conv["id"], l[0]))]
+        # mudou depois do Alfred? conferido contra o ponto mais recente (os anteriores seguem por construção)
         mudados = []
-        for pr in ps:
-            for it in _l(pr["arquivos"], []):
-                cam = os.path.join(pr["raiz"], it["rel"])
+        ultimo = ps[0]
+        info = _l(ultimo["arquivos"], [])
+        if isinstance(info, list):
+            for it in info:
+                cam = os.path.join(ultimo["raiz"], it["rel"])
                 if it.get("sha_depois") is not None and _sha(cam) != it["sha_depois"]:
                     mudados.append(it["rel"])
+        elif info.get("tipo") == "git" and info.get("arvore_depois") and \
+                self._arvore(info["topo"], info["sub"]) != info["arvore_depois"]:
+            mudados.append("a pasta (depois do último comando do Alfred)")
         if mudados and not forcar:
             raise Erro(409, "mudaram depois da edição do Alfred (desfazer sobrescreveria): " + ", ".join(mudados[:5]),
                        "conflict")
-        restaurados = []
+        restaurados, fora, com_comando = [], [], False
         for pr in ps:
-            base = os.path.join(self.pasta_pontos, pr["id"])
-            for it in reversed(_l(pr["arquivos"], [])):
-                cam = os.path.join(pr["raiz"], it["rel"])
-                if os.path.islink(cam):
-                    raise Erro(403, f"{it['rel']} virou symlink; desfazer recusado", "permission_error")
-                if it["existia"]:
-                    os.makedirs(os.path.dirname(cam), exist_ok=True)
-                    shutil.copy2(os.path.join(base, it["copia"]), cam)
-                elif os.path.isfile(cam):
-                    os.unlink(cam)
-                restaurados.append(it["rel"])
+            info = _l(pr["arquivos"], [])
+            if isinstance(info, dict):
+                com_comando = True
+                if info["tipo"] == "git":
+                    mexidos, notas = self._restaurar_git(info, pr["raiz"])
+                else:
+                    mexidos, notas = self._restaurar_copia(pr["id"], info, pr["raiz"])
+                restaurados += mexidos
+                fora += notas
+            else:
+                base = os.path.join(self.pasta_pontos, pr["id"])
+                for it in reversed(info):
+                    cam = os.path.join(pr["raiz"], it["rel"])
+                    if os.path.islink(cam):
+                        raise Erro(403, f"{it['rel']} virou symlink; desfazer recusado", "permission_error")
+                    if it["existia"]:
+                        os.makedirs(os.path.dirname(cam), exist_ok=True)
+                        shutil.copy2(os.path.join(base, it["copia"]), cam)
+                    elif os.path.isfile(cam):
+                        os.unlink(cam)
+                    restaurados.append(it["rel"])
             with self.e.lock:
                 self.e.db.execute("UPDATE pontos_retorno SET desfeito=? WHERE id=?", (time.time(), pr["id"]))
+        if com_comando:
+            fora.append(FORA_COMANDO)
         return {"object": "alfred.desfazer", "turno_id": l[0], "arquivos": sorted(set(restaurados)),
-                "pontos": [p["id"] for p in ps]}
+                "pontos": [p["id"] for p in ps], "fora": list(dict.fromkeys(fora))}
 
     def _gerar_arquivos(self, conv, t, p, raiz_rotulo):
         instr = p["args"].get("instrucao") or p["descricao"]
@@ -1011,7 +1160,10 @@ class Agente:
                                      detalhe={"comando": argv, "motivo": motivo, "pasta": self.pasta(conv)},
                                      turno_id=t["id"], passo_id=p["id"])
                 return {"aguardando": True}
+        ponto = self.checkpoint_pasta(conv, t, self.pasta(conv))
         r = self.rodar_host(conv, argv)
+        self._fechar_checkpoint(ponto)
+        self.e.atualizar_trabalho(t["id"], pontos=[ponto])
         texto = f"$ {shlex.join(argv)}\n{r['stdout']}\n{r['stderr']}\n[exit {r['exit_code']}]"
         art = self.e.gravar_artefato(conversa_id=conv["id"], turno_id=t["id"], request_id=t["request_id"],
                                      tipo="terminal", nome=f"comando-turno-{t['n']}-passo-{p['n']}.txt", conteudo=texto,
