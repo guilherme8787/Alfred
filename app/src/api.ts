@@ -9,6 +9,7 @@ type Ponte = {
   esconder(): Promise<{ ok: boolean; visivel: boolean; sidecar: string }>;
   copiarToken(): Promise<{ ok: boolean; limpaEm: number }>;
   copiar(texto: string): Promise<{ ok: boolean }>;
+  abrirLink(url: string): Promise<{ ok: boolean; erro?: string }>;
   endereco(): Promise<{ porta: number | null; base: string | null }>;
   definirChave(nome: string, valor: string): Promise<{ ok: boolean; reiniciar: boolean }>;
   autostart(ligar: boolean): Promise<{ ligado: boolean }>;

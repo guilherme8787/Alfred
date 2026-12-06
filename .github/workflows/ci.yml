@@ -69,6 +69,8 @@ jobs:
         run: npm ci
       - name: Tipos
         run: npm run typecheck
+      - name: Markdown — formatação e conteúdo não confiável
+        run: npm run test:markdown
       - name: Build (main, preload e renderer)
         run: npm run build
       - name: T10 — smoke do Electron com fakes (sem chamada real)

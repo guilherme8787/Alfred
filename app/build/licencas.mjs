@@ -1,6 +1,6 @@
 // Gera build/licencas/THIRD_PARTY_LICENSES.txt com o texto da licença de cada componente de terceiros que vai
 // dentro dos pacotes: dependências de produção (electron-updater e árvore), o que o Vite embute no renderer
-// (react, react-dom, scheduler) e o runtime CPython do sidecar (PSF). Electron e Chromium já levam os próprios
+// (react, react-dom, scheduler, react-markdown, remark-gfm e a árvore deles) e o runtime CPython do sidecar (PSF). Electron e Chromium já levam os próprios
 // arquivos (LICENSE.electron.txt, LICENSES.chromium.html) gerados pelo electron-builder.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -12,7 +12,31 @@ const SAIDA = path.join(APP, "build", "licencas");
 const dirs = new Map();  // nome@versão → diretório real (a cópia que vai no pacote, não a do topo)
 const arvore = execFileSync("npm", ["ls", "--omit=dev", "--all", "--parseable"], { cwd: APP, encoding: "utf8" })
   .trim().split("\n").slice(1);
-for (const d of [...arvore, ...["react", "react-dom", "scheduler"].map((n) => path.join(APP, "node_modules", n))]) {
+// 2.3.2: react-markdown e remark-gfm (e a árvore unified/micromark inteira) também são embutidos pelo Vite no
+// renderer: fechamento transitivo das dependências, resolvidas como o Node resolve (node_modules aninhado → topo).
+function resolver(de, nome) {
+  for (let d = de; d.startsWith(APP); d = path.dirname(d)) {
+    const c = path.join(d, "node_modules", nome);
+    if (fs.existsSync(path.join(c, "package.json"))) return c;
+  }
+  return null;
+}
+const markdown = [];
+const fila = ["react-markdown", "remark-gfm"].map((n) => path.join(APP, "node_modules", n));
+const vistos = new Set();
+while (fila.length) {
+  const d = fila.shift();
+  if (vistos.has(d)) continue;
+  vistos.add(d);
+  markdown.push(d);
+  const pkg = JSON.parse(fs.readFileSync(path.join(d, "package.json"), "utf8"));
+  for (const n of Object.keys(pkg.dependencies || {})) {
+    if (n === "react" || n.startsWith("@types/")) continue;  // react já entra; tipos não vão no pacote
+    const r = resolver(d, n);
+    if (r) fila.push(r);
+  }
+}
+for (const d of [...arvore, ...markdown, ...["react", "react-dom", "scheduler"].map((n) => path.join(APP, "node_modules", n))]) {
   const pkg = JSON.parse(fs.readFileSync(path.join(d, "package.json"), "utf8"));
   dirs.set(`${pkg.name}@${pkg.version}`, d);
 }

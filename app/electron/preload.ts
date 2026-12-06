@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("alfred", {
   importarBackup: () => ipcRenderer.invoke("app:backup:importar"),
   abrirPastaBackups: () => ipcRenderer.invoke("app:backup:pasta"),
   copiar: (texto: string) => ipcRenderer.invoke("app:copiar", texto),
+  abrirLink: (url: string) => ipcRenderer.invoke("app:abrirLink", url),
   registro: () => ipcRenderer.invoke("app:registro"),
   escolher: (tipo: "arquivo" | "diretorio") => ipcRenderer.invoke("app:escolher", tipo),
   verificarAtualizacao: () => ipcRenderer.invoke("app:atualizacao:verificar"),

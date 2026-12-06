@@ -274,3 +274,43 @@ details summary { cursor: pointer; color: var(--fraco); margin: 6px 0; }
 .aviso-comando code { background: var(--fundo); padding: 3px 8px; border-radius: 6px; border: 1px solid var(--borda); }
 .detalhe-tecnico { display: block; white-space: pre-wrap; word-break: break-word; font-size: 12px; margin-top: 4px; }
 .corpo > .linha { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* 2.3.2: markdown nas mensagens — monocromático (D7), leitura confortável, tabela com rolagem horizontal */
+.md { line-height: 1.6; overflow-wrap: anywhere; white-space: normal; min-width: 0; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 10px; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 18px 0 8px; line-height: 1.3; font-weight: 700; }
+.md h1 { font-size: 1.45em; } .md h2 { font-size: 1.28em; } .md h3 { font-size: 1.14em; } .md h4, .md h5, .md h6 { font-size: 1em; }
+.md ul, .md ol { margin: 0 0 10px; padding-left: 24px; }
+.md li { margin: 3px 0; }
+.md li > ul, .md li > ol { margin: 4px 0 0; }
+.md li:has(> input[type=checkbox]) { list-style: none; margin-left: -20px; }
+.md input[type=checkbox] { margin-right: 6px; accent-color: var(--texto); }
+.md blockquote { margin: 0 0 10px; padding: 2px 0 2px 12px; border-left: 3px solid var(--borda-forte); color: var(--fraco); }
+.md hr { border: none; border-top: 1px solid var(--borda-forte); margin: 16px 0; }
+.md a { color: var(--texto); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.md-link-bloqueado { text-decoration: line-through dotted; opacity: .75; }
+.md :not(pre) > code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--borda); background: var(--fundo); }
+.md-tabela { overflow-x: auto; margin: 0 0 12px; max-width: 100%; border: 1px solid var(--borda-forte); border-radius: var(--raio-p); }
+.md table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: .95em; }
+.md th, .md td { border-bottom: 1px solid var(--borda); padding: 6px 10px; text-align: left; vertical-align: top; }
+.md th + th, .md td + td { border-left: 1px solid var(--borda); }
+.md th { font-weight: 700; background: var(--fundo); }
+.md tr:last-child td { border-bottom: none; }
+.md-codigo { margin: 0 0 12px; border: 1px solid var(--borda-forte); border-radius: var(--raio-p); overflow: hidden; background: var(--fundo); }
+.md-codigo-topo { display: flex; justify-content: space-between; align-items: center; padding: 3px 6px 3px 10px; font-size: 12px; border-bottom: 1px solid var(--borda); opacity: .9; }
+.md-codigo pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.5; color: var(--texto); }
+.md-imagem { display: inline-flex; gap: 6px; align-items: center; padding: 2px 8px; border: 1px dashed var(--borda-forte); border-radius: 6px; font-size: .92em; }
+.entrega-md { max-height: 320px; overflow: auto; padding: 8px 10px; border: 1px solid var(--borda); border-radius: var(--raio-p); }
+.copiar-resposta { justify-self: start; opacity: .7; }
+.copiar-resposta:hover { opacity: 1; }
+
+/* 2.3.2: excluir conversa pela lista lateral */
+.item-conversa { position: relative; display: flex; align-items: center; }
+.item-conversa .item { padding-right: 28px; }
+.excluir-conversa { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: transparent; border: 0;
+  color: var(--fraco); font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: var(--raio-p); opacity: 0; }
+.item-conversa:hover .excluir-conversa, .excluir-conversa:focus-visible { opacity: 1; }
+.excluir-conversa:hover { color: var(--texto); background: var(--borda); }
+.item-confirmar { background: var(--painel2); gap: 6px; }
+.item-confirmar .titulo { font-size: 12.5px; }
