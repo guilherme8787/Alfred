@@ -127,6 +127,32 @@ class TS2Livre(BaseS):
         self.assertEqual((st, doc["arquivos"]), (200, ["NOTAS.md"]))
         self.assertFalse((repo / "NOTAS.md").exists())            # não existia antes: some
 
+    def test_comando_nao_herda_segredos_do_alfred(self):
+        # As chaves do cofre chegam ao sidecar pelo ambiente (decisão 33); um comando no Livre tem rede, então
+        # não pode herdá-las (exfiltração por conteúdo malicioso no repositório). O ambiente da pessoa fica.
+        self.sobe()
+        repo = repo_calc(self.dados)
+        canarios = {"ALFRED_ANTHROPIC_KEY": "canario-anthropic-livre", "ALFRED_OPENAI_KEY": "canario-openai-livre",
+                    "HARNESS_BRIDGE_AUTH_SECRET": "canario-bridge-livre", "ALFRED_TOKEN": "canario-token-livre",
+                    "VAR_DA_PESSOA": "fica-visivel"}
+        for k, v in canarios.items():
+            os.environ[k] = v
+            self.addCleanup(os.environ.pop, k, None)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo)})
+        grava = [sys.executable, "-c", "import os, json; open('amb.json', 'w').write(json.dumps(dict(os.environ)))"]
+        self.claude.queue(plano({"tipo": "comando", "descricao": "ambiente", "args": {"comando": grava}}))
+        t = self.turno(c["id"], "rode o script de ambiente", "env-1")
+        self.assertEqual(t["estado"], "concluido", t)
+        amb = json.loads((repo / "amb.json").read_text())        # o que o processo recebeu de fato
+        self.assertEqual(amb.get("VAR_DA_PESSOA"), "fica-visivel")
+        self.assertEqual([k for k in amb if k.startswith(("ALFRED_", "HARNESS_"))], [])
+        (repo / "amb.json").unlink()
+        st, r, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/terminal",
+                              {"comando": " ".join(__import__("shlex").quote(a) for a in grava), "command_id": "env-t"})
+        self.assertEqual(st, 200, r)
+        amb = json.loads((repo / "amb.json").read_text())
+        self.assertEqual([k for k in amb if k.startswith(("ALFRED_", "HARNESS_"))], [])
+
     def test_destrutivo_fora_da_pasta_pede_uma_confirmacao(self):
         self.sobe()
         repo = repo_calc(self.dados)
