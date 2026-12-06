@@ -276,7 +276,10 @@ class Executor:
                 raise Erro(409, "agente indisponível")
             r = self.agente.desfazer(c, forcar=arg == "forcar")
             self.e.registrar_ajuste(cid, "desfazer", None, ",".join(r["arquivos"])[:500], origem, tid)
-            return "Desfeito: " + (", ".join(r["arquivos"]) or "nada mudou") + " voltou ao ponto de retorno."
+            msg = "Desfeito: " + (", ".join(r["arquivos"]) or "nada mudou") + " voltou ao ponto de retorno."
+            if r.get("fora"):
+                msg += "\nFicou de fora: " + "; ".join(r["fora"]) + "."
+            return msg
         return None
 
     # ------------------------------------------------------------ consulta

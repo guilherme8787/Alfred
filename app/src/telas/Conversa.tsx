@@ -148,12 +148,16 @@ function Alteracoes({ cid, t, recarregar }: { cid: string; t: any; recarregar: (
   const direto = (w.pontos ?? []).length > 0;
   const desfazer = async (forcar = false) => {
     setErro(null);
-    try { const r = await api.post(`/v1/conversas/${cid}/desfazer`, { command_id: novoId("desf"), forcar }); aviso(`Desfeito: ${r.arquivos.join(", ")}`); recarregar(); }
+    try {
+      const r = await api.post(`/v1/conversas/${cid}/desfazer`, { command_id: novoId("desf"), forcar });
+      aviso(`Desfeito: ${r.arquivos.join(", ") || "nada mudou"}${(r.fora ?? []).length ? ` · ficou de fora: ${r.fora.join("; ")}` : ""}`);
+      recarregar();
+    }
     catch (e) { setErro((e as ErroApi).message); }
   };
   return (
     <div className="cartao-acao alteracoes" data-testid="cartao-diff">
-      <div><b>{direto ? "Alterou na pasta" : "Alterações na worktree"}</b> <span className="nota">{(w.arquivos_editados ?? []).join(", ")}</span></div>
+      <div><b>{direto ? ((w.arquivos_editados ?? []).length ? "Alterou na pasta" : "Rodou comandos na pasta") : "Alterações na worktree"}</b> <span className="nota">{(w.arquivos_editados ?? []).join(", ")}</span></div>
       <div className="acoes">
         {(w.diffs ?? []).map((a: string) => <button key={a} className="sec pequeno" onClick={async () => setVer(await api.get(`/v1/artefatos/${a}`))}>Ver diff</button>)}
         {direto && <button className="sec pequeno" onClick={() => desfazer()} data-testid="desfazer">Desfazer</button>}
@@ -553,7 +557,7 @@ export default function Conversa() {
                     {t.trabalho?.recusa && t.choice_id && <Recusa cid={cid} t={t} recarregar={carregar} regime={conv.regime} />}
                     {t.trabalho?.decisao_tomada && <span className="nota">Recusa {t.trabalho.decisao_tomada.recusa ?? ""}: você escolheu {t.trabalho.decisao_tomada.acao}.</span>}
                     {t.tipo === "supervisao" && t.trabalho?.supervisao_id && <Supervisao sid={t.trabalho.supervisao_id} recarregar={carregar} />}
-                    {(t.trabalho?.diffs ?? []).length > 0 && <Alteracoes cid={cid} t={t} recarregar={carregar} />}
+                    {((t.trabalho?.diffs ?? []).length > 0 || (t.trabalho?.pontos ?? []).length > 0) && <Alteracoes cid={cid} t={t} recarregar={carregar} />}
                     {aprovPorTurno(t.id).map((a) => <Aprovacao key={a.id} ap={a} recarregar={carregar} abrirDiff={() => { setAba("diff"); setDetalhes(true); }} />)}
                   </div>
                 </div>
