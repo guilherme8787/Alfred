@@ -107,6 +107,13 @@ try {
   await win.getByTestId("op-juiz").selectOption("codex");
   await esperar(async () => (await conv()).supervisora.juiz === "codex", 5000);
   await win.getByTestId("sec-rag").getByText("Transformar").waitFor();
+  // N3: classificador de recusa ligado por padrão com o modelo local (sem harness.json); um toque desliga
+  await esperar(async () => (await win.getByTestId("op-classificador-estado").innerText()).includes("Ligado com o modelo local qwen2.5:7b"), 10000)
+    .catch(async () => { throw new Error("classificador: " + await win.getByTestId("op-classificador-estado").innerText()); });
+  await win.getByTestId("op-classificador").click();
+  await esperar(async () => (await ponte("pedir", "GET", "/v1/harness/provedores")).corpo.classificador.configurado === false, 10000);
+  await win.getByTestId("op-classificador").click();
+  await esperar(async () => (await ponte("pedir", "GET", "/v1/harness/provedores")).corpo.classificador.configurado === true, 10000);
   const gasto = await win.getByTestId("op-gasto").innerText();
   if (!gasto.includes("Hoje")) throw new Error("gasto do dia ausente: " + gasto);
   const ajustes = (await conv()).ajustes.filter((a) => a.origem === "opcoes").map((a) => a.campo);
@@ -115,7 +122,7 @@ try {
   // volta aos padrões liberados
   await ponte("pedir", "PUT", `/v1/conversas/${conv1.id}`, { destino: "auto", regime: "livre", sandbox: false, teto_usd: null, skills_ligadas: true, supervisora: { ligada: false, juiz: "auto" } });
   await win.getByTestId("opcoes-fechar").click();
-  ok(`TS7: Opções mudou modelo, modo, sandbox, teto, skills, supervisora e juiz na hora (ajustes registrados: ${ajustes.length}); modelo local "${local.trim()}"`);
+  ok(`TS7: Opções mudou modelo, modo, sandbox, teto, skills, supervisora e juiz na hora (ajustes registrados: ${ajustes.length}); modelo local "${local.trim()}"; classificador de recusa ligado/desligado por um toque`);
 
   // 4. TS2 na interface: Livre edita direto na pasta, mostra o diff e desfaz
   const repo = path.join(tmp, "repo-exemplo");

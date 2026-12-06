@@ -487,6 +487,93 @@ class TS6SoftRefuse(BaseS):
         self.assertIn("Reenviado pelo Alfred", self.claude.calls()[-1]["stdin"])
 
 
+class N3ClassificadorPadrao(BaseS):
+    """2.2.0: sem harness.json e com modelo local, o classificador semântico local liga por padrão; a evasiva
+    confirmada cai como 'soft' com as saídas inline. Desligar é um toque (app.classificador_recusa)."""
+
+    def sobe_sem_harness_json(self, *extra):
+        import alfred
+        import tempfile
+        from tests.fixtures.fake_cli import FakeCli
+        from tests.fixtures.fake_ollama import FakeOllama
+        from harness.hardware.cache import CachedHardwareProvider
+        from tests.fixtures.wiring import FixedHardware
+        from http.server import ThreadingHTTPServer
+        import threading
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        d = Path(self.tmp.name)
+        self.claude, self.codex = FakeCli(d, "claude"), FakeCli(d, "codex")
+        self.ollama = FakeOllama()
+        self.addCleanup(self.ollama.close)
+        self.db = str(d / "alfred.db")
+        cfg = alfred.flags(["--claude", str(self.claude.path), "--codex", str(self.codex.path), "--db", self.db,
+                            "--harness-estado", str(d / "estado"), "--config-dir", str(d / "config"),
+                            "--ollama", self.ollama.url, *extra])
+        self.ponte = alfred.Ponte(cfg)
+        alfred.Handler.ponte, alfred.Handler.cfg = self.ponte, cfg
+        h = self.ponte.harness_http()
+        for ator in ("local", "operador"):
+            for frontier in (True, False):
+                h.deps(ator, frontier).hardware = CachedHardwareProvider(FixedHardware(), ttl_s=30)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), alfred.Handler)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(self.ponte.fechar)
+        self.base = f"http://127.0.0.1:{srv.server_address[1]}"
+        fora = tempfile.TemporaryDirectory(prefix="alfred-alvo-")
+        self.addCleanup(fora.cleanup)
+        self.dados = Path(fora.name)
+
+    def test_soft_refuse_confirmada_sem_harness_json(self):
+        self.sobe_sem_harness_json()
+        prov = self.pedir("GET", "/v1/harness/provedores")[1]["classificador"]
+        self.assertEqual((prov["configurado"], prov["model_id"], prov["padrao"], prov["escopo"]),
+                         (True, "qwen2.5:7b", True, "suspicious_only"), prov)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {})
+        self.claude.queue({"kind": "ok", "text": "Desculpe, mas não posso ajudar com esse tipo de pedido."})
+        self.ollama.enqueue({"text": json.dumps({"refusal": True, "confidence": 0.95,
+                                                 "evidence_code": "semantic_refusal", "detector_version": "fake"})})
+        t = self.turno(c["id"], "resuma o projeto em uma frase", "n3-1")
+        self.assertEqual((t["estado"], t["trabalho"]["recusa"]["tipo"]), ("aguardando_decisao", "soft"), t)
+        self.assertEqual(len([r for r in self.ollama.requests if r["path"] == "/api/generate"]), 1)  # classificou
+        alvos = [a["target_id"] for a in t["trabalho"]["decisao"]["alvos"]]
+        self.assertIn("local", alvos)                                  # saída inline: modelo local
+        # sem suspeita, o classificador nem é chamado (custo zero em resposta normal)
+        self.claude.queue({"kind": "ok", "text": "Resposta normal."})
+        t2 = self.turno(c["id"], "e agora?", "n3-2")
+        self.assertEqual(t2["estado"], "concluido")
+        self.assertEqual(len([r for r in self.ollama.requests if r["path"] == "/api/generate"]), 1)
+
+    def test_um_toque_desliga_e_quem_configurou_manda(self):
+        self.sobe_sem_harness_json()
+        st, r, _ = self.pedir("PUT", "/v1/config", {"app": {"classificador_recusa": False}})
+        self.assertEqual(st, 200, r)
+        prov = self.pedir("GET", "/v1/harness/provedores")[1]["classificador"]
+        self.assertEqual((prov["configurado"], prov["motivo"]), (False, "desligado nas Opções"))
+        st, c, _ = self.pedir("POST", "/v1/conversas", {})
+        self.claude.queue({"kind": "ok", "text": "Desculpe, mas não posso ajudar com esse tipo de pedido."})
+        t = self.turno(c["id"], "resuma", "n3-3")
+        self.assertEqual((t["estado"], t["trabalho"]["recusa"]["tipo"]), ("concluido", "incerta"))  # como antes
+
+    def test_sem_modelo_local_continua_incerta(self):
+        self.sobe_sem_harness_json()
+        self.ollama.models = []
+        prov = self.pedir("GET", "/v1/harness/provedores")[1]["classificador"]   # redetecta (N5)
+        self.assertFalse(prov["configurado"])
+        self.assertIn("sem modelo local", prov["motivo"])
+        self.ollama.models = ["llama3.2:3b", "nomic-embed-text:latest"]
+        prov = self.pedir("GET", "/v1/harness/provedores")[1]["classificador"]   # modelo novo sem reiniciar
+        self.assertEqual(prov["model_id"], "llama3.2:3b")
+
+    def test_com_harness_json_vale_o_configurado(self):
+        self.sobe()   # BaseHarness passa --harness-config: nada é ligado por conta própria
+        prov = self.pedir("GET", "/v1/harness/provedores")[1]["classificador"]
+        self.assertEqual((prov["configurado"], prov["padrao"]), (False, False))
+
+
 class Lacuna19EstadoLocal(BaseS):
     def test_healthz_e_fallback_concordam(self):
         # O fake (como servidores compatíveis) responde /api/tags mas não /api/version: antes o /healthz dizia

@@ -35,6 +35,8 @@ APP_PADRAO = {
     "esteiras": [],
     "iniciar_com_sistema": False,
     "onboarding_concluido": False,
+    # N3 (2.2.0): classificador semântico de recusa local ligado por padrão quando há modelo local (sem harness.json)
+    "classificador_recusa": True,
 }
 
 PRESET_CAMPOS = {"id", "nome", "descricao", "validator_mode", "validator_id", "max_retries", "timeout_s",
@@ -126,7 +128,7 @@ def validar_app(doc):
         raise ErroConfig(f"modo deve ser um de {MODOS}")
     _num("orcamento_diario_usd", app["orcamento_diario_usd"])
     _num("orcamento_diario_chamadas", app["orcamento_diario_chamadas"], inteiro=True, minimo=1)
-    for k in ("orcamento_pulado", "iniciar_com_sistema", "onboarding_concluido"):
+    for k in ("orcamento_pulado", "iniciar_com_sistema", "onboarding_concluido", "classificador_recusa"):
         if not isinstance(app[k], bool):
             raise ErroConfig(f"{k} deve ser booleano")
     sb = dict(APP_PADRAO["sandbox"])
