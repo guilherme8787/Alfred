@@ -4,7 +4,9 @@
 # sem embedding, degrada para FTS5 com o motivo visível. Opt-in por projeto (embeddings desligados).
 import array
 import json
+import heapq
 import math
+import operator
 import time
 import urllib.error
 import urllib.request
@@ -38,13 +40,27 @@ def desempacotar(blob):
     return a
 
 
+_sumprod = getattr(math, "sumprod", None) or (lambda a, b: sum(map(operator.mul, a, b)))
+
+
 def cosseno(a, b):
-    s = na = nb = 0.0
-    for x, y in zip(a, b):
-        s += x * y
-        na += x * x
-        nb += y * y
-    return s / math.sqrt(na * nb) if na and nb else 0.0
+    na, nb = _sumprod(a, a), _sumprod(b, b)
+    return _sumprod(a, b) / math.sqrt(na * nb) if na and nb else 0.0
+
+
+def ranquear(q, linhas, k):
+    """Lacuna 5: [(similaridade, linha)] dos k mais parecidos. Norma da pergunta uma vez só, produto escalar
+    em C (math.sumprod) e só os k melhores viram dict — sem ordenar nem copiar o índice inteiro."""
+    nq = math.sqrt(_sumprod(q, q))
+    if not nq:
+        return []
+
+    def nota(l):
+        v = desempacotar(l["vetor"])
+        nv = _sumprod(v, v)
+        return _sumprod(q, v) / (nq * math.sqrt(nv)) if nv else 0.0
+    melhores = heapq.nlargest(k, ((nota(l), i) for i, l in enumerate(linhas)))
+    return [(s, dict(linhas[i])) for s, i in melhores]
 
 
 class Rag:
@@ -170,8 +186,15 @@ class Rag:
                 (escopo, rotulo, *raizes, MAX_TRECHOS_VETOR)).fetchall()
         if not linhas:
             return fts[:limite], f"fts5 (índice sem vetores de {rotulo}: reindexe o projeto)"
-        sim = sorted(((cosseno(q, desempacotar(l["vetor"])), dict(l)) for l in linhas), key=lambda x: -x[0])
-        sim = [(s, d) for s, d in sim if s > 0.2][: max(limite * 3, 20)]
+        parcial = ""
+        if len(linhas) >= MAX_TRECHOS_VETOR:  # nunca em silêncio: o rótulo diz que a busca foi parcial
+            with self.e.lock:
+                total = self.e.db.execute(
+                    "SELECT COUNT(*) FROM trechos WHERE escopo=? AND vetor IS NOT NULL AND vetor_modelo=? AND raiz IN"
+                    " (%s)" % ",".join("?" * len(raizes)), (escopo, rotulo, *raizes)).fetchone()[0]
+            if total > len(linhas):
+                parcial = f"; parcial: {len(linhas)} de {total} vetores — limite as raízes incluídas"
+        sim = [(s, d) for s, d in ranquear(q, linhas, max(limite * 3, 20)) if s > 0.2]
         # Fusão por posição recíproca (RRF, k=60): robusta a escalas diferentes de bm25 e cosseno.
         pont, por_id = {}, {}
         for pos, d in enumerate(fts):
@@ -182,4 +205,4 @@ class Rag:
             pont[d["id"]] = pont.get(d["id"], 0) + 1 / (60 + pos)
             por_id.setdefault(d["id"], {**d, "similaridade": round(s, 4)})
         ordem = sorted(pont, key=lambda i: -pont[i])[:limite]
-        return [por_id[i] for i in ordem], f"híbrida ({rotulo})"
+        return [por_id[i] for i in ordem], f"híbrida ({rotulo}{parcial})"

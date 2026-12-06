@@ -1432,6 +1432,12 @@ class Ponte:
             return str(texto).replace(chave, "***")
 
         if e is not None:
+            if isinstance(e, (socket.timeout, TimeoutError)):
+                # Lacuna 4: o timeout do socket e o vigia disputam o mesmo prazo (como no Ollama, decisão 12);
+                # para quem chamou os dois são o mesmo evento. Antes, o socket às vezes ganhava a corrida e a
+                # resposta dizia "não consegui falar com…" (test_prazo_encerra_a_chamada, 1 em 17 rodadas).
+                r.erro = f"a chamada passou de {timeout:.0f}s e foi encerrada"
+                return
             r.erro = limpo(f"{nome}: não consegui falar com {base} ({type(e).__name__}: {e})")
             return
         try:
