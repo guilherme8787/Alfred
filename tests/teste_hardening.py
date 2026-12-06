@@ -99,14 +99,18 @@ class Processo(unittest.TestCase):
                 if os.path.exists(arq):
                     break
                 time.sleep(0.1)
-            token = open(arq).read().strip()
+            with open(arq) as f:
+                token = f.read().strip()
             self.assertGreaterEqual(len(token), 32)
             self.assertEqual(stat.S_IMODE(os.stat(arq).st_mode), 0o600)
             for _ in range(50):
                 try:
                     c = http.client.HTTPConnection("127.0.0.1", porta, timeout=5)
-                    c.request("GET", "/v1/models")
-                    st = c.getresponse().status
+                    try:
+                        c.request("GET", "/v1/models")
+                        st = c.getresponse().status
+                    finally:
+                        c.close()
                     break
                 except OSError:
                     time.sleep(0.1)

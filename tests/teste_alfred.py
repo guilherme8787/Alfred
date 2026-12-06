@@ -23,6 +23,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 import alfred  # noqa: E402
 
+
+def _ler_json(caminho):
+    with open(caminho) as f:
+        return json.load(f)
+
+
 # Nenhum teste toca no histórico de verdade (~/.local/share/alfred) nem no
 # Ollama desta máquina: o banco vai para uma pasta temporária e o Ollama padrão
 # é uma porta onde ninguém escuta.
@@ -110,6 +116,8 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
 # `codex exec --json` de verdade.
 FALSO_CODEX = r'''#!/usr/bin/env python3
 import json, os, stat, sys, time
+
+
 if "--version" in sys.argv:
     print("codex-cli 0.0.0 (falso)"); sys.exit(0)
 argv = sys.argv[1:]
@@ -170,6 +178,7 @@ class Base(unittest.TestCase):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), alfred.Handler)
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         self.addCleanup(self.ponte.fechar)
         self.base = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -738,8 +747,8 @@ class Andamento(Base):
         self.assertGreater(max(v["pensamento_chars"] for v in vistos), 0)
         # sem histórico não há porcentagem inventada
         self.assertIsNone(vistos[0]["pct"])
-        self.assertIn("--include-partial-messages", json.load(open(self.log))["argv"])
-        salvo = json.load(open(medias))
+        self.assertIn("--include-partial-messages", _ler_json(self.log)["argv"])
+        salvo = _ler_json(medias)
         chave = next(iter(salvo))
         self.assertTrue(chave.startswith("plano|"), chave)
         self.assertEqual(salvo[chave]["chars"], 260)
@@ -755,7 +764,7 @@ class Andamento(Base):
         self.sobe()
         codigo, doc = self.post("/v1/chat/completions", {"messages": [{"role": "user", "content": "oi"}]})
         self.assertEqual(codigo, 200, doc)
-        argv = json.load(open(self.log))["argv"]
+        argv = _ler_json(self.log)["argv"]
         self.assertNotIn("--include-partial-messages", argv)
         self.assertEqual(argv[argv.index("--output-format") + 1], "json")
 
@@ -1051,6 +1060,7 @@ class Ollama(Base):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), FalsoOllama)
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         return self.sobe("--ollama", f"http://127.0.0.1:{srv.server_address[1]}", *extra)
 
@@ -1211,6 +1221,7 @@ class ChavesDeAPI(Base):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), FalsaAPI)
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         url = f"http://127.0.0.1:{srv.server_address[1]}"
         os.environ.update(self.CHAVES if chaves is None else chaves)

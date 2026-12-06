@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import unittest
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
@@ -20,10 +21,12 @@ GRUPOS = [("autenticar", "login", "entrar", "logon"), ("senha", "password", "cre
 
 
 def vetor(texto):
+    # zlib.crc32, não hash(): hash() de str muda por processo (PYTHONHASHSEED) e em ~0,5% das sementes as
+    # colisões aleatórias punham outro arquivo acima de src/auth.py (TD3 intermitente — lacuna 4).
     v = [0.0] * 64
     for t in re.findall(r"[a-zà-ÿ]+", texto.lower()):
         dim = next((i for i, g in enumerate(GRUPOS) if t in g), None)
-        v[dim if dim is not None else 8 + hash(t) % 56] += 1.0
+        v[dim if dim is not None else 8 + zlib.crc32(t.encode()) % 56] += 1.0
     return v
 
 
@@ -177,3 +180,24 @@ class TD4Incremental(BaseRag):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Lacuna5Desempenho(unittest.TestCase):
+    """Busca vetorial no limite do índice (MAX_TRECHOS_VETOR vetores de 768 dimensões, como o nomic-embed-text):
+    abaixo de 1 s por consulta e com o mesmo resultado da ordenação completa. Medição real em
+    docs/relatorio-fase-s-fechamento.md (repositório de 1948 arquivos / 9582 trechos)."""
+
+    def test_ranquear_no_limite_do_indice(self):
+        import random
+        import alfred_rag as r
+        rnd = random.Random(5)
+        dim, n = 768, r.MAX_TRECHOS_VETOR
+        linhas = [{"id": i, "vetor": r.empacotar([rnd.uniform(-1, 1) for _ in range(dim)])} for i in range(n)]
+        q = r.desempacotar(linhas[4321]["vetor"])
+        inicio = time.perf_counter()
+        top = r.ranquear(q, linhas, 24)
+        dur = time.perf_counter() - inicio
+        self.assertEqual(top[0][1]["id"], 4321)                       # o próprio vetor é o mais parecido
+        completo = sorted(((r.cosseno(q, r.desempacotar(l["vetor"])), l["id"]) for l in linhas), reverse=True)[:24]
+        self.assertEqual([d["id"] for _, d in top], [i for _, i in completo])
+        self.assertLess(dur, 1.0, f"{n} vetores em {dur:.3f} s")
