@@ -15,7 +15,8 @@ def ler(rel):
 
 RAIZ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-RAIZ_PERMITIDA = {".github", ".gitignore", "AGENTS.md", "README.md", "app", "backend", "docs", "harness", "tests"}
+RAIZ_PERMITIDA = {".github", ".gitignore", "AGENTS.md", "README.md", "app", "backend", "docs", "harness", "tests",
+                  "LICENSE", "NOTICE"}  # licença Apache-2.0 (2.2.0, decisão do operador)
 LEGADO = ("backlog/", "deploy/", "tools/", ".agents/", ".alfred/", "START.md", "TASKS.md", "executar-backlog.sh",
           "iniciar.sh", "alfred.conf.exemplo", "docs/ux-harness.md", "docs/ux-blueprint.md",
           "docs/ARQUITETURA-HARNESS.md", "docs/BACKLOG-INTEGRATION.md", "docs/REFUSAL-USER-CHOICE.md")
