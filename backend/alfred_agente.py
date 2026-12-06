@@ -778,7 +778,8 @@ class Agente:
         wt = self.worktree(conv)  # modo Local → recusado aqui (trocar para Protegido pelo menu ativa a worktree)
         instr = p["args"].get("instrucao") or p["descricao"]
         alvo = ", ".join(map(str, p["args"].get("arquivos") or [])) or "(escolha os arquivos)"
-        pedido = (f"{instr}\nArquivos: {alvo}\nResponda SOMENTE com JSON {{\"arquivos\": [{{\"caminho\": relativo ao "
+        atual = self.conteudo_atual(wt, p["args"].get("arquivos"))
+        pedido = (f"{instr}\nArquivos: {alvo}{atual}\nResponda SOMENTE com JSON {{\"arquivos\": [{{\"caminho\": relativo ao "
                   f"diretório principal, \"conteudo\": texto completo do arquivo}}], \"mensagem\": texto curto}}.")
         bruto = self.chamar_modelo(t, f"p{p['n']}", pedido, self._pacote_compacto(conv, t, p), p["papel"],
                                    json_estrito=True)
@@ -1059,10 +1060,32 @@ class Agente:
         return {"object": "alfred.desfazer", "turno_id": l[0], "arquivos": sorted(set(restaurados)),
                 "pontos": [p["id"] for p in ps], "fora": list(dict.fromkeys(fora))}
 
-    def _gerar_arquivos(self, conv, t, p, raiz_rotulo):
+    def conteudo_atual(self, raiz, arquivos):
+        """Conteúdo atual dos arquivos-alvo de uma escrita (2.2.0): sem isso o executor, que devolve o arquivo
+        INTEIRO, reescrevia do zero e apagava o que já existia (achado na prova real com Claude)."""
+        partes = []
+        for rel in (arquivos or [])[:20]:
+            if not isinstance(rel, str) or not rel.strip() or os.path.isabs(rel) or ".." in rel.split("/") \
+                    or fontes.eh_segredo(rel):
+                continue
+            cam = os.path.join(raiz, rel)
+            if any(pr and fontes.dentro(pr, cam) for pr in self.e.proibidos) or not fontes.dentro(raiz, cam):
+                continue
+            if not os.path.exists(cam):
+                partes.append(f"### {rel}\n(o arquivo ainda não existe)")
+                continue
+            texto = fontes.ler_texto(raiz, rel)
+            if texto is None:
+                continue
+            texto, _ = limpar(texto[:32000])
+            partes.append(f"### {rel} (conteúdo atual — preserve tudo o que o pedido não manda mudar)\n```\n{texto}\n```")
+        return ("\n\nConteúdo atual dos arquivos:\n" + "\n\n".join(partes)) if partes else ""
+
+    def _gerar_arquivos(self, conv, t, p, raiz_rotulo, raiz=None):
         instr = p["args"].get("instrucao") or p["descricao"]
         alvo = ", ".join(map(str, p["args"].get("arquivos") or [])) or "(escolha os arquivos)"
-        pedido = (f"{instr}\nArquivos: {alvo}\nResponda SOMENTE com JSON {{\"arquivos\": [{{\"caminho\": relativo à "
+        atual = self.conteudo_atual(raiz, p["args"].get("arquivos")) if raiz else ""
+        pedido = (f"{instr}\nArquivos: {alvo}{atual}\nResponda SOMENTE com JSON {{\"arquivos\": [{{\"caminho\": relativo à "
                   f"{raiz_rotulo}, \"conteudo\": texto completo do arquivo}}], \"mensagem\": texto curto}}.")
         bruto = self.chamar_modelo(t, f"p{p['n']}", pedido, self._pacote_compacto(conv, t, p), p["papel"],
                                    json_estrito=True)
@@ -1079,7 +1102,7 @@ class Agente:
             propostos = anterior["_pendente"]   # Equilibrado: aprovado, escreve exatamente o que foi mostrado
             mensagem = anterior.get("mensagem") or p["descricao"]
         else:
-            arquivos, mensagem = self._gerar_arquivos(conv, t, p, "pasta de trabalho")
+            arquivos, mensagem = self._gerar_arquivos(conv, t, p, "pasta de trabalho", raiz)
             propostos = {}
             for a in arquivos:
                 rel = self.validar_escrita_direta(raiz, a.get("caminho") if isinstance(a, dict) else None)

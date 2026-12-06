@@ -114,6 +114,21 @@ class TS2Livre(BaseS):
         self.assertEqual(subprocess.run(["git", "diff", "--stat"], cwd=repo, capture_output=True,
                                         text=True).stdout, "")                 # versionados como antes
 
+    def test_escrita_ve_o_conteudo_atual_do_arquivo(self):
+        # Achado na prova real (2.2.0): sem ver o arquivo, o executor devolvia só o código novo e apagava o resto.
+        self.sobe()
+        repo = repo_calc(self.dados)
+        (repo / ".env").write_text("API_KEY=sk-canaryAAAA1111BBBB2222CCCC\n")
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo)})
+        self.claude.queue(plano({"tipo": "escrever", "descricao": "multiplica",
+                                 "args": {"arquivos": ["src/util.py", "src/novo.py", ".env"]}}), ESCRITA)
+        self.turno(c["id"], PEDIDO, "ca-1")
+        pedido_escrita = self.claude.calls()[-1]["stdin"]
+        self.assertIn("conteúdo atual", pedido_escrita)
+        self.assertIn("def soma(a, b):", pedido_escrita)                 # o executor vê o que tem de preservar
+        self.assertIn("src/novo.py\n(o arquivo ainda não existe)", pedido_escrita)
+        self.assertNotIn("sk-canary", pedido_escrita)                    # segredo nunca vai junto
+
     def test_desfazer_cria_e_apaga_arquivo_novo_e_protege_mudanca_posterior(self):
         self.sobe()
         repo = repo_calc(self.dados)
