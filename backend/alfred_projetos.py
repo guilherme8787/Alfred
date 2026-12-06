@@ -1777,6 +1777,8 @@ class Estudio:
             import alfred_skills
             partes.append("## Instruções do projeto e skills\n" + alfred_skills.CABECALHO + "\n\n" +
                           "\n\n".join(i["texto"] for i in blocos["instrucoes"] + blocos["skill"]))
+        if blocos.get("pasta"):  # Fase S: conversa sem diretório alvo — só os nomes do primeiro nível
+            partes.append("## Pasta de trabalho\n" + "\n\n".join(i["texto"] for i in blocos["pasta"]))
         if blocos["memoria"]:
             partes.append("## Memória do projeto (fatos e decisões, com fonte)\n" +
                           "\n".join("- " + i["texto"] for i in blocos["memoria"]))
