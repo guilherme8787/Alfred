@@ -973,8 +973,18 @@ class Estudio:
                         # Mudar de projeto depois de ter turnos misturaria memória e índice de escopos diferentes.
                         raise Erro(409, "só uma conversa avulsa ainda sem turnos pode entrar num projeto", "conflict")
                     mudar["projeto_id"] = pid
+            correcao = None
+            sv_ef = _l(mudar.get("supervisora") or c["supervisora"], {})
+            if mudar.get("destino", c["destino"]) == "local" and sv_ef.get("juiz") in ("claude", "codex"):
+                # 2.3.1: "Só local" com juiz externo é corrigido na origem (juiz local), com ajuste "sistema".
+                correcao = _j({"ligada": bool(sv_ef.get("ligada")), "juiz": "local"})
             self.db.execute("BEGIN")
             try:
+                if correcao is not None:
+                    self._ajuste(cid, "supervisora", mudar.get("supervisora", c["supervisora"]), correcao, "sistema",
+                                 turno_id)
+                    mudar.pop("supervisora", None)
+                    self.db.execute("UPDATE conversas SET supervisora=? WHERE id=?", (correcao, cid))
                 for k, v in mudar.items():
                     antes = c[k] if k in c.keys() else None
                     if k in ("titulo", "arquivada", "projeto_id") or str(antes) == str(v):
@@ -1288,7 +1298,8 @@ class Estudio:
         d["resultado"] = _l(d.get("resultado"), None)
         d["trabalho"] = _l(d.get("trabalho"), {})
         d["custo_conhecido"] = bool(d.get("custo_conhecido", 1))
-        return d
+        import alfred_avisos  # 2.3.1: a conversa mostra o aviso em português; `erro` técnico fica para Detalhes
+        return alfred_avisos.no_turno(d)
 
     def criar_turno(self, cid, doc, pai=None):
         """Idempotente por (conversa, command_id): repetir devolve o mesmo turno (fechar e reabrir não duplica)."""
@@ -1320,6 +1331,8 @@ class Estudio:
                 (cid,)).fetchone() is not None
             if texto.lstrip().startswith("/") or atalho:
                 tipo = "comando"
+            elif alfred_atalhos.e_pergunta(texto):
+                tipo = "consulta"  # 2.3.1: pergunta/conversa comum é respondida direto, em qualquer permissão
             elif permissao == "agente" or (permissao == "auto" and tem_pasta and alfred_atalhos.parece_acao(texto)):
                 tipo = "agente"
             else:

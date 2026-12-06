@@ -19,6 +19,7 @@ d = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.mkdtemp(prefix="al
 d.mkdir(parents=True, exist_ok=True)
 claude, codex = FakeCli(d, "claude"), FakeCli(d, "codex")
 ollama = FakeOllama()
+ollama.sizes = {m: 1024 ** 3 for m in ollama.models}  # 2.3.1: o Ollama informa o tamanho (estimativa automática)
 print(json.dumps({
     "dir": str(d),
     "fila_claude": str(claude.state / "queue.json"), "chamadas_claude": str(claude.state / "calls.jsonl"),

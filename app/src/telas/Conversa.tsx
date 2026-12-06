@@ -92,6 +92,24 @@ function Trabalho({ t }: { t: any }) {
   );
 }
 
+// 2.3.1: falha em linguagem de gente — frase curta, saídas em botões e o detalhe técnico recolhido.
+function AvisoFalha({ t, acao }: { t: any; acao: (s: any) => void }) {
+  const a = t.aviso;
+  const [copiado, setCopiado] = useState(false);
+  if (!a) return <Faixa tipo="erro">Não consegui responder desta vez. Tente de novo.</Faixa>;
+  return (
+    <div className="aviso-falha" data-testid={`aviso-${t.n}`} data-tipo={a.tipo}>
+      <div>{a.texto}</div>
+      {a.comando && <div className="aviso-comando"><code data-testid={`aviso-comando-${t.n}`}>{a.comando}</code>
+        <button className="sec pequeno" onClick={() => { navigator.clipboard?.writeText(a.comando).catch(() => undefined); setCopiado(true); }}>{copiado ? "Copiado" : "Copiar"}</button></div>}
+      {(a.saidas ?? []).length > 0 && <div className="linha">
+        {a.saidas.map((s: any) => <button key={s.id} className="sec pequeno" onClick={() => acao(s)} data-testid={`saida-${s.id}-${t.n}`}>{s.rotulo}</button>)}
+      </div>}
+      <details className="nota" data-testid={`detalhe-tecnico-${t.n}`}><summary>Detalhes técnicos</summary><code className="detalhe-tecnico">{t.erro}</code></details>
+    </div>
+  );
+}
+
 function Recusa({ cid, t, recarregar, regime }: { cid: string; t: any; recarregar: () => void; regime: string }) {
   const d = t.trabalho?.decisao ?? {};
   const r = t.trabalho?.recusa ?? { tipo: "direta", explicacao: "O provedor recusou o pedido." };
@@ -220,7 +238,7 @@ function Supervisao({ sid, recarregar }: { sid: string; recarregar: () => void }
   const [extra, setExtra] = useState(1);
   const [erro, setErro] = useState<string | null>(null);
   const carregar = useCallback(async () => { try { setS(await api.get(`/v1/supervisao/${sid}`)); } catch (e) { setErro((e as ErroApi).message); } }, [sid]);
-  useEffect(() => { carregar(); }, [carregar, eventos.length]);
+  useEffect(() => { carregar(); }, [carregar, eventos.at(-1)?.em]);
   useEffect(() => { if (s?.estado !== "executando") return; const t = setInterval(carregar, 1500); return () => clearInterval(t); }, [s?.estado, carregar]);
   const acao = async (a: string, corpo: any = {}) => {
     setErro(null);
@@ -472,15 +490,18 @@ export default function Conversa() {
   const [supervisionar, setSupervisionar] = useState(false);
   const fim = useRef<HTMLDivElement>(null);
   const caixa = useRef<HTMLTextAreaElement>(null);
+  const seq = useRef(0);
   const carregar = useCallback(async () => {
+    const meu = ++seq.current;  // 2.3.1: resposta antiga que chega depois da nova não sobrescreve a tela
     try {
       const [c, a] = await Promise.all([api.get(`/v1/conversas/${cid}`), api.get(`/v1/conversas/${cid}/aprovacoes`)]);
+      if (meu !== seq.current) return;
       setConv(c); setAprovs(a.data);
       api.get(`/v1/conversas/${cid}/dicas`).then((d) => setDicas(d.data ?? [])).catch(() => setDicas([]));
     } catch (e) { setErro((e as ErroApi).message); }
   }, [cid]);
   useEffect(() => { carregar(); }, [carregar]);
-  useEffect(() => { carregar(); }, [eventos.length, carregar]);
+  useEffect(() => { carregar(); }, [eventos.at(-1)?.em, carregar]);
   useEffect(() => { caixa.current?.focus(); }, [cid]);
   const executando = conv?.turnos?.some((t: any) => t.estado === "executando");
   useEffect(() => { if (!executando) return; const t = setInterval(carregar, 1200); return () => clearInterval(t); }, [executando, carregar]);
@@ -557,7 +578,18 @@ export default function Conversa() {
                     <Trabalho t={t} />
                     {t.estado === "executando" && !t.resposta && <span className="nota">…</span>}
                     {t.resposta && <div data-testid={`resposta-${t.n}`}>{t.resposta}</div>}
-                    {t.estado === "falhou" && <Faixa tipo="erro">{t.erro}</Faixa>}
+                    {t.estado === "falhou" && <AvisoFalha t={t} acao={(sd) => {
+                      if (sd.conversa) salvarConversa(sd.conversa);
+                      else if (sd.id === "opcoes") abrirOpcoes(true);
+                      else if (sd.id === "tentar") enviar(t.pedido);
+                    }} />}
+                    {t.trabalho?.aviso_supervisao && <span className="nota" data-testid={`aviso-supervisao-${t.n}`}>{t.trabalho.aviso_supervisao}</span>}
+                    {t.trabalho?.oferta_delegar && t.estado === "concluido" && conv.supervisora?.ligada &&
+                      <div className="linha"><span className="nota">Respondi direto. Quer que a supervisora trabalhe nisso com critérios?</span>
+                        <button className="sec pequeno" data-testid={`delegar-${t.n}`} onClick={async () => {
+                          try { await api.post(`/v1/conversas/${cid}/supervisao`, { command_id: `delegar-${t.id}`, objetivo: t.pedido, criterios_padrao: true }); await carregar(); }
+                          catch (e) { setErro((e as ErroApi).message); }
+                        }}>Delegar à supervisora</button></div>}
                     {t.estado === "cancelado" && <span className="nota">{t.erro}</span>}
                     {t.trabalho?.recusa && t.choice_id && <Recusa cid={cid} t={t} recarregar={carregar} regime={conv.regime} />}
                     {t.trabalho?.decisao_tomada && <span className="nota">Recusa {t.trabalho.decisao_tomada.recusa ?? ""}: você escolheu {t.trabalho.decisao_tomada.acao}.</span>}

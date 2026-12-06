@@ -103,22 +103,10 @@ def aplicar_modo(config, modo):
 
 
 def _modelo_local_padrao(url):
-    """(nome, MiB declarados) do primeiro modelo local (nem :cloud, nem de embedding) do Ollama em loopback —
-    sem instalar nada. MiB = tamanho do blob informado pelo Ollama + 10% (None se o Ollama não informar)."""
-    from harness.runtimes.ollama import is_remote_model
-    import urllib.request
-    try:
-        with urllib.request.urlopen(url.rstrip("/") + "/api/tags", timeout=1.5) as r:
-            doc = json.loads(r.read(4 * 1024 * 1024))
-    except (OSError, ValueError):
-        return None, None
-    for m in (doc.get("models") or []) if isinstance(doc, dict) else []:
-        nome = str((m or {}).get("name") or "")
-        if nome and not is_remote_model(nome) and "embed" not in nome.lower():
-            tam = (m or {}).get("size")
-            mib = int(tam * 1.1 / (1024 * 1024)) + 1 if isinstance(tam, int) and tam > 0 else None
-            return nome, mib
-    return None, None
+    """(nome, MiB declarados) do primeiro modelo local de conversa (nem :cloud, nem de embedding) do Ollama em
+    loopback — sem instalar nada. MiB = tamanho do blob informado pelo Ollama + 10% (None se o Ollama não informar)."""
+    locais = modelos_ollama(url)
+    return locais[0] if locais else (None, None)
 
 
 RE_MODELO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}$")
@@ -126,20 +114,26 @@ RE_MODELO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}$")
 MODELOS_CURADOS = {"claude": ["haiku", "sonnet", "opus", "fable"], "codex": ["gpt-6-luna", "gpt-6.2-sol"]}
 
 
-def modelos_ollama(url):
-    """[(nome, MiB declarados)] dos modelos locais de geração do Ollama (nem :cloud, nem de embedding)."""
-    from harness.runtimes.ollama import is_remote_model
+def tags_ollama(url):
+    """Lista /api/tags do Ollama em loopback, ou None se ele não responde."""
     import urllib.request
     try:
         with urllib.request.urlopen(url.rstrip("/") + "/api/tags", timeout=1.5) as r:
             doc = json.loads(r.read(4 * 1024 * 1024))
     except (OSError, ValueError):
-        return []
+        return None
+    return [m for m in (doc.get("models") or []) if isinstance(m, dict)] if isinstance(doc, dict) else []
+
+
+def modelos_ollama(url, tags=None):
+    """[(nome, MiB declarados)] dos modelos locais de conversa do Ollama (nem :cloud, nem de embedding)."""
+    from harness.runtimes.ollama import is_embedding_model, is_remote_model
+    tags = tags_ollama(url) if tags is None else tags
     out = []
-    for m in (doc.get("models") or []) if isinstance(doc, dict) else []:
-        nome = str((m or {}).get("name") or "")
-        if nome and not is_remote_model(nome) and "embed" not in nome.lower():
-            tam = (m or {}).get("size")
+    for m in tags or []:
+        nome = str(m.get("name") or "")
+        if nome and not is_remote_model(nome) and not is_embedding_model(nome, m.get("details")):
+            tam = m.get("size")
             out.append((nome, int(tam * 1.1 / (1024 * 1024)) + 1 if isinstance(tam, int) and tam > 0 else None))
     return out
 
@@ -237,15 +231,11 @@ def carregar_config(cfg, harness_doc=None, modo=None, app=None):
     else:
         endpoints, req = (), None
         if _loopback(cfg.ollama):
-            # Fase S: sem harness.json (instalação nova, sem onboarding) o padrão faz o papel do operador — fixa o
-            # modelo local padrão e declara a estimativa de memória dele, para "Só local" e o fallback funcionarem
-            # de fábrica. O harness continua somando KV cache + margem e conferindo a memória livre.
-            modelo, mib = _modelo_local_padrao(cfg.ollama)
-            endpoints = (RuntimeEndpoint("ollama-local", "ollama", cfg.ollama.rstrip("/"),
-                                         models=(modelo,) if modelo and mib else ()),)
-            if modelo and mib:
-                from harness.contracts.config import ModelRequirements
-                req = ModelRequirements(estimated_memory_mib=mib)
+            # Fase S/2.3.1: sem harness.json (instalação nova) todos os modelos locais de conversa do Ollama entram;
+            # a estimativa de memória de cada um é declarada por modelo nas dependências (blob + 10%, ver
+            # HarnessHttp.deps). O harness continua somando KV cache + margem e conferindo a memória livre.
+            modelo, _ = _modelo_local_padrao(cfg.ollama)
+            endpoints = (RuntimeEndpoint("ollama-local", "ollama", cfg.ollama.rstrip("/")),)
         config = HarnessConfig(runtime_endpoints=endpoints)
         if req is not None:
             config = dataclasses.replace(config, model_requirements=req)
@@ -383,6 +373,7 @@ class HarnessHTTP:
         self.sandbox_factory = None  # testes injetam um sandbox falso
         self._deps = {}
         self._lock = threading.Lock()
+        self._locais = None  # 2.3.1: [(nome, MiB)] do Ollama na última checagem (muda → dependências refeitas)
 
     def recarregar(self):
         """Presets, orçamento diário e política do sandbox valem sem reiniciar."""
@@ -410,6 +401,7 @@ class HarnessHTTP:
         cli = cli if frontier else None
         modelos = tuple(sorted((k, v) for k, v in dict(modelos or ()).items() if v))
         base = self.deps(ator, frontier, None) if (cli is not None or modelos) else None
+        estimativas = self.estimativas(self.config)  # fora do lock (consulta o Ollama)
         with self._lock:
             d = self._deps.get((ator, frontier, cli, modelos))
             if d is None:
@@ -421,7 +413,8 @@ class HarnessHTTP:
                 d = build_dependencies(
                     config, self.estado, verified_actor_id=ator, cwd=self.ponte.dir,
                     log_stream=_LogHarness(self.log, self.andamento), frontier_enabled=frontier,
-                    executables={"claude": self.cfg.claude, "codex": self.cfg.codex})
+                    executables={"claude": self.cfg.claude, "codex": self.cfg.codex},
+                    model_overrides=estimativas)
                 if base is not None:
                     d = dataclasses.replace(d, hardware=base.hardware, selector=base.selector,
                                             budget_ledger=base.budget_ledger, idempotency=base.idempotency,
@@ -434,6 +427,78 @@ class HarnessHTTP:
                     d = dataclasses.replace(d, frontier=adaptador)
                 self._deps[(ator, frontier, cli, modelos)] = d
             return d
+
+    def estimativa_declarada(self):
+        """O operador declarou estimated_memory_mib (harness.json ou --harness-config)? Então ela manda."""
+        try:
+            if getattr(self.cfg, "harness_config", ""):
+                with open(self.cfg.harness_config, encoding="utf-8") as f:
+                    doc = json.load(f)
+            else:
+                doc = self.local.harness_doc() or {}
+        except (OSError, ValueError):
+            return False
+        return (doc.get("model_requirements") or {}).get("estimated_memory_mib") is not None
+
+    def locais(self, forcar=False):
+        """2.3.1: modelos locais de conversa do Ollama ([(nome, MiB)]); None = Ollama não respondeu. Lista
+        diferente da anterior (modelo baixado/removido) refaz as dependências — sem reiniciar o app."""
+        ep = _ollama_do_config(self.config)
+        if ep is None:
+            return None
+        tags = tags_ollama(ep.base_url)
+        atual = None if tags is None else tuple(modelos_ollama(ep.base_url, tags))
+        with self._lock:
+            if atual is not None and atual != self._locais:
+                if self._locais is not None:
+                    self._deps = {}
+                self._locais = atual
+        return list(atual) if atual is not None else None
+
+    def estimativas(self, config):
+        """{chave do modelo: ModelOverride} com a estimativa de memória de CADA modelo local (blob + 10%) quando o
+        operador não declarou uma — "automático" escolhe o primeiro que cabe na memória livre (2.3.1)."""
+        from harness.runtimes.registry import ModelOverride
+        if self.estimativa_declarada():
+            return None
+        if self._locais is None:
+            self.locais()
+        mib = dict(self._locais or ())
+        out = {}
+        for ep in config.runtime_endpoints:
+            if ep.runtime == "ollama" and _loopback(ep.base_url):
+                for nome, m in mib.items():
+                    if m:
+                        out[f"ollama/{ep.endpoint_id}/{nome}"] = ModelOverride(estimated_memory_mib=m)
+        return out or None
+
+    def problema_local(self, modelos=None):
+        """2.3.1: checagem ANTES da chamada quando a resposta precisa de modelo local. None = tudo certo; senão
+        {"tipo", "msg"} com a explicação técnica (a conversa mostra a versão em português claro)."""
+        ep = _ollama_do_config(self.config)
+        if ep is None:
+            return {"tipo": "sem_ollama", "msg": "setup_required: nenhum runtime local (Ollama) configurado"}
+        locais = self.locais()
+        if locais is None:
+            return {"tipo": "sem_ollama", "msg": f"unavailable: o Ollama não respondeu em {ep.base_url}"}
+        if not locais:
+            return {"tipo": "sem_modelo", "msg": "setup_required: nenhum modelo local de conversa no Ollama "
+                                                 "(modelos de embedding e :cloud não servem)"}
+        escolhido = (modelos or {}).get("local")
+        if escolhido and escolhido not in dict(locais):
+            return {"tipo": "modelo_inexistente", "modelo": escolhido,
+                    "msg": f"setup_required: o modelo local escolhido '{escolhido}' não está no Ollama"}
+        return None
+
+    def conversa_so_local(self, conversa):
+        """A conversa está em "Só local"? (teto rígido: nada externo em nenhum caminho)."""
+        e = getattr(self.ponte, "estudio", None)
+        if e is None or not conversa:
+            return False
+        try:
+            return e.conversa(conversa)["destino"] == "local"
+        except Exception:  # noqa: BLE001 — conversa de outra origem (API) não tem destino
+            return False
 
     @staticmethod
     def modelos_do_pedido(doc):
@@ -542,7 +607,17 @@ class HarnessHTTP:
         self.verificar_diario()
         config, frontier = (aplicar_preset(self.config, preset, self.modo) if preset
                             else (self.config, self.modo == "normal"))
+        if self.conversa_so_local(conversa):
+            # 2.3.1: "Só local" é teto rígido — trabalhador, juiz, reparo, fallback, troca: nada sai da máquina.
+            if (doc.get("destino") or "auto") not in ("auto", "local"):
+                raise ErroPedido(403, f"Só local: destino externo ({doc.get('destino')}) recusado; nada foi enviado",
+                                 "privacy_mode")
+            doc = {**doc, "destino": "local"}
         destino, frontier, cli = self.destino_do_pedido(doc, frontier)
+        if destino == "local":
+            prob = self.problema_local(self.modelos_do_pedido(doc))
+            if prob is not None:
+                raise ErroPedido(503, prob["msg"], "local_" + prob["tipo"])
         if not frontier:
             config = dataclasses.replace(config, choice_targets=tuple(t for t in config.choice_targets
                                                                       if not t.external_send))

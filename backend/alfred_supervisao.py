@@ -9,6 +9,7 @@
 # O usuário pode pausar, intervir (feedback que entra na próxima rodada), retomar com mais rodadas ou
 # cancelar.
 import json
+import os
 import threading
 import time
 import uuid
@@ -16,12 +17,28 @@ import uuid
 from alfred_projetos import Erro, _j, _l
 
 MAX_RODADAS = 10
+# Supervisora ligada na conversa: tarefa delegável vai com estes critérios (pergunta simples responde direto).
+CRITERIOS_PADRAO = ["A entrega atende diretamente ao pedido do usuário, por completo",
+                    "Não inventa fatos, arquivos ou resultados que não estão no contexto"]
 DESTINOS_SUP = ("auto", "local", "claude", "codex")
 
 
 def _json_modelo(texto):
     from alfred_agente import _json_do_modelo
     return _json_do_modelo(texto)
+
+
+def motivo_humano(motivo):
+    """Motivo da escalação em português claro (o técnico fica no detalhe)."""
+    m = str(motivo or "")
+    if m.startswith("rodadas esgotadas"):
+        return "as rodadas acabaram sem o juiz aprovar a entrega"
+    if "teto" in m or "custo desconhecido" in m:
+        return "o limite de chamadas ou de gasto da supervisão foi atingido"
+    if m.startswith("falha: "):
+        import alfred_avisos
+        return alfred_avisos.aviso(m[7:])["texto"].rstrip(".")
+    return m
 
 
 class Supervisora:
@@ -32,28 +49,55 @@ class Supervisora:
         self.lock = threading.Lock()
 
     # ------------------------------------------------------------- criação
-    def opcoes(self):
+    def opcoes(self, so_local=False):
         h = self.ponte.harness_http()
-        return ["claude", "codex", "local"] if h.modo == "normal" else ["local"]
+        return ["claude", "codex", "local"] if h.modo == "normal" and not so_local else ["local"]
 
-    def resolver(self, trabalhador, juiz):
-        ops = self.opcoes()
+    def resolver(self, trabalhador, juiz, so_local=False):
+        """(trabalhador, juiz, aviso). 2.3.1: com "Só local" (ou modo privado/offline) os dois são locais — juiz
+        externo vira local com aviso; trabalhador externo é recusado antes de qualquer chamada."""
         h = self.ponte.harness_http()
+        so_local = so_local or h.modo != "normal"
+        ops = self.opcoes(so_local)
+        aviso = None
         if trabalhador in (None, "auto"):
-            trabalhador = getattr(h.config.cli, "value", "claude") if h.modo == "normal" else "local"
+            trabalhador = "local" if so_local else getattr(h.config.cli, "value", "claude")
         if trabalhador not in ops:
-            raise Erro(403, f"trabalhador {trabalhador} indisponível no modo {h.modo}; nada foi enviado", "privacy_mode")
+            raise Erro(403, f"supervisao_invalida: trabalhador {trabalhador} externo numa conversa Só local "
+                            f"(ou modo {h.modo}); nada foi enviado", "supervisao_invalida")
+        if so_local and juiz in ("claude", "codex"):
+            aviso = (f"O juiz estava como {juiz.capitalize()}, mas esta conversa é Só local: o juiz passou a ser o "
+                     "modelo local. Nada sai do seu computador.")
+            juiz = "local"
         if juiz in (None, "auto"):
             juiz = next((o for o in ops if o != trabalhador), trabalhador)
         if juiz not in ops:
-            raise Erro(403, f"juiz {juiz} indisponível no modo {h.modo}; nada foi enviado", "privacy_mode")
-        return trabalhador, juiz
+            raise Erro(403, f"supervisao_invalida: juiz {juiz} indisponível no modo {h.modo}; nada foi enviado",
+                       "supervisao_invalida")
+        return trabalhador, juiz, aviso
+
+    def checar(self, conv, trab, juiz):
+        """2.3.1: configuração inválida é detectada ANTES da primeira chamada (nunca depois de escalar)."""
+        import shutil
+        h = self.ponte.harness_http()
+        if "local" in (trab, juiz):
+            prob = h.problema_local(conv.get("modelos"))
+            if prob is not None:
+                raise Erro(503, prob["msg"], "local_" + prob["tipo"])
+        for papel, quem in (("trabalhador", trab), ("juiz", juiz)):
+            if quem in ("claude", "codex"):
+                exe = getattr(h.cfg, quem, "") or quem
+                if not (shutil.which(exe) or os.path.isfile(exe)):
+                    raise Erro(503, f"supervisao_invalida: o {papel} ({quem}) não está instalado ({exe})",
+                               "supervisao_invalida")
 
     def criar(self, cid, doc):
         if not isinstance(doc, dict):
             raise Erro(400, "corpo deve ser objeto JSON")
         objetivo = doc.get("objetivo")
         criterios = doc.get("criterios")
+        if criterios is None and doc.get("criterios_padrao"):
+            criterios = list(CRITERIOS_PADRAO)
         if not isinstance(objetivo, str) or not objetivo.strip() or len(objetivo) > 8000:
             raise Erro(400, "objetivo obrigatório (até 8000 caracteres)")
         if not isinstance(criterios, list) or not 1 <= len(criterios) <= 10 or \
@@ -68,7 +112,13 @@ class Supervisora:
         teto_usd = doc.get("teto_usd")
         if teto_usd is not None and (not isinstance(teto_usd, (int, float)) or teto_usd <= 0):
             raise Erro(400, "teto_usd deve ser número > 0")
-        trab, juiz = self.resolver(doc.get("trabalhador"), doc.get("juiz"))
+        conv = self.e.conversa(cid)
+        so_local = conv["destino"] == "local" or doc.get("trabalhador") == "local"
+        trab, juiz, aviso = self.resolver(doc.get("trabalhador"), doc.get("juiz"), so_local)
+        if aviso and conv["supervisora"].get("juiz") in ("claude", "codex"):
+            # corrigido na origem: a conversa passa a guardar o juiz local
+            self.e.atualizar_conversa(cid, {"supervisora": {**conv["supervisora"], "juiz": "local"}}, origem="sistema")
+        self.checar(conv, trab, juiz)
         t, novo = self.e.criar_turno(cid, {"command_id": doc.get("command_id"), "texto": objetivo.strip(),
                                            "destino": trab, "tipo": "supervisao"})
         if not novo:
@@ -81,8 +131,10 @@ class Supervisora:
                 " max_rodadas, teto_chamadas, teto_usd, gasto, criado, atualizado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (sid, cid, t["id"], "executando", objetivo.strip(), _j([c.strip() for c in criterios]), trab, juiz,
                  max_r, teto_ch, teto_usd, _j({"chamadas": 0, "usd_conhecido": 0.0, "sem_custo": 0,
-                                               "juiz_mesmo_modelo": trab == juiz}), agora, agora))
-        self.e.atualizar_trabalho(t["id"], supervisao_id=sid)
+                                               "juiz_mesmo_modelo": trab == juiz,
+                                               "so_local": trab == "local" and juiz == "local" and so_local}),
+                 agora, agora))
+        self.e.atualizar_trabalho(t["id"], supervisao_id=sid, **({"aviso_supervisao": aviso} if aviso else {}))
         return self.supervisao(sid), True
 
     # ------------------------------------------------------------- leitura
@@ -139,7 +191,10 @@ class Supervisora:
             self._laco(sid)
         except Erro as e:
             s = self.supervisao(sid)
-            self._escalar(s, f"falha: {e.msg}")
+            if any(r.get("entrega") for r in s["rodadas"]):
+                self._escalar(s, f"falha: {e.msg}")  # há entrega real: a pessoa decide se aceita
+            else:
+                self._falhar(s, e.msg)  # 2.3.1: sem entrega não há nada para aprovar
         finally:
             with self.lock:
                 self.ativas.discard(sid)
@@ -147,6 +202,8 @@ class Supervisora:
     def _chamar(self, s, t, sufixo, destino, tarefa, contexto, json_estrito=False):
         import alfred_harness as ah
         h = self.ponte.harness_http()
+        if self.supervisao(s["id"])["gasto"].get("so_local") and destino != "local":
+            raise Erro(403, f"Só local: chamada externa ({destino}) recusada; nada foi enviado", "privacy_mode")
         doc = {"request_id": f"{t['request_id']}-{sufixo}", "subtask": tarefa, "clean_context": contexto,
                "conversation_id": s["conversa_id"], "destino": destino,
                "modelos": self.e.conversa(s["conversa_id"])["modelos"]}  # trabalhador e juiz: o modelo de cada provedor
@@ -273,9 +330,17 @@ class Supervisora:
             s = self.supervisao(sid)
             ult2 = s["rodadas"][-2:]
             if len(ult2) == 2 and all(r["veredito"] == "retrabalho" and r["trabalhador"] == trab for r in ult2):
-                alt = next((o for o in self.opcoes() if o not in (trab, s["juiz"])), None)
+                alt = next((o for o in self.opcoes(s["gasto"].get("so_local", False)) if o not in (trab, s["juiz"])),
+                           None)
                 if alt:
                     self._mudar(sid, trabalhador=alt)
+
+    def _falhar(self, s, motivo):
+        """Falha antes de qualquer entrega: o turno falha com a explicação (em português na conversa), sem card
+        de aprovação — não existe entrega para aprovar."""
+        self._mudar(s["id"], estado="falhou", motivo=motivo)
+        self.e.concluir_turno(s["turno_id"], estado="falhou", erro=motivo)
+        self._publicar(self.supervisao(s["id"]))
 
     def _escalar(self, s, motivo):
         """Esgotou rodadas ou orçamento: decisão do usuário (aceitar a última entrega, mais rodadas ou encerrar)."""
@@ -284,15 +349,18 @@ class Supervisora:
         conv = self.e.conversa(s["conversa_id"])
         ag = self.ex.agente
         ult = s["rodadas"][-1] if s["rodadas"] else None
+        humano = motivo_humano(motivo)
         if ag is not None:
-            ag.pedir_aprovacao(conv, acao="supervisao", resumo=f"Supervisão escalada: {motivo}",
-                               detalhe={"supervisao_id": s["id"], "motivo": motivo, "rodadas": s["rodada"],
+            ag.pedir_aprovacao(conv, acao="supervisao", resumo=f"A supervisão parou: {humano}",
+                               detalhe={"supervisao_id": s["id"], "motivo": humano, "motivo_tecnico": motivo,
+                                        "rodadas": s["rodada"],
                                         "ultima_entrega": (ult or {}).get("entrega", "")[:2000],
                                         "opcoes": ["aprovar_uma_vez = aceitar a última entrega", "recusar = encerrar",
                                                    "retomar com mais rodadas"]},
                                turno_id=s["turno_id"])
         self.e.concluir_turno(s["turno_id"], estado="aguardando_aprovacao",
-                              resposta=f"Supervisão escalada para você: {motivo}.")
+                              resposta=f"A supervisão parou e precisa de você: {humano}. A última entrega está "
+                                       "no bloco da supervisão; aceite, peça mais rodadas ou encerre.")
         self._publicar(s)
 
     def apos_aprovacao(self, ap, estado):
