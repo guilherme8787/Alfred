@@ -42,6 +42,7 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
 
   useEffect(() => {
     if (!aberto) return;
+    recarregar();  // N5: abrir as Opções redetecta o modelo local (e o classificador) sem reiniciar
     api.get("/v1/preferencias").then(setPrefs).catch(() => null);
     setTetoDia(config?.app?.orcamento_diario_usd ?? "");
     setTetoConv(conv?.teto_usd ?? "");
@@ -79,6 +80,20 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
               </select>
               <div className="nota" data-testid="op-local">Modelo local: {local.disponivel ? <>disponível ({local.modelos.slice(0, 3).join(", ")})</> : <>indisponível — {local.motivo}</>}</div>
               {privado && <div className="nota">Modo privado ligado nas configurações: só modelos locais.</div>}
+            </Secao>
+            <Secao titulo="Classificador de recusa" id="op-classificador">
+              {(() => {
+                const cl = provedores?.classificador;
+                if (!cl) return <div className="nota">verificando…</div>;
+                return <>
+                  <div className="nota" data-testid="op-classificador-estado">{cl.configurado
+                    ? <>Ligado com o modelo local <b>{cl.model_id}</b>{cl.escopo === "suspicious_only" ? " (só nas respostas suspeitas)" : ""}: resposta evasiva confirmada vira recusa, com as saídas na conversa.</>
+                    : <>Desligado: {cl.motivo}.</>}</div>
+                  {cl.padrao && <Interruptor ligado={!!cl.interruptor} mudar={(v) => app({ classificador_recusa: v })}
+                    rotulo={cl.interruptor ? "Classificar respostas evasivas com o modelo local" : "Classificador desligado"} testid="op-classificador" />}
+                  {!cl.padrao && <div className="nota">Definido no harness.json (Configurações) — vale o que está lá.</div>}
+                </>;
+              })()}
             </Secao>
             <Secao titulo="Modo" id="op-modo">
               <div className="segmentos" role="radiogroup" aria-label="Modo">

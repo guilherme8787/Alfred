@@ -142,7 +142,7 @@ def alvos_padrao(cfg, com_ollama, cli_principal="claude"):
     return tuple(alvos)
 
 
-def carregar_config(cfg, harness_doc=None, modo=None):
+def carregar_config(cfg, harness_doc=None, modo=None, app=None):
     """A configuração do operador: --harness-config, senão <config>/harness.json, senão
     o padrão com o Ollama do alfred. Decisões pendentes nunca expiram (política A5)."""
     if getattr(cfg, "harness_config", ""):
@@ -165,6 +165,12 @@ def carregar_config(cfg, harness_doc=None, modo=None):
         config = HarnessConfig(runtime_endpoints=endpoints)
         if req is not None:
             config = dataclasses.replace(config, model_requirements=req)
+        if endpoints and modelo and (app or {}).get("classificador_recusa", True):
+            # N3: com modelo local, o classificador semântico de recusa fica ligado por padrão — só nas respostas
+            # que a heurística acha suspeitas (sem custo em toda resposta). harness.json manda sobre isto.
+            from harness.contracts.config import RefusalDetectorConfig
+            config = dataclasses.replace(config, refusal_detector=RefusalDetectorConfig(
+                model_id=modelo, endpoint_id="ollama-local", semantic_scope="suspicious_only"))
         config = dataclasses.replace(config, choice_targets=alvos_padrao(cfg, bool(endpoints), config.cli.value))
     config = dataclasses.replace(config, choice_ttl_s=float(CEM_ANOS_S))
     return aplicar_modo(config, modo or getattr(cfg, "modo", "normal"))
@@ -282,7 +288,9 @@ class HarnessHTTP:
         self.local = ConfigLocal(pasta_cfg, self.estado)
         self.app = self.local.app()
         self.presets = self.local.presets()
-        self.config = carregar_config(cfg, self.local.harness_doc(), self.modo)
+        self.config = carregar_config(cfg, self.local.harness_doc(), self.modo, self.app)
+        # Sem --harness-config nem harness.json: a configuração é o padrão de fábrica, redetectável (N5)
+        self.config_padrao = not getattr(cfg, "harness_config", "") and self.local.harness_doc() is None
         self.barramento = barramento
         self.andamento = Andamento(barramento)
         self.diario = OrcamentoDiario(self.estado)
@@ -294,6 +302,21 @@ class HarnessHTTP:
         """Presets, orçamento diário e política do sandbox valem sem reiniciar."""
         self.app = self.local.app()
         self.presets = self.local.presets()
+        self.redetectar()
+
+    def redetectar(self):
+        """N5/N3: no padrão de fábrica, refaz a detecção do modelo local (e do classificador) sem reiniciar.
+        Só troca as dependências quando algo mudou (modelo apareceu/sumiu, interruptor do classificador)."""
+        if not getattr(self, "config_padrao", False):
+            return False
+        novo = carregar_config(self.cfg, None, self.modo, self.app)
+        chave = lambda c: (c.runtime_endpoints, c.model_requirements, c.refusal_detector, c.choice_targets)  # noqa: E731
+        with self._lock:
+            if chave(novo) == chave(self.config):
+                return False
+            self.config = novo
+            self._deps = {}
+        return True
 
     def deps(self, ator, frontier=True, cli=None):
         """Dependências por ator (com/sem frontier e, D5, por CLI escolhido no turno), criadas uma
@@ -666,6 +689,7 @@ def provedores(h, ator, ponte):
         except HarnessError as e:
             item.update(disponivel=False, modelos=[], erro=e.info.code.value)
         runtimes.append(item)
+    h.redetectar()  # N5: abrir as Opções (que leem esta rota) já percebe um modelo local novo
     det = h.config.refusal_detector
     # Lacuna 19: UMA fonte para "modelo local disponível" — os runtimes que o harness usa de fato no
     # fallback/reparo. O /healthz mede outra coisa (a URL --ollama da bridge OpenAI-compatível).
@@ -683,7 +707,14 @@ def provedores(h, ator, ponte):
                           "external_send": t.external_send, "cost_usd": t.cost_per_call_usd,
                           "cost_known": t.cost_per_call_usd is not None} for t in h.config.choice_targets],
             "classificador": {"configurado": det.model_id is not None, "model_id": det.model_id,
-                              "endpoint_id": det.endpoint_id}}
+                              "endpoint_id": det.endpoint_id, "escopo": det.semantic_scope,
+                              "padrao": bool(getattr(h, "config_padrao", False)),
+                              "interruptor": bool(h.app.get("classificador_recusa", True)),
+                              "motivo": None if det.model_id else (
+                                  "desligado nas Opções" if getattr(h, "config_padrao", False)
+                                  and not h.app.get("classificador_recusa", True) else
+                                  "sem modelo local (resposta evasiva aparece como incerta, com as saídas)"
+                                  if getattr(h, "config_padrao", False) else "não configurado no harness.json")}}
 
 
 def reservas(h, ator):
