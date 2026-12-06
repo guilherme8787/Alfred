@@ -152,6 +152,41 @@ class TS2Livre(BaseS):
         self.assertTrue(fora.exists())
 
 
+class Equilibrado(BaseS):
+    def test_pergunta_antes_de_escrever_e_de_comando_que_nao_e_consulta(self):
+        self.sobe()
+        repo = repo_calc(self.dados)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo), "regime": "equilibrado"})
+        self.claude.queue(plano({"tipo": "comando", "descricao": "ver estado", "args": {"comando": ["git", "status", "--short"]}},
+                                {"tipo": "escrever", "descricao": "multiplica", "args": {"arquivos": ["src/util.py"]}},
+                                {"tipo": "comando", "descricao": "testes", "args": {
+                                    "comando": [sys.executable, "-m", "unittest", "-q", "test_util"]}}), ESCRITA)
+        st, t, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/turnos", {"command_id": "eq-1", "texto": PEDIDO})
+        self.esperar(lambda: self.aprovacoes(c["id"]))
+        ap = self.aprovacoes(c["id"])[0]
+        # o plano rodou sem pedir; o comando de consulta (git status) também; a escrita parou para aprovação
+        self.assertEqual(ap["acao"], "escrever")
+        self.assertIn("+def multiplica(a, b):", ap["detalhe"]["diff"])         # o diff é mostrado ANTES
+        self.assertEqual((repo / "src" / "util.py").read_text(), UTIL_ANTES)
+        t = self.pedir("GET", f"/v1/conversas/{c['id']}/turnos/{t['id']}")[1]
+        self.assertEqual([x["comando"] for x in t["trabalho"]["terminal"]], ["git status --short"])
+        self.pedir("POST", f"/v1/aprovacoes/{ap['id']}", {"decisao": "aprovar_uma_vez", "command_id": "eq-ap1"})
+        self.esperar(lambda: [a for a in self.aprovacoes(c["id"]) if a["acao"] == "comando"])
+        self.assertEqual((repo / "src" / "util.py").read_text(), UTIL_DEPOIS)  # escreveu o que foi aprovado
+        cmd = next(a for a in self.aprovacoes(c["id"]) if a["acao"] == "comando")
+        self.assertTrue(cmd["duravel_permitido"])
+        self.pedir("POST", f"/v1/aprovacoes/{cmd['id']}", {"decisao": "aprovar_conversa", "command_id": "eq-ap2"})
+        fim = self.estado_final(c["id"], t["id"], "concluido", "falhou")
+        self.assertEqual(fim["estado"], "concluido", fim)
+        self.assertEqual([x["exit"] for x in fim["trabalho"]["terminal"]], [0, 0])
+        self.assertEqual(len(self.claude.calls()), 2)          # aprovar não chamou o modelo de novo
+        # "nesta conversa": o próximo comando que não é consulta já não pergunta
+        self.claude.queue(plano({"tipo": "comando", "descricao": "testes", "args": {
+            "comando": [sys.executable, "-m", "unittest", "-q", "test_util"]}}))
+        t2 = self.turno(c["id"], "rode os testes de novo", "eq-2")
+        self.assertEqual(t2["estado"], "concluido", t2)
+
+
 class TS3Protegido(BaseS):
     def test_mesma_edicao_exige_worktree_diff_aprovado_e_sandbox(self):
         self.sobe()
