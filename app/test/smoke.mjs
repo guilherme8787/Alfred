@@ -65,36 +65,59 @@ try {
   if (exe && !/\/sidecar\/alfred-sidecar\/alfred-sidecar$/.test(est.sidecar.comando)) throw new Error("sidecar não é o empacotado: " + est.sidecar.comando);
   ok(`sidecar rodando na porta ${est.sidecar.porta}${exe ? " (binário empacotado, sem Python do sistema)" : ""}; renderer sem token; allowlist barra /v1/eventos e /run`);
 
-  // 2. onboarding completo com gravação real
-  await win.getByTestId("onboarding-passos").waitFor();
-  await win.getByTestId("onb-cartao-detectar").getByText("ollama").first().waitFor();
-  await win.getByTestId("onb-proximo").click();
-  await win.getByTestId("modo-normal").check();
-  await win.getByTestId("onb-proximo").click();
-  await win.getByTestId("destino-codex-cli").check();
-  await win.getByTestId("onb-proximo").click();
-  await win.getByTestId("orc-usd").fill("5");
-  await win.getByTestId("orc-chamadas").fill("50");
-  await win.getByTestId("onb-proximo").click();
-  await win.getByTestId("onb-gravar").click();
-  await win.getByTestId("onb-cartao-teste").waitFor({ timeout: 40000 });
-  fila([{ kind: "ok", text: "OK", cost: 0.001 }]);
-  await win.getByTestId("onb-testar").click();
-  await win.getByTestId("onb-resultado").waitFor({ timeout: 30000 });
-  await win.getByTestId("onb-concluir").click();
-  await win.getByTestId("tela-projetos").waitFor();
-  const cfgDir = path.join(tmp, "userdata", "config");
-  const appJson = JSON.parse(fs.readFileSync(path.join(cfgDir, "app.json"), "utf8"));
-  const harnessJson = JSON.parse(fs.readFileSync(path.join(cfgDir, "harness.json"), "utf8"));
-  if (!appJson.onboarding_concluido || appJson.orcamento_diario_usd !== 5 || appJson.orcamento_diario_chamadas !== 50)
-    throw new Error("app.json não reflete o onboarding: " + JSON.stringify(appJson));
-  if (!harnessJson.choice_targets.some((t) => t.target_id === "codex-cli" && t.external_send))
-    throw new Error("destinos não gravados");
-  ok("onboarding gravou app.json e harness.json reais e a consulta de teste respondeu");
-
-  // 3. home de Projetos com o logo preservado; projeto importado com consentimento de indexação
+  // 2. TS1: instalação limpa abre direto numa conversa pronta; a primeira mensagem sai sem onboarding, projeto ou pasta
+  await win.getByTestId("boas-vindas").waitFor({ timeout: 40000 });
+  if (await win.getByTestId("onboarding-passos").count()) throw new Error("onboarding apareceu");
+  const foco = await win.evaluate(() => document.activeElement?.getAttribute("data-testid"));
+  if (foco !== "composer-texto") throw new Error("composer sem foco: " + foco);
+  if (!(await win.getByTestId("boas-vindas").innerText()).includes("O que vamos fazer?")) throw new Error("sem 'O que vamos fazer?'");
+  await win.getByTestId("sugestao-0").waitFor();
   const logoOk = await win.evaluate(() => [...document.querySelectorAll("img.logo")].some((i) => i.naturalWidth > 0));
   if (!logoOk) throw new Error("logo não carregou");
+  fila([{ kind: "ok", text: "Olá! Posso ler, editar e rodar coisas nesta pasta.", cost: 0.001 }]);
+  await win.getByTestId("composer-texto").fill("oi, o que você consegue fazer?");
+  await win.getByTestId("composer-texto").press("Enter");
+  await win.getByTestId("resposta-1").waitFor({ timeout: 30000 });
+  const conv1 = (await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data[0];
+  const cfgDir = path.join(tmp, "userdata", "config");
+  const appJson = fs.existsSync(path.join(cfgDir, "app.json")) ? JSON.parse(fs.readFileSync(path.join(cfgDir, "app.json"), "utf8")) : {};
+  if (appJson.onboarding_concluido) throw new Error("onboarding marcado sem ter sido feito");
+  if (conv1.regime !== "livre" || conv1.projeto_id) throw new Error("conversa inicial fora do padrão: " + JSON.stringify(conv1));
+  ok(`TS1: abriu direto na conversa (composer em foco, sugestões), primeira mensagem respondida sem onboarding/projeto/pasta (modo ${conv1.regime}, pasta ${conv1.pasta})`);
+
+  // 3. TS7 + lacuna 19: menu Opções com controles de verdade e efeito imediato
+  const conv = async () => (await ponte("pedir", "GET", `/v1/conversas/${conv1.id}`)).corpo;
+  await win.getByTestId("topo-opcoes").click();
+  await win.getByTestId("opcoes").waitFor();
+  const local = await win.getByTestId("op-local").innerText();
+  if (!local.includes("disponível") || local.includes("indisponível")) throw new Error("estado local contraditório/ausente: " + local);
+  await win.getByTestId("op-destino").selectOption("local");
+  await esperar(async () => (await conv()).destino === "local", 5000);
+  await win.getByTestId("op-regime-equilibrado").click({ force: true });
+  await esperar(async () => (await conv()).regime === "equilibrado", 5000);
+  await win.getByTestId("op-sandbox").click();
+  await esperar(async () => (await conv()).sandbox === true, 5000);
+  await win.getByTestId("op-teto-conversa").fill("2");
+  await win.getByTestId("op-teto-conversa").blur();
+  await esperar(async () => (await conv()).teto_usd === 2, 5000);
+  await win.getByTestId("op-skills-ligadas").click();
+  await esperar(async () => (await conv()).skills_ligadas === false, 5000);
+  await win.getByTestId("op-supervisora").click();
+  await esperar(async () => (await conv()).supervisora.ligada === true, 5000);
+  await win.getByTestId("op-juiz").selectOption("codex");
+  await esperar(async () => (await conv()).supervisora.juiz === "codex", 5000);
+  await win.getByTestId("sec-rag").getByText("Transformar").waitFor();
+  const gasto = await win.getByTestId("op-gasto").innerText();
+  if (!gasto.includes("Hoje")) throw new Error("gasto do dia ausente: " + gasto);
+  const ajustes = (await conv()).ajustes.filter((a) => a.origem === "opcoes").map((a) => a.campo);
+  for (const c of ["destino", "regime", "sandbox", "teto_usd", "skills_ligadas", "supervisora"])
+    if (!ajustes.includes(c)) throw new Error(`ajuste ${c} não registrado: ${ajustes}`);
+  // volta aos padrões liberados
+  await ponte("pedir", "PUT", `/v1/conversas/${conv1.id}`, { destino: "auto", regime: "livre", sandbox: false, teto_usd: null, skills_ligadas: true, supervisora: { ligada: false, juiz: "auto" } });
+  await win.getByTestId("opcoes-fechar").click();
+  ok(`TS7: Opções mudou modelo, modo, sandbox, teto, skills, supervisora e juiz na hora (ajustes registrados: ${ajustes.length}); modelo local "${local.trim()}"`);
+
+  // 4. TS2 na interface: Livre edita direto na pasta, mostra o diff e desfaz
   const repo = path.join(tmp, "repo-exemplo");
   fs.mkdirSync(path.join(repo, "src"), { recursive: true });
   fs.writeFileSync(path.join(repo, "src", "juros.py"), "def juros_compostos(c, t, n):\n    return c * (1 + t) ** n\n");
@@ -102,6 +125,43 @@ try {
   fs.writeFileSync(path.join(repo, "AGENTS.md"), "# Instruções\n");
   for (const a of [["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-qm", "base"]])
     execFileSync("git", a, { cwd: repo });
+  const r1 = await ponte("pedir", "PUT", `/v1/conversas/${conv1.id}`, { pasta: repo });
+  if (r1.status !== 200) throw new Error("trocar pasta: " + JSON.stringify(r1.corpo));
+  const novo = "def juros_compostos(c, t, n):\n    return round(c * (1 + t) ** n, 2)\n";
+  fila([{ kind: "ok", text: JSON.stringify({ objetivo: "arredondar", passos: [
+    { tipo: "escrever", descricao: "arredondar", args: { arquivos: ["src/juros.py"] } },
+    { tipo: "comando", descricao: "conferir", args: { comando: ["git", "diff", "--stat"] } }] }) },
+  { kind: "ok", text: JSON.stringify({ arquivos: [{ caminho: "src/juros.py", conteudo: novo }] }) }]);
+  await win.getByTestId("topo-pasta").getByText("repo-exemplo").waitFor({ timeout: 10000 });
+  await win.getByTestId("composer-texto").fill("altere src/juros.py para arredondar em 2 casas");
+  await win.getByTestId("composer-enviar").click();
+  await win.getByTestId("cartao-diff").waitFor({ timeout: 30000 });
+  if (fs.readFileSync(path.join(repo, "src", "juros.py"), "utf8") !== novo) throw new Error("arquivo não foi editado direto na pasta");
+  if ((await ponte("pedir", "GET", "/v1/aprovacoes?todas=1")).corpo.data.length) throw new Error("Livre pediu aprovação");
+  await win.getByTestId("desfazer").click();
+  await esperar(() => fs.readFileSync(path.join(repo, "src", "juros.py"), "utf8").includes("return c * (1 + t) ** n"), 10000);
+  ok("TS2 (tela): Livre editou src/juros.py direto na pasta sem aprovação, rodou o comando e o botão Desfazer restaurou");
+
+  // 5. recusa inline (A3): saídas na conversa; "Manter assim" encerra sem nova chamada
+  fila([{ kind: "hard_refusal" }]);
+  const antes = chamadasClaude();
+  await win.getByTestId("composer-texto").fill("Pergunta que o provedor recusa");
+  await win.getByTestId("composer-enviar").click();
+  await win.getByTestId("decisao-inline").waitFor({ timeout: 30000 });
+  await esperar(async () => (await ponte("estado")).notificacoes.some((n) => n.tipo === "decisao_nova"), 10000);
+  for (const b of ["recusa-local", "recusa-trocar", "recusa-reformular", "recusa-manter"]) await win.getByTestId(b).waitFor();
+  const cartao = await win.getByTestId("decisao-inline").innerText();
+  if (!/recusou/.test(cartao)) throw new Error("recusa sem explicação: " + cartao);
+  await win.getByTestId("recusa-manter").click();
+  await win.getByTestId("decisao-inline").waitFor({ state: "detached", timeout: 15000 });
+  if (chamadasClaude() !== antes + 1) throw new Error("houve chamada extra além da recusa");
+  await win.getByTestId("composer-destino").selectOption("local");
+  await esperar(async () => !(await win.getByTestId("composer").innerText()).includes("envio externo"), 5000);
+  await win.getByTestId("composer-destino").selectOption("auto");
+  ok("A3: recusa explicada com as 4 saídas inline (local, trocar, reformular, manter); manter encerrou sem nova chamada; selo externo some com Só local");
+
+  // 6. projeto importado (opcional, a partir das telas) e supervisão pela conversa do projeto
+  await win.getByTestId("ir-projetos").click();
   await win.getByTestId("novo-projeto").click();
   await win.getByTestId("proj-caminho").fill(repo);
   await win.getByTestId("proj-detectar").click();
@@ -111,38 +171,15 @@ try {
   await win.getByTestId("proj-conversas").waitFor({ timeout: 20000 });
   const proj = (await ponte("pedir", "GET", "/v1/projetos")).corpo.data[0];
   await esperar(async () => (await ponte("pedir", "GET", `/v1/projetos/${proj.id}/indice`)).corpo.raizes?.[0]?.arquivos >= 2, 20000);
-  ok(`home de Projetos com logo; projeto "${proj.nome}" importado e indexado com consentimento (FTS5, .env fora)`);
-
-  // 4. conversa no projeto: turno com contexto usado, recusa inline e selo de envio externo
   await win.getByTestId("proj-nova-conversa").click();
   await win.getByTestId("composer").waitFor();
-  const externo = await win.getByTestId("composer").innerText();
-  if (!externo.includes("envio externo")) throw new Error("selo de envio externo ausente no modo normal");
   fila([{ kind: "ok", text: "Usa juros compostos em src/juros.py.", cost: 0.002 }]);
   await win.getByTestId("composer-texto").fill("como calcula juros_compostos?");
   await win.getByTestId("composer-texto").press("Enter");
   await win.getByTestId("resposta-1").waitFor({ timeout: 30000 });
-  await win.getByTestId("trabalho-1").locator("summary").click();
+  await win.getByTestId("topo-detalhes").click();
   await win.getByTestId("contexto-usado").waitFor({ timeout: 15000 });
-  const ctxTxt = await win.getByTestId("contexto-usado").innerText();
-  if (!ctxTxt.includes("juros.py")) throw new Error("contexto usado sem a fonte do diretório alvo: " + ctxTxt.slice(0, 300));
-  fila([{ kind: "hard_refusal" }]);
-  const antes = chamadasClaude();
-  await win.getByTestId("composer-texto").fill("Pergunta que o provedor recusa");
-  await win.getByTestId("composer-enviar").click();
-  await win.getByTestId("decisao-inline").waitFor({ timeout: 30000 });
-  await esperar(async () => (await ponte("estado")).notificacoes.some((n) => n.tipo === "decisao_nova"), 10000);
-  await esperar(async () => !(await win.getByTestId("selo-decisoes").innerText()).includes(": 0"), 15000);
-  await win.getByTestId("alvo-inline-codex-cli").check();
-  if (!(await win.getByTestId("decidir-consultar").isDisabled())) throw new Error("envio externo sem confirmação");
-  await win.getByTestId("decidir-encerrar").click();
-  await win.getByTestId("decisao-inline").waitFor({ state: "detached", timeout: 15000 });
-  if (chamadasClaude() !== antes + 1) throw new Error("houve chamada extra além da recusa");
-  await win.getByTestId("composer-destino").selectOption("local");
-  await esperar(async () => !(await win.getByTestId("composer").innerText()).includes("envio externo"), 5000);
-  ok("conversa: turno com contexto usado (juros.py), recusa inline encerrada sem nova chamada, selo externo some com destino local");
-
-  // 4b. supervisão pela conversa: trabalhador (claude falso) entrega, juiz (codex falso) aprova com critério registrado
+  if (!(await win.getByTestId("contexto-usado").innerText()).includes("juros.py")) throw new Error("contexto sem a fonte do projeto");
   fs.writeFileSync(info.fila_codex, JSON.stringify([{ kind: "ok", text: JSON.stringify({ aprovado: true, feedback: "",
     criterios: [{ criterio: "tem a palavra soma", ok: true, motivo: "ok" }] }) }]));
   fila([{ kind: "ok", text: "def soma(a, b): return a + b", cost: 0.001 }]);
@@ -155,12 +192,12 @@ try {
     .catch(async () => { throw new Error("supervisão não concluiu: " + await win.getByTestId("supervisao").innerText()); });
   const sup = await win.getByTestId("supervisao").innerText();
   if (!sup.includes("juiz codex") || !sup.includes("aprovado")) throw new Error("supervisão sem juiz/veredito: " + sup.slice(0, 300));
-  ok("supervisão na conversa: trabalhador claude entregou, juiz codex (outro modelo) aprovou com critério registrado");
+  ok(`projeto "${proj.nome}" importado com consentimento (FTS5), turno com contexto do projeto e supervisão com juiz codex aprovando`);
 
-  // 5. consulta direta (harness) com preset JSON estrito, nas Ferramentas
-  await win.locator(".ferramentas summary").click();
+  // 7. consulta direta (harness) com preset JSON estrito, pelas telas das Opções
   fila([{ kind: "ok", text: '{"ok": true}', cost: 0.002 }]);
-  await win.locator('[data-tela="nova"]').click();
+  await win.getByTestId("abrir-opcoes").click();
+  await win.locator('[data-testid="opcoes"] [data-tela="nova"]').click();
   await win.getByTestId("tarefa").fill("Gere um JSON com ok=true");
   await win.getByTestId("preset").selectOption("json-estrito");
   await win.getByTestId("enviar").click();
@@ -169,37 +206,47 @@ try {
   if (!res.includes("validado") || !res.includes("syntax")) throw new Error("resultado não validado: " + res.slice(0, 300));
   ok("consulta direta (JSON estrito) voltou validada");
 
-  // 6. todas as telas abrem contra o backend real sem erro de rota/allowlist
+  // 8. todas as telas (agora nas Opções) abrem contra o backend real sem erro; lacuna 19 na Visão geral
   const capturas = process.env.ALFRED_SMOKE_CAPTURAS;
   if (capturas) fs.mkdirSync(capturas, { recursive: true });
-  const telas = await win.locator(".ferramentas [data-tela]").evaluateAll((els) => els.map((e) => e.getAttribute("data-tela")));
   const verificar = async (nome) => {
     await win.waitForTimeout(900);
     const txt = await win.locator(".moldura").innerText();
     if (/allowlist|remetente inválido|TypeError|undefined is not|rota .* não existe/.test(txt)) throw new Error(`tela ${nome} com erro: ${txt.slice(0, 400)}`);
     if (capturas) await win.screenshot({ path: path.join(capturas, `${nome}.png`) });
   };
+  await win.getByTestId("abrir-opcoes").click();
+  const telas = await win.locator('[data-testid="opcoes"] [data-tela]').evaluateAll((els) => els.map((e) => e.getAttribute("data-tela")));
+  await win.getByTestId("opcoes-fechar").click();
   for (const t of telas) {
-    await win.locator(`.ferramentas [data-tela="${t}"]`).click();
+    await win.getByTestId("abrir-opcoes").click();
+    await win.locator(`[data-testid="opcoes"] [data-tela="${t}"]`).click();
     await verificar(t);
+    if (t === "visao") {
+      const fb = await win.getByTestId("cartao-fallback").innerText();
+      const kv = await win.locator(".moldura").innerText();
+      if (fb.includes("disponível") && !fb.includes("indisponível") && /Modelo local \(fallback\)\s*indisponível/.test(kv))
+        throw new Error("lacuna 19: fallback disponível com modelo local indisponível");
+    }
   }
-  await win.getByTestId("ir-projetos").click();
-  await verificar("projetos");
   await win.getByTestId(`proj-${proj.id}`).click();
   await verificar("projeto");
-  const conv = (await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data[0];
-  await win.getByTestId(`conv-${conv.id}`).click();
+  await win.getByTestId(`conv-${conv1.id}`).click();
+  await win.getByTestId("topo-detalhes").click();
   for (const a of ["contexto", "diff", "arquivos", "terminal"]) { await win.getByTestId(`aba-${a}`).click(); await verificar(`conversa-${a}`); }
-  ok(`${telas.length + 3} telas abriram sem erro (${telas.join(", ")}, projetos, projeto, conversa com 4 abas)`);
+  await win.getByTestId("topo-opcoes").click();
+  await verificar("opcoes");
+  await win.getByTestId("opcoes-fechar").click();
+  ok(`${telas.length + 2} telas abriram sem erro pelas Opções (${telas.join(", ")}, projeto, conversa com 4 abas e Opções)`);
 
-  // 7. fechar minimiza mantendo o sidecar
+  // 9. fechar minimiza mantendo o sidecar
   const fechou = await ponte("esconder");
   if (fechou.visivel || saiu) throw new Error("janela não foi para a bandeja");
   const saude = await ponte("pedir", "GET", "/healthz");
   if (saude.status !== 200) throw new Error("sidecar caiu ao fechar a janela");
   ok("fechar a janela esconde e o sidecar continua respondendo");
 
-  // 8. Sair encerra tudo
+  // 10. Sair encerra tudo
   const porta = (await ponte("estado")).sidecar.porta;
   await ponte("sair", true).catch(() => null);
   await esperar(() => saiu, 15000);

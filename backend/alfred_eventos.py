@@ -10,7 +10,9 @@ import time
 
 TIPOS = ("decisao_nova", "ticket_pronto", "fase", "orcamento_alerta", "config_alterada", "esteira",
          # Fase C (G35): eventos da conversa — só ids e estados
-         "turno", "artefato", "indice", "aprovacao", "passo", "supervisao")
+         "turno", "artefato", "indice", "aprovacao", "passo", "supervisao",
+         # Fase S: ajuste da conversa (modo, pasta, modelo...) feito por menu, comando ou linguagem natural
+         "ajuste")
 
 
 class Barramento:

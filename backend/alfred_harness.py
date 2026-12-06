@@ -102,6 +102,46 @@ def aplicar_modo(config, modo):
     return dataclasses.replace(config, choice_targets=tuple(t for t in config.choice_targets if not t.external_send))
 
 
+def _modelo_local_padrao(url):
+    """(nome, MiB declarados) do primeiro modelo local (nem :cloud, nem de embedding) do Ollama em loopback —
+    sem instalar nada. MiB = tamanho do blob informado pelo Ollama + 10% (None se o Ollama não informar)."""
+    from harness.runtimes.ollama import is_remote_model
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/tags", timeout=1.5) as r:
+            doc = json.loads(r.read(4 * 1024 * 1024))
+    except (OSError, ValueError):
+        return None, None
+    for m in (doc.get("models") or []) if isinstance(doc, dict) else []:
+        nome = str((m or {}).get("name") or "")
+        if nome and not is_remote_model(nome) and "embed" not in nome.lower():
+            tam = (m or {}).get("size")
+            mib = int(tam * 1.1 / (1024 * 1024)) + 1 if isinstance(tam, int) and tam > 0 else None
+            return nome, mib
+    return None, None
+
+
+def alvos_padrao(cfg, com_ollama, cli_principal="claude"):
+    """Fase S (A3): sem onboarding, a instalação nova já oferece as saídas de uma recusa — o outro CLI de
+    fronteira (se instalado) e um modelo local (se houver). Custo do CLI desconhecido, nunca zero."""
+    from harness.contracts.config import ChoiceTargetConfig
+    alvos = []
+    for nome in ("codex", "claude"):
+        if nome == cli_principal:
+            continue  # quem recusou não é "outra IA"
+        exe = getattr(cfg, nome, "") or nome
+        if shutil.which(exe) or os.path.isfile(exe):
+            alvos.append(ChoiceTargetConfig(target_id=f"{nome}-cli", kind="frontier_cli",
+                                            label=f"{nome.capitalize()} CLI", external_send=True, cli=nome))
+    if com_ollama:
+        modelo, _ = _modelo_local_padrao(cfg.ollama)
+        if modelo:
+            alvos.append(ChoiceTargetConfig(target_id="local", kind="local_runtime", label=f"Modelo local ({modelo})",
+                                            external_send=False, endpoint_id="ollama-local", model_id=modelo,
+                                            cost_per_call_usd=0.0))
+    return tuple(alvos)
+
+
 def carregar_config(cfg, harness_doc=None, modo=None):
     """A configuração do operador: --harness-config, senão <config>/harness.json, senão
     o padrão com o Ollama do alfred. Decisões pendentes nunca expiram (política A5)."""
@@ -111,10 +151,21 @@ def carregar_config(cfg, harness_doc=None, modo=None):
     elif harness_doc is not None:
         config = HarnessConfig.from_dict(harness_doc)
     else:
-        endpoints = ()
+        endpoints, req = (), None
         if _loopback(cfg.ollama):
-            endpoints = (RuntimeEndpoint("ollama-local", "ollama", cfg.ollama.rstrip("/")),)
+            # Fase S: sem harness.json (instalação nova, sem onboarding) o padrão faz o papel do operador — fixa o
+            # modelo local padrão e declara a estimativa de memória dele, para "Só local" e o fallback funcionarem
+            # de fábrica. O harness continua somando KV cache + margem e conferindo a memória livre.
+            modelo, mib = _modelo_local_padrao(cfg.ollama)
+            endpoints = (RuntimeEndpoint("ollama-local", "ollama", cfg.ollama.rstrip("/"),
+                                         models=(modelo,) if modelo and mib else ()),)
+            if modelo and mib:
+                from harness.contracts.config import ModelRequirements
+                req = ModelRequirements(estimated_memory_mib=mib)
         config = HarnessConfig(runtime_endpoints=endpoints)
+        if req is not None:
+            config = dataclasses.replace(config, model_requirements=req)
+        config = dataclasses.replace(config, choice_targets=alvos_padrao(cfg, bool(endpoints), config.cli.value))
     config = dataclasses.replace(config, choice_ttl_s=float(CEM_ANOS_S))
     return aplicar_modo(config, modo or getattr(cfg, "modo", "normal"))
 
@@ -616,7 +667,14 @@ def provedores(h, ator, ponte):
             item.update(disponivel=False, modelos=[], erro=e.info.code.value)
         runtimes.append(item)
     det = h.config.refusal_detector
+    # Lacuna 19: UMA fonte para "modelo local disponível" — os runtimes que o harness usa de fato no
+    # fallback/reparo. O /healthz mede outra coisa (a URL --ollama da bridge OpenAI-compatível).
+    locais = [m["model_id"] for r in runtimes if r.get("disponivel") for m in r["modelos"] if not m["remoto"]]
+    local = {"disponivel": bool(locais), "modelos": locais,
+             "motivo": None if locais else ("nenhum runtime local configurado" if not runtimes else
+                                            "runtime local fora do ar ou sem modelo local baixado")}
     return {"object": "alfred.harness.provedores", "modo": h.modo, "cli_frontier": h.config.cli.value,
+            "local": local,
             "frontier_habilitado": h.modo == "normal",
             "clis": {"claude": {"versao": ponte.versao_claude(), "login": login_cli(h.cfg.claude, "claude")},
                      "codex": {"versao": ponte.versao_codex(), "login": login_cli(h.cfg.codex, "codex")}},

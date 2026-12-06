@@ -5,32 +5,45 @@
 <h1 align="center">Alfred</h1>
 
 <p align="center">
-  <b>Um ambiente conversacional local para trabalhar com as suas IAs.</b><br>
-  Projetos agrupam conversas, contexto, memória, esteiras e artefatos. O Alfred monta o
-  contexto de cada conversa, guarda tudo na sua máquina e executa em modo agente usando
-  as IAs que você já tem — Claude CLI, Codex e modelos locais.
+  <b>Abra, converse, peça.</b><br>
+  O Alfred trabalha na sua pasta com as IAs que você já tem — Claude CLI, Codex e modelos locais —:
+  lê, edita, roda comandos e testes, e guarda um ponto de retorno antes de mexer em qualquer arquivo.
 </p>
 
 ---
 
 ## O que é
 
-O Alfred é um app de desktop para Ubuntu. Cada pessoa tem a sua instalação e os seus dados
-locais: não há servidor compartilhado, contas ou telemetria.
+O Alfred é um app de desktop para Ubuntu, no espírito do Codex, do Claude Code e do OpenCode: você abre
+o app e já está numa conversa, com o cursor na caixa "O que vamos fazer?". Não há cadastro, servidor
+compartilhado, conta nem telemetria; tudo fica na sua máquina.
 
-- **Projetos e conversas.** A tela inicial lista os projetos; conversas sem projeto ficam em
-  "Avulsas". A conversa é central e limpa: a sua mensagem à direita, a resposta do Alfred em texto
-  e o trabalho de cada turno numa linha que se abre em evidências.
-- **Diretórios alvo.** Cada conversa diz quais pastas fazem parte do contexto dela — principal
-  (trabalho), leitura ou referência — com padrões de inclusão e indexação. Nada fora delas entra no
-  contexto, na busca ou no sandbox.
-- **Contexto à vista.** Cada turno mostra o "contexto usado": fontes com citação `arquivo:linha`,
-  o que ficou de fora e por quê, e o orçamento de tokens. O snapshot é reproduzível.
-- **Seguro por padrão.** Leitura, análise e sandbox são automáticos; escrita em repositório só numa
-  worktree da conversa e com diff aprovado; aplicar no seu diretório e qualquer efeito externo pedem
-  aprovação a cada vez.
-- **Você escolhe após uma recusa.** Se uma IA recusa, o Alfred não troca de destino sozinho: a
-  decisão aparece na conversa, com o envio externo e o custo à vista.
+- **Conversa primeiro.** Nada de onboarding, projeto ou pasta antes da primeira mensagem. A conversa
+  nasce na última pasta usada (na primeira vez, na sua pasta pessoal) e a pasta troca a qualquer
+  momento — pelo botão da pasta no topo ou dizendo "troca a pasta para ~/meu-projeto".
+- **Faz de verdade.** No modo **Livre** (o padrão), o Alfred executa direto na pasta: lê, cria e edita
+  arquivos, roda comandos e testes, usa Claude, Codex ou o modelo local no automático — sem pedir
+  aprovação. O diff e a saída dos comandos ficam recolhidos em cada turno; **Desfazer** (ou "desfaz
+  isso") volta os arquivos ao ponto de retorno.
+- **Proteção contra acidente, não contra você.** Um comando destrutivo óbvio fora da pasta (apagar
+  árvore, formatar disco, `rm -rf` fora dela) pede uma confirmação, mesmo no Livre.
+- **Recusa resolvida ali mesmo.** Se uma IA recusa — de forma direta ou com uma resposta evasiva —, o
+  Alfred explica em uma frase e oferece: responder com o modelo local, trocar de modelo, reformular ou
+  manter assim. A escolha responde no mesmo fio, com o mesmo contexto.
+- **O resto é descoberta.** Tudo o que existia continua lá, atrás de **Opções** e **Detalhes**, e o
+  Alfred sugere um recurso quando ele ajuda — uma vez, sem insistir.
+
+## Modos
+
+| Modo | O que faz |
+|---|---|
+| **Livre** (padrão) | Executa direto na pasta, sem aprovações, sem sandbox obrigatório; ponto de retorno antes de editar. |
+| **Equilibrado** | Pergunta antes de escrever arquivos e antes de efeitos externos; leitura e comandos de consulta (`ls`, `git status`, `grep`…) são automáticos. |
+| **Protegido** | Sandbox isolado (rede desligada, sem privilégio), escrita só numa worktree git com diff aprovado e aprovações inline. |
+
+Troque pelo menu **Opções → Modo**, com `/modo protegido` ou dizendo "muda para o modo equilibrado".
+Vale na hora e fica registrado na conversa. Conversas criadas na versão 2.0 continuam no modo
+Protegido, com as permissões que você tinha configurado.
 
 ## Instalar
 
@@ -59,41 +72,46 @@ faltar aparece como aviso claro, com o comando sugerido para copiar.
 
 ## Primeiro uso
 
-1. O onboarding detecta CLIs (versão e login), runtimes locais, GPU e sandbox; pergunta o modo
-   (normal, privado, offline), os destinos permitidos para "Consultar outra IA" e o orçamento diário
-   e por conversa — pular significa sem teto, com aviso permanente.
-2. Em **Projetos → Novo projeto**, aponte uma pasta ou repositório. O Alfred detecta git, instruções
-   (`AGENTS.md`, `ALFRED.md`, `CLAUDE.md`), `TASKS.md` e skills, e **pergunta** se pode indexar texto e
-   código (respeitando `.gitignore`; arquivos de segredo nunca entram). Nada é instalado ou executado.
-3. **Nova conversa** (`Ctrl+N`): escolha o projeto e o modo — **Local** (lê, analisa e roda no
-   sandbox; não escreve) ou **Worktree** (escreve numa worktree git da conversa). O modo fica fixo.
+Abra o Alfred e escreva. As sugestões tocáveis da tela inicial são um bom começo ("Explique o que tem
+nesta pasta", "Rode os testes e me diga o que falhou"). Escolha outra pasta pelo botão no topo da
+conversa. Para guardar memória, índice e conversas juntos, diga "transforma isso num projeto" — os
+**Projetos** ficam na barra lateral, com as conversas de cada um, e a página do projeto mostra
+diretórios, permissões, índice e esteiras.
 
-## Conversas
+O assistente de configuração antigo continua disponível em **Opções → Assistente de configuração**,
+mas não é obrigatório: Claude e Codex funcionam se os CLIs estiverem instalados e com login; o modelo
+local funciona se houver um Ollama com algum modelo.
 
-- **Composer:** chips dos diretórios alvo ("Definir diretórios"), anexos, preset, modelo (automático,
-  local, Claude, Codex — troca por turno sem perder o contexto), permissão (perguntar antes de
-  escrever, agente com plano aprovado, só conversar) e o selo **envio externo** sempre que o turno pode
-  sair da máquina. `Enter` envia, `Shift+Enter` quebra linha, `/` mostra comandos:
-  `/lembrar`, `/decisao`, `/esquecer`, `/memoria`, `/handoff`.
-- **Painel direito:** **Contexto** (diretórios editáveis, skills, contexto usado e prévia), **Diff**
-  (trechos com preparar/reverter, commit, aplicar no principal e PR — todos sob aprovação),
-  **Arquivos** (fontes e artefatos versionados com hash) e **Terminal** (no sandbox, sem rede, com a
-  cópia do diretório principal ou da worktree).
-- **Memória:** fatos e decisões com fonte (turno, papel, linha) — gravados por linhas como
-  `Decisão: …`, pelos comandos e pelas decisões após recusa —, sempre visíveis em **Contexto e
-  memória**, editáveis e apagáveis. Apagar tira do contexto na hora. Turnos antigos são compactados
-  num resumo rolante; decisões sobrevivem à compactação.
-- **Busca:** FTS5 local em conversas, memória, fontes e artefatos, por projeto ou global.
+## Opções
+
+O botão **Opções** (`Ctrl+,`) reúne tudo, já nos padrões liberados, com controles de verdade:
+
+- **Modelo:** Automático, Claude, Codex ou Só local (o estado do modelo local aparece ali).
+- **Modo:** Livre, Equilibrado ou Protegido. **Sandbox:** desligado por padrão; ligar é um toque.
+- **Custo:** o gasto do dia sempre à vista; teto diário ou por conversa só se você quiser.
+- **Skills e agentes**, **RAG** (por projeto) e **IA supervisora** (ligar e escolher o juiz).
+- **Pastas e projetos:** diretórios alvo, memória, artefatos, esteiras, decisões, histórico,
+  diagnóstico — as telas completas de antes.
+
+Os mesmos ajustes funcionam como atalhos no chat, com o mesmo registro: `/pasta`, `/modelo`, `/modo`,
+`/sandbox`, `/skills`, `/rag`, `/supervisora`, `/projeto`, `/custo`, `/desfazer` — ou em português
+corrido: "usa o modelo local", "liga o sandbox", "desfaz isso".
+
+## Detalhes da conversa
+
+O botão **Detalhes** abre o painel com **Contexto** (diretórios alvo, skills, o contexto usado em cada
+turno com citação `arquivo:linha` e a prévia), **Diff** (no modo Protegido: trechos, commit, aplicar no
+principal e PR, sob aprovação), **Arquivos** (fontes e artefatos com hash) e **Terminal** (na pasta, ou
+no sandbox se ligado). A **memória** guarda fatos e decisões com fonte — `/lembrar`, `/decisao`, linhas
+como `Decisão: …` — e um resumo rolante; a **busca** é FTS5 local, por projeto ou global.
 
 ## Agente
 
-Com a permissão "agente com plano aprovado", o turno vira um plano de passos (ler, analisar, sandbox,
-escrever, esteira, externo) executado por papéis (planejador, executor, revisor) com pacotes de
-contexto compactos. Você aprova o plano "uma vez" ou "nesta conversa"; cada diff de escrita aparece
-na conversa antes de virar commit no ramo `alfred/<conversa>`. Aplicar no seu diretório e efeitos
-externos (como abrir PR) pedem aprovação toda vez — e o Alfred não executa efeitos externos: aprovado,
-mostra os comandos. As permissões por projeto (ler fontes, executar sandbox, iniciar esteira, escrever
-na worktree, aplicar diff) ficam na página do projeto.
+Quando o pedido é para agir ("crie…", "corrija…", "rode os testes…"), o turno vira um plano curto de
+passos (ler, analisar, comando, escrever, esteira, externo) executado por papéis (planejador,
+executor, revisor). No Livre o plano roda direto; no Equilibrado o Alfred pergunta antes de escrever;
+no Protegido o plano é aprovado, a escrita vai para a worktree `alfred/<conversa>` com diff aprovado e
+os comandos rodam no sandbox. "Negar" configurado num projeto vale em qualquer modo.
 
 ## Skills e agentes locais
 
@@ -127,9 +145,10 @@ decisão volta para você. Dá para pausar, intervir com orientação e retomar 
   backups (com backup automático antes de cada migração de esquema).
 - O backend escuta só em `127.0.0.1`, numa porta efêmera, com token gerado por instalação e guardado
   cifrado pelo cofre do sistema. A interface nunca vê o token; ela só alcança uma lista fixa de rotas.
-- Modo **privado** ou **offline**: só modelos locais respondem, em todas as rotas.
-- Sandbox sempre com rede desligada, sem privilégio e sem socket do Docker; só a aprovação é
-  configurável. Sem sandbox, nada roda no seu sistema — aparece o aviso com o comando para preparar.
+- Modo **privado** ou **offline** (Opções → Modos e privacidade): só modelos locais respondem, em todas
+  as rotas. Na conversa, "Só local" é um destino — escolha por conversa, não um cadeado.
+- Quando ligado (ou no modo Protegido), o sandbox tem sempre rede desligada, nenhum privilégio e nenhum
+  socket do Docker; nada disso é configurável.
 - Custo desconhecido aparece como desconhecido, nunca como zero.
 - Segredos nunca entram em memória, snapshot de contexto, índice de busca ou catálogo de skills.
 

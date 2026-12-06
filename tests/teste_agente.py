@@ -32,7 +32,8 @@ class BaseAgente(BaseConversas):
             "diretorios": [{"caminho": str(self.repo), "papel": "trabalho", "globs": ["**/*"]},
                            {"caminho": str(self.leitura), "papel": "leitura"}]})
         self.assertEqual(st, 201, self.proj)
-        st, self.conv, _ = self.pedir("POST", "/v1/conversas", {"projeto_id": self.proj["id"], "permissao": "agente"})
+        st, self.conv, _ = self.pedir("POST", "/v1/conversas", {"projeto_id": self.proj["id"], "permissao": "agente",
+                                                         "regime": "protegido"})
         self.assertEqual(st, 201, self.conv)
         self.cid = self.conv["id"]
 
@@ -202,7 +203,7 @@ class G37Permissoes(BaseAgente):
         self.assertEqual(st, 400)
         st, p, _ = self.pedir("POST", "/v1/projetos", {"nome": "x", "permissoes": {"executar_sandbox": "negar"}})
         self.assertEqual(p["permissoes"]["ler_fontes"], "auto")   # padrão D2
-        st, c, _ = self.pedir("POST", "/v1/conversas", {"projeto_id": p["id"]})
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"projeto_id": p["id"], "regime": "protegido"})
         self.ponte.harness_http().sandbox_factory = lambda cfg: ArquivosSandbox()
         st, doc, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/terminal", {"comando": "ls", "command_id": "t1"})
         self.assertEqual(st, 403)

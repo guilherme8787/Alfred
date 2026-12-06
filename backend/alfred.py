@@ -69,7 +69,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from alfred_eventos import Barramento
 import alfred_conversas  # noqa: E402
 
-VERSAO = "3.0"
+VERSAO = "3.1"
 
 # O corpo de uma requisição do analista é grande — o contexto do mundo somado
 # aos achados chega a dezenas de KB — mas não é ilimitado: o `max_prompt_chars`
@@ -799,6 +799,9 @@ class Ponte:
             return self._harness
 
     def fechar(self):
+        fundo = getattr(self, "fundo", None)
+        if fundo is not None:  # lacuna 18: turnos/planos/indexação terminam antes do banco fechar
+            fundo.aguardar(10.0)
         if self.dir_proprio:
             shutil.rmtree(self.dir, ignore_errors=True)
         if self.memoria is not None:
@@ -1255,7 +1258,13 @@ class Ponte:
 
     def versao_ollama(self):
         d = self.ollama_get("/api/version")
-        return str(d.get("version")) if isinstance(d, dict) and d.get("version") else "indisponível"
+        if isinstance(d, dict) and d.get("version"):
+            return str(d.get("version"))
+        # Lacuna 19: servidor que responde /api/tags mas não /api/version (compatíveis, fakes) está NO AR —
+        # dizer "indisponível" aqui contradizia o fallback local, que usa /api/tags.
+        t = self.ollama_get("/api/tags")
+        return "no ar (versão desconhecida)" if isinstance(t, dict) and isinstance(t.get("models"), list) \
+            else "indisponível"
 
     def modelos_ollama(self):
         d = self.ollama_get("/api/tags")
@@ -1554,12 +1563,18 @@ class Ponte:
         partes, partes_erro = [], []
 
         def ler_saida():
-            for linha in iter(p.stdout.readline, b""):
-                partes.append(linha)
-                progresso.evento(linha)
+            try:
+                for linha in iter(p.stdout.readline, b""):
+                    partes.append(linha)
+                    progresso.evento(linha)
+            finally:
+                p.stdout.close()  # lacuna 18: o cano é fechado por quem o leu até o fim
 
         def ler_erros():
-            partes_erro.append(p.stderr.read())
+            try:
+                partes_erro.append(p.stderr.read())
+            finally:
+                p.stderr.close()
 
         leitores = [threading.Thread(target=ler_saida, daemon=True), threading.Thread(target=ler_erros, daemon=True)]
         for t in leitores:
