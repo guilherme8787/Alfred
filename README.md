@@ -175,4 +175,7 @@ Estrutura: `app/` (Electron), `backend/` (API local, projetos, contexto, agente,
 supervisora, esteiras), `harness/` (roteador, validadores, sandbox, recusa → escolha), `tests/`, `docs/`.
 A API local é um detalhe interno do app.
 
-Sem licença definida ainda (decisão pendente do operador).
+## Licença
+
+Apache License 2.0 — veja [`LICENSE`](LICENSE). Copyright 2026 Guilherme. Componentes de terceiros e as licenças
+deles: [`NOTICE`](NOTICE) (e `THIRD_PARTY_LICENSES.txt` dentro dos pacotes).

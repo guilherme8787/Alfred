@@ -16,6 +16,6 @@ rm -rf sidecar-build
   --hidden-import alfred_harness --hidden-import alfred_config --hidden-import alfred_eventos \
   --collect-submodules harness \
   --add-data "$RAIZ/backend/esteiras:esteiras" \
-  --exclude-module tkinter \
+  --exclude-module tkinter --exclude-module readline \
   sidecar/alfred_sidecar.py
 echo "sidecar: $(pwd)/sidecar-build/dist/alfred-sidecar"

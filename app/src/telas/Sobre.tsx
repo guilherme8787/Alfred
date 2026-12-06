@@ -14,9 +14,9 @@ export default function Sobre() {
         <ul className="lista" style={{ textAlign: "left" }}>
           <li>Tudo fica nesta máquina: sem servidor, sem conta, sem telemetria.</li>
           <li>Nada é instalado automaticamente; o que falta aparece como aviso.</li>
-          <li>O sandbox nunca tem rede; escrita em repositório só em worktree com diff aprovado.</li>
+          <li>Quando usado, o sandbox nunca tem rede; no modo Protegido a escrita vai para uma worktree com diff aprovado.</li>
           <li>Custo desconhecido aparece como desconhecido, nunca como zero.</li>
-          <li>Licença: ainda não definida pelo operador.</li>
+          <li data-testid="sobre-licenca">Licença Apache-2.0 · Copyright 2026 Guilherme · componentes de terceiros em NOTICE.</li>
         </ul>
       </Cartao>
       <div className="acoes">

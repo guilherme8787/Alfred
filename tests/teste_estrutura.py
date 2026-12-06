@@ -42,9 +42,16 @@ class Estrutura(unittest.TestCase):
         self.assertEqual(sobras, [])
 
     def test_sem_licenca_banco_ou_segredo_versionado(self):
-        proibidos = [a for a in self.arquivos
-                     if re.search(r"(^|/)(LICENSE|COPYING)(\.|$)|\.db$|\.db-(wal|shm)$|(^|/)\.env|alfred\.conf$", a)]
+        # Licença decidida pelo operador (2.2.0): só o LICENSE da raiz, Apache-2.0 com o copyright; banco, .env e
+        # alfred.conf continuam proibidos como antes.
+        proibidos = [a for a in self.arquivos if a != "LICENSE"
+                     and re.search(r"(^|/)(LICENSE|COPYING)(\.|$)|\.db$|\.db-(wal|shm)$|(^|/)\.env|alfred\.conf$", a)]
         self.assertEqual(proibidos, [])
+        lic = ler("LICENSE")
+        self.assertIn("Apache License\n                           Version 2.0, January 2004", lic)
+        self.assertIn("   Copyright 2026 Guilherme\n", lic)
+        self.assertIn("Apache License 2.0", ler("README.md"))
+        self.assertIn("Copyright 2026 Guilherme", ler("NOTICE"))
 
     def test_backend_e_testes_no_lugar(self):
         for a in ("backend/alfred.py", "backend/alfred_harness.py", "backend/alfred_config.py",
