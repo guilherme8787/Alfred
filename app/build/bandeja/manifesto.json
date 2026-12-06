@@ -1,0 +1,37 @@
+{
+  "origem": "docs/logo.svg",
+  "sha256_origem": "83e562e524d0c4e9cf9d390fc7704355ca6c3f793b55fedfc0d11d9294caee0b",
+  "nota": "silhueta branca derivada do SVG original: fundo removido, preenchimentos em branco, prompt >_ vazado",
+  "icones": [
+    {
+      "tamanho": 16,
+      "arquivo": "16x16.png",
+      "sha256": "42318a4551f42187fea196757160603002759ea7d057dadfaad5f0b22ca2a8c0"
+    },
+    {
+      "tamanho": 22,
+      "arquivo": "22x22.png",
+      "sha256": "dc5666e6809dd73cfd3de0724deb95ada9467edc4c600093edc67d2cb2dad0e7"
+    },
+    {
+      "tamanho": 24,
+      "arquivo": "24x24.png",
+      "sha256": "d5c049249d69a73c0732bad6b155fc17e947e26251725265cd9560b1d844f3de"
+    },
+    {
+      "tamanho": 32,
+      "arquivo": "32x32.png",
+      "sha256": "69545efa7d33ecd014e1df46497b972d6b6cbbbf9297bcd4a51eaf77d1610793"
+    },
+    {
+      "tamanho": 44,
+      "arquivo": "44x44.png",
+      "sha256": "4ee14fc69a6f661322d969d290d255192e97c29a8dc86d9151ce03787e31e8de"
+    },
+    {
+      "tamanho": 48,
+      "arquivo": "48x48.png",
+      "sha256": "984a2b7fc9feb55f69fce6aa78dcbb58e472a10d845cad74a679c638c769e9f5"
+    }
+  ]
+}

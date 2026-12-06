@@ -487,6 +487,46 @@ class TS6SoftRefuse(BaseS):
         self.assertIn("Reenviado pelo Alfred", self.claude.calls()[-1]["stdin"])
 
 
+class ListagemDaPasta(BaseS):
+    """2.1.2/2.2.0: o primeiro nível da pasta sem diretório alvo vai ao modelo só com nomes; ficam de fora os
+    nomes de segredo (alfred_fontes.RE_SEGREDO_NOME) e os dados do próprio Alfred; o turno conta os dois."""
+
+    def test_exclusoes_e_contagem(self):
+        import alfred_conversas
+        base = self.dados_tmp = Path(__import__("tempfile").mkdtemp(prefix="alfred-lista-"))
+        self.addCleanup(__import__("shutil").rmtree, base, True)
+        for n in (".env", ".env.producao", "chave.pem", "servidor.key", "id_rsa", "id_ed25519.pub", ".netrc",
+                  "credentials.json", "secrets.yaml", "notas.md", "relatorio.pdf"):
+            (base / n).write_text("x")
+        (base / "projeto").mkdir()
+        (base / ".config" / "Alfred").mkdir(parents=True)          # contém os dados do Alfred: fora
+        r = alfred_conversas.listagem_da_pasta({"diretorios": [], "pasta": str(base)},
+                                               [str(base / ".config" / "Alfred")])
+        nomes = r["texto"].splitlines()[2:]
+        self.assertEqual(sorted(nomes), ["notas.md", "projeto/", "relatorio.pdf"])
+        self.assertEqual(r["fonte"]["fora"], {"segredo": 9, "dados_do_alfred": 1, "acima_do_limite": 0})
+        self.assertEqual(r["fonte"]["enviados"], 3)
+        for segredo in (".env", "chave.pem", "id_rsa", ".config"):
+            self.assertNotIn(segredo, r["texto"])
+
+    def test_turno_mostra_enviados_e_fora(self):
+        self.sobe()
+        pasta = self.dados / "casa"
+        pasta.mkdir()
+        for n in (".env", "id_rsa", "notas.md"):
+            (pasta / n).write_text("segredo-que-nao-pode-ir")
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(pasta)})
+        self.pedir("PUT", f"/v1/conversas/{c['id']}/diretorios", {"diretorios": []})
+        self.claude.queue({"kind": "ok", "text": "uma pasta com notas"})
+        t = self.turno(c["id"], "o que tem nesta pasta?", "ls-1")
+        self.assertEqual((t["trabalho"]["pasta_listada"]["enviados"], t["trabalho"]["pasta_listada"]["fora"]), (1, 2))
+        stdin = self.claude.calls()[-1]["stdin"]
+        self.assertIn("notas.md", stdin)
+        self.assertNotIn("id_rsa", stdin)
+        self.assertNotIn(".env", stdin)
+        self.assertNotIn("segredo-que-nao-pode-ir", stdin)
+
+
 class N3ClassificadorPadrao(BaseS):
     """2.2.0: sem harness.json e com modelo local, o classificador semântico local liga por padrão; a evasiva
     confirmada cai como 'soft' com as saídas inline. Desligar é um toque (app.classificador_recusa)."""

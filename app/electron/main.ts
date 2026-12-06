@@ -160,10 +160,12 @@ function icone() {
   return fs.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
 }
 function iconeBandeja() {
-  const i22 = path.join(pastaIcones(), "22x22.png");
+  // 2.2.0: silhueta branca do ícone (build/bandeja, gerada de docs/logo.svg); sem ela, cai no ícone colorido
+  const pasta = app.isPackaged ? path.join(process.resourcesPath, "bandeja") : path.join(app.getAppPath(), "build", "bandeja");
+  const i22 = path.join(pasta, "22x22.png");
   if (!fs.existsSync(i22)) return icone().resize({ width: 22, height: 22 });
   const img = nativeImage.createFromPath(i22);
-  const i44 = path.join(pastaIcones(), "44x44.png");
+  const i44 = path.join(pasta, "44x44.png");
   if (fs.existsSync(i44)) img.addRepresentation({ scaleFactor: 2, buffer: fs.readFileSync(i44) });
   return img;
 }

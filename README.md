@@ -47,19 +47,27 @@ Protegido, com as permissões que você tinha configurado.
 
 ## Instalar
 
-Baixe da [página de releases](https://github.com/guilherme8787/Alfred/releases/latest) e confira o
-checksum:
+Ubuntu 22.04 ou mais novo, x86_64. Baixe a versão mais recente da
+[página de releases](https://github.com/guilherme8787/Alfred/releases/latest) — ou pelo terminal — e confira o checksum:
 
 ```bash
-sha256sum -c SHA256SUMS --ignore-missing
+mkdir -p ~/Aplicativos/alfred && cd ~/Aplicativos/alfred
+V=$(curl -s https://api.github.com/repos/guilherme8787/Alfred/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
+for f in Alfred-$V-x86_64.AppImage Alfred-$V-amd64.deb SHA256SUMS; do
+  curl -LO "https://github.com/guilherme8787/Alfred/releases/download/v$V/$f"
+done
+sha256sum -c SHA256SUMS --ignore-missing      # tem de dizer SUCESSO/OK para cada arquivo
 ```
 
-- **AppImage** (atualiza sozinho):
+Escolha um dos dois pacotes:
+
+- **AppImage** (recomendado; atualiza sozinho ao sair, conferindo o SHA-512):
   ```bash
   chmod +x Alfred-*-x86_64.AppImage
   ./Alfred-*-x86_64.AppImage
   ```
-  Sem `libfuse2` no sistema, rode com `--appimage-extract-and-run`.
+  Sem `libfuse2` no sistema, rode com `./Alfred-*-x86_64.AppImage --appimage-extract-and-run` (ou instale com
+  `sudo apt install libfuse2`).
 - **.deb** (atualização manual, baixando o pacote novo):
   ```bash
   sudo apt install ./Alfred-*-amd64.deb
@@ -68,7 +76,16 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 O app traz o backend dentro (não precisa de Python no sistema) e não instala nada por conta própria:
 CLIs (`claude`, `codex`), Ollama/LM Studio/vLLM, Docker/Podman e imagens de sandbox são seus. O que
-faltar aparece como aviso claro, com o comando sugerido para copiar.
+faltar aparece como aviso claro, com o comando sugerido para copiar. Os dados ficam em `~/.config/Alfred`.
+
+Opcional, para aproveitar tudo:
+
+```bash
+# Claude CLI e/ou Codex CLI já instalados e com login (o Alfred usa os seus)
+ollama pull qwen2.5:7b            # um modelo local: fallback, "Só local" e classificador de recusa
+ollama pull nomic-embed-text      # embeddings para o RAG (busca por significado)
+docker pull python:3.12-slim      # imagem do sandbox (modo Protegido ou sandbox ligado)
+```
 
 ## Primeiro uso
 
@@ -155,7 +172,27 @@ decisão volta para você. Dá para pausar, intervir com orientação e retomar 
 Detalhes em [`docs/arquitetura.md`](docs/arquitetura.md); decisões em
 [`docs/decisoes-execucao.md`](docs/decisoes-execucao.md).
 
-## Compilar
+## Executar localmente (a partir do código)
+
+Pré-requisitos: `git`, Python 3.10+ (3.12 recomendado; o backend só usa a biblioteca padrão) e Node.js 22 com `npm`.
+
+```bash
+git clone https://github.com/guilherme8787/Alfred.git
+cd Alfred/app
+npm ci                 # dependências do app (lockfile)
+npm start              # compila main, preload e interface e abre o Alfred (o backend roda com o seu python3)
+```
+
+Em desenvolvimento o app usa o `python3` do sistema para o serviço local (`backend/alfred.py`); o perfil fica em
+`~/.config/Alfred`, como no app instalado. Para gerar os pacotes iguais aos da release:
+
+```bash
+cd app
+npm run dist           # interface + sidecar PyInstaller + AppImage e .deb em app/release/
+./test/t11.sh          # o smoke T11 nos pacotes extraídos, com PATH vazio (sem Python do sistema)
+```
+
+## Testes
 
 ```bash
 # backend e harness (só biblioteca padrão)
@@ -167,8 +204,7 @@ cd app
 npm ci
 npm run typecheck && npm run build
 npm run smoke       # T10: smoke do Electron com CLIs e Ollama falsos
-npm run icones      # regenera os ícones a partir de docs/logo.svg (sem redesenho)
-npm run dist        # renderer + sidecar PyInstaller + AppImage e .deb em app/release/
+npm run icones      # regenera os ícones (e a silhueta da bandeja) a partir de docs/logo.svg
 ```
 
 Estrutura: `app/` (Electron), `backend/` (API local, projetos, contexto, agente, skills, RAG,
