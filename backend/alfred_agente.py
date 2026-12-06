@@ -269,12 +269,19 @@ class Agente:
         return destino if sub == "." else os.path.join(destino, sub)
 
     def raiz_de_trabalho(self, conv):
-        """Onde ler/rodar: a worktree (se existir) ou o diretório principal."""
+        """Onde ler/rodar: a worktree (se existir); no Protegido, o diretório principal; no Livre/Equilibrado, a
+        pasta da conversa (que pode não ser diretório alvo, como a pasta pessoal)."""
         if conv["modo"] == "worktree":
             wt = self.worktree(conv, criar=False)
             if wt:
                 return wt
+        if self.regime(conv) != "protegido":
+            return self.pasta(conv)
         return self.principal(conv)["caminho"]
+
+    def _globs(self, conv):
+        p = next((d for d in conv["diretorios"] if d["papel"] == "trabalho" and d.get("incluido", True)), None)
+        return p["globs"] if p else ["**/*"]
 
     # --------------------------------------------------------- sandbox
     def arquivos_para_sandbox(self, raiz, globs):
@@ -670,11 +677,12 @@ class Agente:
     # -------------------------------------------------------------- passos
     def _passo_ler(self, conv, t, p):
         raiz = self.raiz_de_trabalho(conv)
-        globs = self.principal(conv)["globs"]
+        globs = self._globs(conv)
         lidos, recusados = [], []
         for rel in (p["args"].get("arquivos") or [])[:20]:
             rel = str(rel).lstrip("./") if isinstance(rel, str) else ""
-            if not rel or rel.startswith("/") or ".." in rel.split("/") or not fontes.casa_globs(rel, globs):
+            if not rel or rel.startswith("/") or ".." in rel.split("/") or not fontes.casa_globs(rel, globs) \
+                    or any(pr and fontes.dentro(pr, os.path.join(raiz, rel)) for pr in self.e.proibidos):
                 recusados.append(rel)
                 continue
             texto = fontes.ler_texto(raiz, rel)

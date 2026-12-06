@@ -78,6 +78,9 @@ class TS1PrimeiraMensagem(BaseS):
         self.claude.queue({"kind": "ok", "text": "Olá! O que vamos fazer?"})
         t = self.turno(c["id"], "oi, o que você faz?", "ts1-1")  # nenhuma configuração, projeto ou pasta antes
         self.assertEqual((t["estado"], t["tipo"], t["resposta"]), ("concluido", "consulta", "Olá! O que vamos fazer?"))
+        stdin = self.claude.calls()[-1]["stdin"]
+        self.assertIn("Pasta de trabalho da conversa:", stdin)  # o primeiro nível da pasta pessoal vai junto
+        self.assertNotIn(".config/Alfred", stdin)
         self.assertEqual(self.pedir("GET", "/v1/conversas/inicial")[0], 404)  # só POST
         st, c2, _ = self.pedir("POST", "/v1/conversas/inicial", {})  # a usada não é reaproveitada
         self.assertNotEqual(c2["id"], c["id"])
@@ -152,6 +155,29 @@ class TS2Livre(BaseS):
         self.assertEqual(st, 200, r)
         amb = json.loads((repo / "amb.json").read_text())
         self.assertEqual([k for k in amb if k.startswith(("ALFRED_", "HARNESS_"))], [])
+
+    def test_pasta_sem_diretorio_principal_le_escreve_e_roda(self):
+        # Como a conversa que nasce na pasta pessoal (que não vira diretório alvo): sem principal, o Livre
+        # trabalha na pasta da conversa — ler, escrever e rodar —, e nunca toca os dados do Alfred.
+        self.sobe()
+        repo = repo_calc(self.dados)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"pasta": str(repo)})
+        st, d, _ = self.pedir("PUT", f"/v1/conversas/{c['id']}/diretorios", {"diretorios": []})
+        c = self.pedir("GET", f"/v1/conversas/{c['id']}")[1]
+        self.assertEqual((c["diretorios"], c["pasta_efetiva"]), ([], str(repo)))
+        self.claude.queue(plano({"tipo": "ler", "descricao": "ler util", "args": {"arquivos": ["src/util.py"]}},
+                                {"tipo": "escrever", "descricao": "multiplica", "args": {"arquivos": ["src/util.py"]}},
+                                {"tipo": "comando", "descricao": "testes", "args": {
+                                    "comando": [sys.executable, "-m", "unittest", "-q", "test_util"]}}), ESCRITA)
+        t = self.turno(c["id"], PEDIDO, "sp-1")
+        self.assertEqual(t["estado"], "concluido", t)
+        self.assertIn("src/util.py", t["trabalho"]["arquivos_lidos"])
+        self.assertEqual((repo / "src" / "util.py").read_text(), UTIL_DEPOIS)
+        self.assertEqual(t["trabalho"]["terminal"][0]["exit"], 0)
+        dados_alfred = Path(self.db).parent
+        self.claude.queue(plano({"tipo": "ler", "descricao": "ler banco", "args": {"arquivos": [str(dados_alfred / "alfred.db")]}}))
+        t2 = self.turno(c["id"], "leia o banco do alfred", "sp-2")
+        self.assertNotIn("alfred.db", " ".join(t2["trabalho"].get("arquivos_lidos", [])))
 
     def test_destrutivo_fora_da_pasta_pede_uma_confirmacao(self):
         self.sobe()

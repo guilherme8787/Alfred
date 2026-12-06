@@ -292,6 +292,10 @@ class Executor:
             if extras:
                 self.e.atualizar_trabalho(t["id"], skills=[{"id": i["ref"], "titulo": i["titulo"],
                                                             "sha256": i["fonte"]["sha256"][:12]} for i in extras])
+        conv = self.e.conversa(t["conversa_id"])
+        listagem = listagem_da_pasta(conv, self.e.proibidos)
+        if listagem:
+            extras = [listagem, *extras]
         pacote = self.e.montar_contexto(t["conversa_id"], t["pedido"], turno_id=t["id"], anexos=anexos,
                                         recuperar=self.recuperador(), extras=extras)
         snap = self.e.fixar_snapshot(pacote, t["request_id"], t["id"])
@@ -478,6 +482,37 @@ class Executor:
                        fonte={"turno_id": tid, "turno": t["n"], "papel": "usuario", "choice_id": t["choice_id"]},
                        conversa_id=None if conv["projeto_id"] else cid)
         return self.e.turno(filho["id"]) if filho is not None and acao_h == "consult_other" else self.e.turno(tid)
+
+
+MAX_LISTAGEM = 120
+
+
+def listagem_da_pasta(conv, proibidos=()):
+    """Conversa sem diretório alvo principal (ex.: a pasta pessoal, que não é indexada): o primeiro nível da
+    pasta entra no contexto, para "explique o que tem nesta pasta" ter base real. Sem arquivos de segredo e
+    sem os dados do Alfred; nada é lido além dos nomes."""
+    import alfred_fontes as fontes
+    if any(d["papel"] == "trabalho" and d.get("incluido", True) for d in conv.get("diretorios") or []):
+        return None
+    pasta = conv.get("pasta")
+    if not pasta or not os.path.isdir(pasta):
+        return None
+    try:
+        nomes = sorted(os.listdir(pasta), key=lambda n: (not os.path.isdir(os.path.join(pasta, n)), n.lower()))
+    except OSError:
+        return None
+    itens = []
+    for n in nomes:
+        cam = os.path.join(pasta, n)
+        if fontes.eh_segredo(n) or any(pr and fontes.dentro(pr, cam) for pr in proibidos):
+            continue
+        itens.append(n + ("/" if os.path.isdir(cam) else ""))
+    corte = len(itens) > MAX_LISTAGEM
+    texto = (f"Pasta de trabalho da conversa: {pasta}\nPrimeiro nível ({len(itens)} item(ns)"
+             f"{', mostrando ' + str(MAX_LISTAGEM) if corte else ''}; pastas terminam em /):\n"
+             + "\n".join(itens[:MAX_LISTAGEM]))
+    return {"tipo": "pasta", "ref": pasta, "titulo": f"pasta {os.path.basename(pasta) or pasta}", "texto": texto,
+            "fonte": {"pasta": pasta, "itens": len(itens), "nivel": 1}}
 
 
 def tipo_de_recusa(res, ucr):
