@@ -96,3 +96,18 @@ Isolamento: memória, índice, catálogo e busca de contexto filtram pelo **esco
 principal no Protegido, ou direto na pasta (Livre/Equilibrado) fora de `.git`, dos dados do Alfred e de
 arquivos de segredo; sandbox recebe só a cópia do diretório principal (ou da worktree), sem segredos e
 sem rede.
+
+## Listagem da pasta enviada ao modelo (conversa sem diretório alvo)
+
+Quando a conversa não tem diretório alvo principal (o caso da pasta pessoal), o contexto leva **só os nomes** do
+primeiro nível da pasta (até 120; nada é lido nem indexado). Ficam de fora, e o turno conta quantos:
+
+- **Nomes de segredo** (`alfred_fontes.RE_SEGREDO_NOME`, os mesmos que nunca são lidos nem indexados): `.env` e
+  `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, `*.keystore`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` (e
+  os `.pub`), `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `credentials` e `credentials.*`, `secret.*`/`secrets.*`,
+  `token.bin`.
+- **Dados do próprio Alfred**: a pasta do banco, a de configuração e a de estado do harness — e qualquer pasta que as
+  contenha (por exemplo `~/.config`).
+- O que passar de 120 nomes.
+
+O trabalho do turno mostra "N nome(s) enviados ao modelo, M fora" com o motivo de cada exclusão.

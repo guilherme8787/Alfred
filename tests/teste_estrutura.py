@@ -81,6 +81,21 @@ class Estrutura(unittest.TestCase):
         self.assertEqual(pkg["build"]["extraResources"][0]["to"], "sidecar/alfred-sidecar")
 
 
+    def test_bandeja_e_silhueta_branca_do_logo(self):
+        """2.2.0 (pedido do operador): o ícone da bandeja é só a silhueta branca do ícone atual."""
+        import hashlib
+        with open(os.path.join(RAIZ, "docs", "logo.svg"), "rb") as f:
+            h = hashlib.sha256(f.read()).hexdigest()
+        man = json.loads(ler("app/build/bandeja/manifesto.json"))
+        self.assertEqual(man["sha256_origem"], h, "silhueta desatualizada: rode npm run icones")
+        self.assertEqual(sorted(i["tamanho"] for i in man["icones"]), [16, 22, 24, 32, 44, 48])
+        sil = ler("app/build/bandeja/bandeja.svg")
+        self.assertNotIn("url(#fundo)", sil)                                  # sem o fundo escuro
+        cores = set(re.findall(r'(?:fill|stroke)="(#[0-9A-Fa-f]{3,6})"', sil))
+        self.assertTrue(cores <= {"#FFFFFF", "#FFF", "#000"}, cores)          # só branco (e o preto da máscara)
+        self.assertIn('mask="url(#recorte)"', sil)                           # o prompt >_ vazado
+        self.assertIn("bandeja", ler("app/electron/main.ts"))
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -2,8 +2,10 @@
 # Ollama e as APIs dos testes são falsos; os E2E reais são opt-in e não rodam aqui.
 name: ci-offline
 on:
+  # Todo push no main roda, inclusive commit só de documentação (o teste de estrutura lê README, LICENSE e NOTICE).
+  # Ramos de trabalho não rodam no push; PR roda quando código, testes ou o próprio CI mudam; disparo manual também.
   push:
-    paths: ["harness/**", "backend/**", "tests/**", ".github/workflows/**", "app/**"]
+    branches: [main]
   pull_request:
     paths: ["harness/**", "backend/**", "tests/**", ".github/workflows/**", "app/**"]
   workflow_dispatch:

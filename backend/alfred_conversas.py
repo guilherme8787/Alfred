@@ -299,6 +299,9 @@ class Executor:
         listagem = listagem_da_pasta(conv, self.e.proibidos)
         if listagem:
             extras = [listagem, *extras]
+            f = listagem["fonte"]
+            self.e.atualizar_trabalho(t["id"], pasta_listada={"pasta": f["pasta"], "enviados": f["enviados"],
+                                                              "fora": sum(f["fora"].values()), "motivos": f["fora"]})
         pacote = self.e.montar_contexto(t["conversa_id"], t["pedido"], turno_id=t["id"], anexos=anexos,
                                         recuperar=self.recuperador(), extras=extras)
         snap = self.e.fixar_snapshot(pacote, t["request_id"], t["id"])
@@ -504,10 +507,14 @@ def listagem_da_pasta(conv, proibidos=()):
         nomes = sorted(os.listdir(pasta), key=lambda n: (not os.path.isdir(os.path.join(pasta, n)), n.lower()))
     except OSError:
         return None
-    itens = []
+    itens, segredos, do_alfred = [], 0, 0
     for n in nomes:
         cam = os.path.join(pasta, n)
-        if fontes.eh_segredo(n) or any(pr and fontes.dentro(pr, cam) for pr in proibidos):
+        if fontes.eh_segredo(n):
+            segredos += 1
+            continue
+        if any(pr and (fontes.dentro(pr, cam) or fontes.dentro(cam, pr)) for pr in proibidos):
+            do_alfred += 1  # a pasta de dados do Alfred e qualquer pasta que a contenha (ex.: ~/.config)
             continue
         itens.append(n + ("/" if os.path.isdir(cam) else ""))
     corte = len(itens) > MAX_LISTAGEM
@@ -515,7 +522,9 @@ def listagem_da_pasta(conv, proibidos=()):
              f"{', mostrando ' + str(MAX_LISTAGEM) if corte else ''}; pastas terminam em /):\n"
              + "\n".join(itens[:MAX_LISTAGEM]))
     return {"tipo": "pasta", "ref": pasta, "titulo": f"pasta {os.path.basename(pasta) or pasta}", "texto": texto,
-            "fonte": {"pasta": pasta, "itens": len(itens), "nivel": 1}}
+            "fonte": {"pasta": pasta, "itens": len(itens), "nivel": 1, "enviados": min(len(itens), MAX_LISTAGEM),
+                      "fora": {"segredo": segredos, "dados_do_alfred": do_alfred,
+                               "acima_do_limite": max(0, len(itens) - MAX_LISTAGEM)}}}
 
 
 def tipo_de_recusa(res, ucr):

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="66 76 380 380" width="380" height="380">
+  <defs><mask id="recorte"><rect x="0" y="0" width="512" height="512" fill="#FFF"/><path d="M214 230 L262 262 L214 294" fill="none" stroke="#000" stroke-width="20"
+        stroke-linecap="round" stroke-linejoin="round"/><rect x="276" y="282" width="56" height="18" rx="9" fill="#000"/></mask></defs>
+  <g mask="url(#recorte)"><rect x="244" y="118" width="24" height="26" rx="6" fill="#FFFFFF"/><circle cx="256" cy="112" r="20" fill="#FFFFFF"/><path d="M110 330 C110 222 176 146 256 146 C336 146 402 222 402 330 Z" fill="#FFFFFF"/><rect x="82" y="326" width="348" height="30" rx="15" fill="#FFFFFF"/><path d="M256 412 L176 376 C164 371 156 378 156 390 L156 434 C156 446 164 453 176 448 Z" fill="#FFFFFF"/><path d="M256 412 L336 376 C348 371 356 378 356 390 L356 434 C356 446 348 453 336 448 Z" fill="#FFFFFF"/><rect x="236" y="390" width="40" height="44" rx="12" fill="#FFFFFF"/></g>
+</svg>

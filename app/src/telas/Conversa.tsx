@@ -73,6 +73,8 @@ function Trabalho({ t }: { t: any }) {
       <summary>{t.estado === "executando" ? <><span className="girando" /> Trabalhando…</> : linhaTrabalho(t)}</summary>
       <div className="evid">
         {w.contexto && <div>Contexto: {w.contexto.itens} item(ns), {w.contexto.omitidos} omitido(s), {w.contexto.tokens}/{w.contexto.orcamento} tokens · busca {w.contexto.busca ?? "fts5"}</div>}
+        {w.pasta_listada && <div data-testid={`pasta-listada-${t.n}`}>Pasta: {w.pasta_listada.enviados} nome(s) enviados ao modelo, {w.pasta_listada.fora} fora
+          {w.pasta_listada.fora > 0 && ` (${w.pasta_listada.motivos.segredo} de segredo, ${w.pasta_listada.motivos.dados_do_alfred} dados do Alfred, ${w.pasta_listada.motivos.acima_do_limite} acima de 120)`} · só nomes, nada é lido</div>}
         {(w.arquivos_lidos ?? []).length > 0 && <div>Arquivos lidos: {(w.arquivos_lidos ?? []).map((a: string) => <span key={a} className="chip">{a}</span>)}</div>}
         {(w.arquivos_editados ?? []).length > 0 && <div>Editados: {(w.arquivos_editados ?? []).map((a: string) => <span key={a} className="chip">{a}</span>)}</div>}
         {(w.terminal ?? []).map((x: any, i: number) => (
