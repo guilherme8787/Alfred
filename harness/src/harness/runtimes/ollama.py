@@ -25,6 +25,21 @@ def is_remote_model(model_id: str) -> bool:
     eles é envio externo, mesmo com o endpoint em loopback."""
     tag = (model_id or "").lower().rsplit(":", 1)
     return (len(tag) == 2 and (tag[1] == "cloud" or tag[1].endswith("-cloud"))) or tag[0].endswith("-cloud")
+
+
+EMBEDDING_FAMILIES = ("bert", "nomic-bert", "jina-bert", "xlm-roberta", "bge", "e5")
+
+
+def is_embedding_model(model_id: str, details: Optional[Mapping[str, Any]] = None) -> bool:
+    """Modelo de embedding (não conversa): nome com "embed" ou família de codificador (bert & cia.).
+    Nunca entra como modelo de conversa (2.3.1)."""
+    if "embed" in (model_id or "").lower():
+        return True
+    det = details if isinstance(details, Mapping) else {}
+    fams = [det.get("family")] + list(det.get("families") or [] if isinstance(det.get("families"), list) else [])
+    return any(isinstance(f, str) and f.lower() in EMBEDDING_FAMILIES for f in fams)
+
+
 MAX_LIST_BYTES = 4 * 1024 * 1024
 
 
@@ -121,6 +136,8 @@ class OllamaAdapter:
             if not isinstance(name, str) or not name or (allow and name not in allow):
                 continue
             details = m.get("details") if isinstance(m.get("details"), Mapping) else {}
+            if is_embedding_model(name, details):
+                continue  # embedding não gera texto: nunca é modelo de conversa
             quant = details.get("quantization_level")
             out.append(ModelDescriptor(RUNTIME_ID, self.endpoint.endpoint_id, name, (),
                                        None, quant if isinstance(quant, str) and quant else None, None))

@@ -13,6 +13,7 @@ import time
 import urllib.parse
 
 import alfred_atalhos
+import alfred_avisos
 import alfred_projetos as ap
 from alfred_projetos import Erro
 
@@ -808,7 +809,12 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
             if metodo == "PUT":
                 return {"object": "list", "data": cat.fixar_conversa(cid, _corpo(h).get("fixadas"))}
         if sub == "supervisao" and len(p) == 3 and metodo == "POST":
-            sup, novo = h.ponte.supervisora.criar(cid, _corpo(h))
+            try:
+                sup, novo = h.ponte.supervisora.criar(cid, _corpo(h))
+            except Erro as err:
+                if err.tipo == "supervisao_invalida" or str(err.tipo).startswith("local_"):
+                    raise Erro(err.codigo, alfred_avisos.aviso(err.msg)["texto"], err.tipo)
+                raise
             if novo:
                 ex.despachar(e.turno(sup["turno_id"]))
             return (202 if novo else 200), {**sup, "novo": novo}
@@ -832,18 +838,35 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                     doc.pop("pai", None)
                     conv = e.conversa(cid)
                     texto = doc.get("texto") if isinstance(doc.get("texto"), str) else ""
-                    if (conv["supervisora"].get("ligada") and doc.get("tipo") != "consulta" and texto.strip()
-                            and not texto.lstrip().startswith("/") and not alfred_atalhos.interpretar(texto)):
-                        # Supervisora ligada na conversa: o pedido é delegado com critérios padrão e o juiz escolhido.
-                        sup, novo = h.ponte.supervisora.criar(cid, {
-                            "command_id": doc.get("command_id"), "objetivo": texto, "criterios": CRITERIOS_PADRAO,
-                            "trabalhador": doc.get("destino") or conv["destino"],
-                            "juiz": conv["supervisora"].get("juiz") or "auto"})
-                        if novo:
-                            ex.despachar(e.turno(sup["turno_id"]))
-                        return (202 if novo else 200), {**e.turno(sup["turno_id"]), "novo": novo}
+                    comum = (doc.get("tipo") != "consulta" and texto.strip() and not texto.lstrip().startswith("/")
+                             and not alfred_atalhos.interpretar(texto))
+                    oferta = False
+                    if conv["supervisora"].get("ligada") and comum:
+                        if alfred_atalhos.e_tarefa(texto):
+                            # Supervisora ligada + tarefa delegável: delegada com critérios padrão e o juiz escolhido.
+                            try:
+                                sup, novo = h.ponte.supervisora.criar(cid, {
+                                    "command_id": doc.get("command_id"), "objetivo": texto,
+                                    "criterios": CRITERIOS_PADRAO, "trabalhador": doc.get("destino") or conv["destino"],
+                                    "juiz": conv["supervisora"].get("juiz") or "auto"})
+                            except Erro as err:
+                                if err.tipo != "supervisao_invalida" and not str(err.tipo).startswith("local_"):
+                                    raise
+                                # 2.3.1: configuração inválida detectada antes da 1ª chamada: a supervisão nem
+                                # começa; o turno explica (em português) e oferece as saídas.
+                                t, novo = e.criar_turno(cid, {**doc, "tipo": "supervisao"})
+                                if novo:
+                                    e.concluir_turno(t["id"], estado="falhou", erro=err.msg,
+                                                     trabalho={"supervisao_previa": True})
+                                return (202 if novo else 200), {**e.turno(t["id"]), "novo": novo}
+                            if novo:
+                                ex.despachar(e.turno(sup["turno_id"]))
+                            return (202 if novo else 200), {**e.turno(sup["turno_id"]), "novo": novo}
+                        oferta = True  # 2.3.1: na dúvida responde direto e oferece delegar
                     t, novo = e.criar_turno(cid, doc)
                     if novo:
+                        if oferta:
+                            e.atualizar_trabalho(t["id"], oferta_delegar=True)
                         if anexos:
                             e.atualizar_trabalho(t["id"], anexos=list(anexos))
                         ex.despachar(t, anexos)

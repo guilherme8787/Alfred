@@ -5,6 +5,8 @@
 #   sequestrar um pedido de verdade; o resultado é o mesmo comando /, com o mesmo registro.
 # * parece_acao(texto): o pedido pede para MEXER em algo (criar/editar/rodar)? No Livre isso vira turno
 #   de agente; perguntas e textos viram consulta. Heurística local, determinística, sem modelo.
+# * e_pergunta(texto) / e_tarefa(texto) (2.3.1): pergunta e conversa comum são respondidas direto; só tarefa
+#   delegável (produzir, corrigir, revisar) vai para a supervisora ou o agente. Na dúvida, é conversa.
 # * comando_destrutivo / comando_de_consulta: proteção contra acidente (Livre) e "comandos de consulta
 #   automáticos" (Equilibrado).
 import os
@@ -98,6 +100,35 @@ _ACAO = re.compile(
 def parece_acao(texto):
     """True se o pedido é para agir na pasta (criar, editar, rodar...), não só responder."""
     return bool(isinstance(texto, str) and _ACAO.match(texto.strip()))
+
+
+_PERGUNTA = re.compile(
+    r"^\s*(?:e\s+|mas\s+|ent[aã]o,?\s+)?(?:por\s*qu[eê]|porque|pq|o\s+que|oque|o\s+q|que\s|qual|quais|quem|quando|onde|aonde|"
+    r"como|quant[oa]s?|ser[aá]\s+que|[eé]\s+verdade|existe|h[aá]\s|tem\s+como|d[aá]\s+pra|voc[eê]\s+(?:sabe|acha|conhece|"
+    r"lembra|gosta)|me\s+(?:explica|explique|conta|conte|diz|diga|fala|fale|ajuda\s+a\s+entender)|explique|explica|conte|"
+    r"defina|o\s+significado|significado|diferen[cç]a\s+entre|oi|ol[aá]|bom\s+dia|boa\s+tarde|boa\s+noite|obrigad[oa]|valeu|"
+    r"tudo\s+bem|what|why|how|who|when|where|which|is\s|are\s|do\s|does\s|tell\s+me|explain|hi|hello)\b", _I)
+_DELEGAVEL = re.compile(
+    r"^\s*(?:(?:por favor|pfv|pf)[,\s]+)?(?:(?:voc[eê]\s+)?(?:pode|poderia|consegue)\s+|(?:please|can you|could you)\s+)?"
+    r"(?:escrev[ae]r?|redij[ae]|redigir|elabor[ea]r?|produz(?:a|ir)?|ger[ea]r?|fa[cç]a|fazer|prepar[ea]r?|revis[ea]r?|"
+    r"analis[ea]r?|avali[ea]r?|traduz(?:a|ir)?|resum[ae]r?|planej[ea]r?|list[ea]r?|compar[ea]r?|document[ea]r?|"
+    r"write|draft|produce|generate|prepare|review|analy[sz]e|translate|summari[sz]e|plan|document)\b", _I)
+
+
+def e_pergunta(texto):
+    """True se é pergunta ou conversa comum ("Por que o céu é azul?", "me conta uma piada", "oi"): resposta
+    direta, nunca tarefa delegada. Pedido de ação em forma de pergunta ("pode criar X?") não conta."""
+    if not isinstance(texto, str) or not texto.strip():
+        return False
+    t = texto.strip()
+    return bool(_PERGUNTA.match(t)) or (t.endswith("?") and not parece_acao(t) and not _DELEGAVEL.match(t))
+
+
+def e_tarefa(texto):
+    """True só para tarefa delegável clara (produzir, corrigir, revisar, rodar algo). Na dúvida, False."""
+    if not isinstance(texto, str) or not texto.strip() or e_pergunta(texto):
+        return False
+    return parece_acao(texto) or bool(_DELEGAVEL.match(texto.strip()))
 
 
 # ------------------------------------------------------------------- comandos no computador da pessoa

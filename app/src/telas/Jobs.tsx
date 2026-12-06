@@ -13,7 +13,7 @@ export default function Jobs() {
   useEffect(() => {
     const q = [projeto && `projeto=${encodeURIComponent(projeto)}`, estado && `estado=${estado}`].filter(Boolean).join("&");
     api.get(`/v1/turnos${q ? `?${q}` : ""}`).then((r) => setTurnos(r.data ?? [])).catch(() => setTurnos([]));
-  }, [projeto, estado, eventos.length]);
+  }, [projeto, estado, eventos.at(-1)?.em]);
   async function abrir(j: any) {
     if (j.request_id) {
       try {

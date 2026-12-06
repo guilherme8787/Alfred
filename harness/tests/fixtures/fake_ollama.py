@@ -9,6 +9,8 @@ from typing import List
 class FakeOllama:
     def __init__(self, models=("qwen2.5:7b",)) -> None:
         self.models = list(models)
+        self.sizes = {}     # nome → bytes (2.3.1: só aparece no /api/tags quando o teste define)
+        self.fora = False   # True: responde 503 em tudo (Ollama "parado")
         self.queue: List[dict] = []
         self.requests: List[dict] = []
         self.lock = threading.Lock()
@@ -30,10 +32,15 @@ class FakeOllama:
                     pass
 
             def do_GET(self):
-                self._send(200, {"models": [{"name": m, "details": {"quantization_level": "Q4_K_M"}}
+                if outer.fora:
+                    return self._send(503, {"error": "parado"})
+                self._send(200, {"models": [{"name": m, "details": {"quantization_level": "Q4_K_M"},
+                                             **({"size": outer.sizes[m]} if m in outer.sizes else {})}
                                             for m in outer.models]})
 
             def do_POST(self):
+                if outer.fora:
+                    return self._send(503, {"error": "parado"})
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 with outer.lock:
                     outer.requests.append({"path": self.path, "body": body})

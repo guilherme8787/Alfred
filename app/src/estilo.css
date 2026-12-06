@@ -267,3 +267,10 @@ details summary { cursor: pointer; color: var(--fraco); margin: 6px 0; }
 .seletor-modelo { display: inline-flex; gap: 4px; align-items: center; }
 .seletor-modelo input { width: 150px; }
 .seletor-modelo.compacto select { border-radius: 999px; padding: 4px 10px; font-size: 12.5px; border-color: var(--borda); background: var(--painel); max-width: 170px; }
+/* 2.3.1: falha em linguagem de gente */
+.aviso-falha { border-radius: var(--raio-p); padding: 10px 12px; margin: 8px 0; border: 1px solid var(--borda-forte); background: var(--painel); border-left: 4px solid var(--aviso); display: grid; gap: 8px; }
+.aviso-falha .linha { display: flex; flex-wrap: wrap; gap: 6px; }
+.aviso-comando { display: flex; gap: 8px; align-items: center; }
+.aviso-comando code { background: var(--fundo); padding: 3px 8px; border-radius: 6px; border: 1px solid var(--borda); }
+.detalhe-tecnico { display: block; white-space: pre-wrap; word-break: break-word; font-size: 12px; margin-top: 4px; }
+.corpo > .linha { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

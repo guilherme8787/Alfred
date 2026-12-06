@@ -190,10 +190,11 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
               </> : <div className="nota">O RAG é por projeto. <button className="link" onClick={() => turno("/projeto")}>Transformar esta conversa em projeto</button></div>}
             </Secao>
             <Secao titulo="IA supervisora" id="op-supervisora">
-              <Interruptor ligado={!!sv.ligada} mudar={(v) => conversa({ supervisora: { ...sv, ligada: v } })} rotulo="Delegar e conferir cada pedido com um juiz" testid="op-supervisora" />
+              <Interruptor ligado={!!sv.ligada} mudar={(v) => conversa({ supervisora: { ...sv, ligada: v } })} rotulo="Delegar e conferir tarefas (produzir, corrigir, revisar) com um juiz" testid="op-supervisora" />
+              <div className="nota">Perguntas e conversa comum são respondidas direto, mesmo com a supervisora ligada.{conv.destino === "local" ? " Em Só local, trabalhador e juiz são locais." : ""}</div>
               <label>Juiz
                 <select value={sv.juiz ?? "auto"} onChange={(e) => conversa({ supervisora: { ...sv, juiz: e.target.value } })} data-testid="op-juiz">
-                  {Object.entries(MODELOS).map(([k, v]) => <option key={k} value={k} disabled={privado && (k === "claude" || k === "codex")}>{v}</option>)}
+                  {Object.entries(MODELOS).map(([k, v]) => <option key={k} value={k} disabled={(privado || conv.destino === "local") && (k === "claude" || k === "codex")}>{v}</option>)}
                 </select></label>
             </Secao>
           </>}

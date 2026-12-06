@@ -181,7 +181,7 @@ export default function Decisoes() {
   useEffect(() => { if (params.choice) setAberta(params.choice); }, [params.choice]);
   useEffect(() => {
     api.get("/v1/turnos?estado=aguardando_decisao").then((r) => setDaConversa(Object.fromEntries((r.data ?? []).filter((t: any) => t.choice_id).map((t: any) => [t.choice_id, t.conversa_id])))).catch(() => null);
-  }, [decisoes.length, eventos.length]);
+  }, [decisoes.length, eventos.at(-1)?.em]);
   return (
     <Pagina titulo="Caixa de decisões" sub="Recusas aguardando sua escolha, aprovações do agente e aumento de teto. Decisões pendentes não expiram; as de conversas também aparecem inline.">
       <Aprovacoes />

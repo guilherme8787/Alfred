@@ -104,8 +104,10 @@ try {
   await esperar(async () => (await conv()).skills_ligadas === false, 5000);
   await win.getByTestId("op-supervisora").click();
   await esperar(async () => (await conv()).supervisora.ligada === true, 5000);
-  await win.getByTestId("op-juiz").selectOption("codex");
-  await esperar(async () => (await conv()).supervisora.juiz === "codex", 5000);
+  // 2.3.1: em Só local o juiz externo fica desabilitado (trabalhador e juiz locais)
+  if (!(await win.getByTestId("op-juiz").locator("option[value=codex]").isDisabled())) throw new Error("juiz Codex habilitado em Só local");
+  await win.getByTestId("op-juiz").selectOption("local");
+  await esperar(async () => (await conv()).supervisora.juiz === "local", 5000);
   await win.getByTestId("sec-rag").getByText("Transformar").waitFor();
   // N3: classificador de recusa ligado por padrão com o modelo local (sem harness.json); um toque desliga
   await esperar(async () => (await win.getByTestId("op-classificador-estado").innerText()).includes("Ligado com o modelo local qwen2.5:7b"), 10000)
@@ -144,6 +146,42 @@ try {
   if (ultChamada.argv[ultChamada.argv.indexOf("--model") + 1] !== "sonnet") throw new Error("--model não saiu: " + ultChamada.argv.join(" "));
   await ponte("pedir", "PUT", `/v1/conversas/${conv1.id}`, { destino: "auto", modelos: { claude: null, local: null } });
   ok("2.3.0: modelo Claude 'sonnet' escolhido no composer saiu na chamada (--model) e aparece no topo");
+
+  // 3c. 2.3.1: pergunta simples é conversa — supervisora ligada (juiz Codex) em "Só local" não sequestra; sem
+  // modelo utilizável a conversa explica em português com o botão de trocar o destino (sem card de aprovação)
+  // conversa própria (o orçamento de chamadas por conversa da conversa principal fica para os passos seguintes)
+  const idsAntes = new Set((await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data.map((c) => c.id));
+  await win.getByTestId("nova-conversa").click();
+  const cid2 = await esperar(async () => (await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data.map((c) => c.id).find((id) => !idsAntes.has(id)), 10000);
+  await win.getByTestId("boas-vindas").waitFor({ timeout: 10000 });
+  const conv2 = async () => (await ponte("pedir", "GET", `/v1/conversas/${cid2}`)).corpo;
+  await ponte("pedir", "PUT", `/v1/conversas/${cid2}`, { destino: "local", supervisora: { ligada: true, juiz: "codex" } });
+  if ((await conv2()).supervisora.juiz !== "local") throw new Error("juiz externo não foi corrigido para local");
+  const antesCeu = chamadasClaude();
+  let nT = (await conv2()).turnos.length;
+  await win.getByTestId("composer-texto").fill("Por que o céu é azul?");
+  await win.getByTestId("composer-enviar").click();
+  await win.getByTestId(`resposta-${nT + 1}`).waitFor({ timeout: 30000 });
+  const tCeu = (await conv2()).turnos.at(-1);
+  if (tCeu.tipo !== "consulta" || tCeu.estado !== "concluido" || tCeu.trabalho.fonte !== "local_subagent")
+    throw new Error("pergunta simples não respondeu direto pelo local: " + JSON.stringify(tCeu));
+  if (await win.getByTestId("supervisao").count()) throw new Error("bloco de supervisão apareceu na pergunta simples");
+  if (await win.locator("[data-testid^=aprovacao-]").count()) throw new Error("card de aprovação sem entrega");
+  if (chamadasClaude() !== antesCeu) throw new Error("Só local chamou o Claude");
+  await win.getByTestId(`delegar-${nT + 1}`).waitFor({ timeout: 5000 });
+  await ponte("pedir", "PUT", `/v1/conversas/${cid2}`, { supervisora: { ligada: false, juiz: "auto" }, modelos: { local: "sumiu:7b" } });
+  nT = (await conv2()).turnos.length;
+  await win.getByTestId("composer-texto").fill("Por que o céu é azul?");
+  await win.getByTestId("composer-enviar").click();
+  await win.getByTestId(`aviso-${nT + 1}`).waitFor({ timeout: 30000 });
+  const textoAviso = await win.getByTestId(`aviso-${nT + 1}`).innerText();
+  if (/unavailable:|setup_required|frontier/.test(textoAviso.split("Detalhes técnicos")[0])) throw new Error("erro cru na conversa: " + textoAviso);
+  await win.getByTestId(`saida-destino_auto-${nT + 1}`).click();
+  await esperar(async () => (await conv2()).destino === "auto", 5000);
+  await ponte("pedir", "PUT", `/v1/conversas/${cid2}`, { modelos: { local: null } });
+  await win.getByTestId(`conv-${conv1.id}`).click();
+  await esperar(async () => (await win.getByTestId("conversa").innerText()).includes("respondi com sonnet"), 10000);
+  ok("2.3.1: 'Por que o céu é azul?' em Só local com supervisora ligada respondeu direto pelo local (sem supervisão, aprovação ou chamada externa); modelo ausente explicado em português com botão que trocou o destino");
 
   // 4. TS2 na interface: Livre edita direto na pasta, mostra o diff e desfaz
   const repo = path.join(tmp, "repo-exemplo");
