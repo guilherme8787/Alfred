@@ -11,7 +11,7 @@
   "scripts": {
     "build:main": "node build/build-main.mjs",
     "build:renderer": "vite build",
-    "build": "npm run build:main && npm run build:renderer",
+    "build": "npm run build:main && npm run build:renderer && node build/licencas.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "npm run build && electron .",
     "smoke": "node test/smoke.mjs",
@@ -64,6 +64,18 @@
         "filter": [
           "*.png"
         ]
+      },
+      {
+        "from": "../LICENSE",
+        "to": "LICENSE"
+      },
+      {
+        "from": "../NOTICE",
+        "to": "NOTICE"
+      },
+      {
+        "from": "build/licencas/THIRD_PARTY_LICENSES.txt",
+        "to": "THIRD_PARTY_LICENSES.txt"
       }
     ],
     "asar": true,
@@ -92,5 +104,6 @@
       }
     ]
   },
-  "desktopName": "alfred.desktop"
+  "desktopName": "alfred.desktop",
+  "license": "Apache-2.0"
 }

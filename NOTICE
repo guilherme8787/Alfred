@@ -1,0 +1,18 @@
+Alfred
+Copyright 2026 Guilherme
+
+Este produto é licenciado sob a Apache License, Version 2.0 (arquivo LICENSE).
+
+Os pacotes distribuídos (AppImage e .deb) incluem componentes de terceiros, cada um sob a sua própria licença,
+todas permissivas e compatíveis com a Apache-2.0:
+
+- Electron (MIT) e Chromium (BSD-3-Clause e outras; textos em LICENSE.electron.txt e LICENSES.chromium.html);
+- React, React DOM e scheduler (MIT), embutidos na interface;
+- electron-updater e dependências (MIT, ISC, BlueOak-1.0.0, Python-2.0);
+- runtime CPython 3.12 do serviço local (PSF-2.0) e as bibliotecas que ele carrega: OpenSSL 3 (Apache-2.0),
+  SQLite (domínio público), zlib (Zlib), bzip2 (bzip2-1.0.6), xz/liblzma (0BSD/domínio público), expat (MIT),
+  ncurses/libtinfo (X11);
+- bootloader do PyInstaller (GPL-2.0 com a exceção do bootloader, que permite distribuir o executável sob qualquer
+  licença).
+
+Os textos completos ficam em THIRD_PARTY_LICENSES.txt (gerado no build) ao lado deste arquivo nos pacotes.

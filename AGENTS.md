@@ -13,7 +13,7 @@ antes de alterar código.
 - `docs/` — só documentos do projeto atual.
 
 ## Regras
-- Nunca criar arquivo LICENSE (decisão pendente do operador).
+- Licença: Apache-2.0 (`LICENSE`, `NOTICE`); não trocar nem incluir dependência distribuída incompatível com ela.
 - Nunca instalar modelo, runtime, imagem ou dependência de sistema automaticamente.
 - Nunca versionar segredo, banco SQLite, backup ou configuração local.
 - Não apagar testes de segurança, idempotência, orçamento ou sandbox; a suíte existente é baseline.
