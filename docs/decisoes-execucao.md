@@ -253,3 +253,17 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 160 | 5 | T10 passo 3: com destino Só local o juiz Claude/Codex fica desabilitado na tela; o passo escolhe "local" (antes escolhia Codex, que agora é corrigido) | regra nova do item 3 |
 | 161 | — | Agente com plano (`permissao: "agente"`) já nasce desligado (padrão `auto`); a ação direta do Livre (D8) só age com verbo de ação + pasta e nunca numa pergunta — mantida, porque é o modo padrão decidido na Fase S | auditoria de padrões do adendo |
 | 162 | — | Itens 1–5 integrados num merge só: as camadas do mesmo defeito mexem nos mesmos arquivos e a prova de aceitação é conjunta | mesmo critério da decisão 146 |
+
+## Markdown na tela 2.3.2 (brief em `docs/brief-markdown-tela.md`)
+
+| # | Item | Decisão | Motivo |
+|---|---|---|---|
+| 163 | 1 | Formatação com `react-markdown` 10 + `remark-gfm` 4 (MIT), empacotados pelo Vite (ficam em devDependencies) e listados com toda a árvore transitiva em `THIRD_PARTY_LICENSES.txt` (109 pacotes npm: MIT, ISC, BlueOak-1.0.0, todas compatíveis com Apache-2.0) | parser CommonMark/GFM maduro, que gera elementos React (nunca `innerHTML`) |
+| 164 | 3 | HTML embutido na resposta vira texto escapado (plugin `htmlComoTexto` no mdast; sem `rehype-raw`): aparece como foi escrito, nada executa e o texto em volta não some | `skipHtml` engolia o bloco inteiro até a próxima linha em branco |
+| 165 | 3 | Links: só `http`, `https` e `mailto` (até 2048 caracteres, sem usuário/senha) viram link; o clique chama o IPC `app:abrirLink`, que valida de novo no processo principal e abre no navegador do sistema (`shell.openExternal`); o renderer nunca navega. O resto (`javascript:`, `file:`, `data:`, `vbscript:`…) aparece como texto bloqueado | validação dupla; a do processo principal é a que vale |
+| 166 | 3 | Imagens nunca viram `<img>`: aparece "🖼 texto alternativo" e um botão que abre o endereço no navegador do sistema (mesma validação dos links) | privacidade (pixel de rastreio) sem perder a informação |
+| 167 | 1 | Nota no estilo `*Legais apenas…` (asterisco de nota de rodapé sem fechamento, parágrafo inteiro de texto) vira itálico mantendo o asterisco | o exemplo do operador; ênfase normal não muda |
+| 168 | 2/6 | Texto da pessoa continua texto puro; "Copiar" da resposta copia o markdown original (IPC `app:copiar`) | brief itens 2 e 6 |
+| 169 | 4 | Rolagem segue o texto só se a pessoa estiver a menos de 80 px do fim; enviar uma mensagem volta a seguir. Markdown parcial não quebra (o parser é tolerante; componente memoizado) | não prender quem subiu para ler |
+| 170 | extra | Ícone da barra de tarefas: o Chromium não publica `_NET_WM_ICON` para imagens de 256/512 px no X11 (o GNOME caía na engrenagem); a janela usa o PNG de 128 px | pedido do operador; conferido com `xprop` |
+| 171 | extra | Excluir conversa pela lista lateral: "×" ao passar o mouse, confirmação inline ("Excluir"/"Não"), usa a rota existente `DELETE /v1/conversas/<id>` (já na allowlist); se a aberta for excluída, abre uma nova | pedido do operador; nenhum canal novo |

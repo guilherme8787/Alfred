@@ -179,9 +179,78 @@ try {
   await win.getByTestId(`saida-destino_auto-${nT + 1}`).click();
   await esperar(async () => (await conv2()).destino === "auto", 5000);
   await ponte("pedir", "PUT", `/v1/conversas/${cid2}`, { modelos: { local: null } });
+
+  // 3d. 2.3.2: resposta em markdown formatada na tela (título, tabela, lista, código), conteúdo não confiável
+  // neutralizado (HTML escapado, javascript: bloqueado, imagem remota não carrega) e "copiar" dá o markdown original
+  const MD = [
+    "### Comparativo rápido", "",
+    "| Item | Tipo | Preço | Legal* |", "|---|---|---|---|",
+    "| A | x | 10 | Sim |", "| B | y | 20 | Não |", "| C | z | 30 | Sim |", "",
+    "- primeiro **ponto**", "  - subitem", "- segundo ponto", "",
+    "```python", "print('olá')", "```", "",
+    "<script>window.__pwn=1</script> <img src=x onerror=\"window.__pwn=2\">", "",
+    "[ruim](javascript:window.__pwn=3) e [site](https://exemplo.invalid/doc)", "",
+    "![rastreador](https://rastreio.invalid/pixel.png)", "",
+    "*Legais apenas em locais específicos e com autorização.",
+  ].join("\n");
+  const pedidosRemotos = [];
+  const ouvir = (r) => { if (/rastreio\.invalid|exemplo\.invalid/.test(r.url())) pedidosRemotos.push(r.url()); };
+  win.on("request", ouvir);
+  await ponte("pedir", "PUT", `/v1/conversas/${cid2}`, { destino: "claude" });
+  fila([{ kind: "ok", text: MD, cost: 0.001 }]);
+  nT = (await conv2()).turnos.length;
+  await win.getByTestId("composer-texto").fill("me mostra um comparativo **em tabela** | ok");
+  await win.getByTestId("composer-enviar").click();
+  const resp = win.getByTestId(`resposta-${nT + 1}`);
+  await resp.waitFor({ timeout: 30000 });
+  const tela = await resp.evaluate((el) => ({
+    h: el.querySelectorAll("h1,h2,h3,h4").length, th: el.querySelectorAll("th").length, tr: el.querySelectorAll("tbody tr").length,
+    li: el.querySelectorAll("li").length, codigo: el.querySelector("pre code")?.textContent ?? "",
+    ling: el.querySelector("[data-testid=md-codigo-linguagem]")?.textContent ?? "",
+    perigo: el.querySelectorAll("script,iframe,img,[onerror],[onclick]").length,
+    hrefs: [...el.querySelectorAll("a")].map((a) => a.getAttribute("href")),
+    bloqueados: el.querySelectorAll("[data-testid=md-link-bloqueado]").length,
+    imagem: el.querySelector("[data-testid=md-imagem]")?.textContent ?? "", em: el.querySelector("em")?.textContent ?? "",
+    texto: el.innerText,
+  }));
+  if (tela.h < 1 || tela.th !== 4 || tela.tr !== 3) throw new Error("título/tabela não formatados: " + JSON.stringify(tela));
+  if (tela.li < 3 || !tela.codigo.includes("print('olá')") || !/python/i.test(tela.ling)) throw new Error("lista/código: " + JSON.stringify(tela));
+  if (/###|\*\*|\|/.test(tela.texto.replace(/<script>.*<\/script>|<img[^>]*>/g, ""))) throw new Error("markdown cru na tela: " + tela.texto);
+  if (tela.perigo || await win.evaluate(() => window.__pwn)) throw new Error("conteúdo perigoso virou HTML/executou: " + JSON.stringify(tela));
+  if (tela.hrefs.some((h) => !/^https:/.test(h)) || tela.bloqueados < 1) throw new Error("links: " + JSON.stringify(tela.hrefs));
+  if (!tela.imagem.includes("rastreador") || !tela.em.includes("Legais apenas")) throw new Error("imagem/nota: " + JSON.stringify(tela));
+  // o texto da própria pessoa fica como digitado
+  if (!(await win.getByTestId("conversa").innerText()).includes("me mostra um comparativo **em tabela** | ok")) throw new Error("texto da pessoa foi interpretado");
+  const urlAntes = win.url();
+  await resp.locator("a[href^='https://']").click();
+  const links = await esperar(async () => { const l = (await ponte("estado")).links_abertos || []; return l.length && l; }, 5000);
+  if (links[0] !== "https://exemplo.invalid/doc" || win.url() !== urlAntes) throw new Error("link: " + JSON.stringify(links) + " " + win.url());
+  await resp.getByTestId("md-link-bloqueado").first().click();
+  await new Promise((r) => setTimeout(r, 500));
+  if ((await ponte("estado")).links_abertos.length !== 1 || win.url() !== urlAntes) throw new Error("link javascript: abriu/navegou");
+  await win.getByTestId(`copiar-${nT + 1}`).click();
+  const copiado = await esperar(async () => { const c = await app.evaluate(({ clipboard }) => clipboard.readText()); return c === MD && c; }, 5000)
+    .catch(async () => { throw new Error("cópia não é o markdown original: " + await app.evaluate(({ clipboard }) => clipboard.readText())); });
+  win.off("request", ouvir);
+  if (pedidosRemotos.length) throw new Error("pedido remoto saiu do renderer: " + pedidosRemotos);
+  await ponte("pedir", "PUT", `/v1/conversas/${cid2}`, { destino: "auto" });
+  ok(`2.3.2: resposta markdown formatada na tela (título, tabela 4×3, ${tela.li} itens de lista, código ${tela.ling.trim()}); HTML não executou, javascript: bloqueado, https abriu fora (sem navegar), imagem remota não carregou; copiar deu o markdown original (${copiado.length} caracteres)`);
   await win.getByTestId(`conv-${conv1.id}`).click();
   await esperar(async () => (await win.getByTestId("conversa").innerText()).includes("respondi com sonnet"), 10000);
   ok("2.3.1: 'Por que o céu é azul?' em Só local com supervisora ligada respondeu direto pelo local (sem supervisão, aprovação ou chamada externa); modelo ausente explicado em português com botão que trocou o destino");
+
+  // 2.3.2: excluir conversa pela lista lateral (com confirmação; "Não" mantém)
+  await win.getByTestId(`conv-${cid2}`).hover();
+  await win.getByTestId(`excluir-${cid2}`).click();
+  await win.getByTestId(`excluir-nao-${cid2}`).click();
+  if ((await ponte("pedir", "GET", `/v1/conversas/${cid2}`)).status !== 200) throw new Error("'Não' excluiu a conversa");
+  await win.getByTestId(`conv-${cid2}`).hover();
+  await win.getByTestId(`excluir-${cid2}`).click();
+  await win.getByTestId(`excluir-sim-${cid2}`).click();
+  await esperar(async () => (await ponte("pedir", "GET", `/v1/conversas/${cid2}`)).status === 404, 5000);
+  await esperar(async () => (await win.getByTestId(`conv-${cid2}`).count()) === 0, 5000);
+  if (!(await win.getByTestId("conversa").innerText()).includes("respondi com sonnet")) throw new Error("excluir outra conversa tirou a aberta");
+  ok("2.3.2: conversa excluída pela lista lateral com confirmação ('Não' manteve; 'Excluir' apagou e sumiu da lista; a aberta ficou)");
 
   // 4. TS2 na interface: Livre edita direto na pasta, mostra o diff e desfaz
   const repo = path.join(tmp, "repo-exemplo");

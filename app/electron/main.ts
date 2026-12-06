@@ -159,6 +159,12 @@ function icone() {
   const p = path.join(base, "icon.png");
   return fs.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
 }
+// 2.3.2: ícone da JANELA (barra de tarefas/dock no X11). O Chromium não publica _NET_WM_ICON acima de 128 px
+// (com o icon.png de 512 a propriedade ficava vazia e o GNOME mostrava a engrenagem genérica).
+function iconeJanela() {
+  const p = path.join(pastaIcones(), "128x128.png");
+  return fs.existsSync(p) ? nativeImage.createFromPath(p) : icone().resize({ width: 128, height: 128 });
+}
 function iconeBandeja() {
   // 2.2.0: silhueta branca do ícone (build/bandeja, gerada de docs/logo.svg); sem ela, cai no ícone colorido
   const pasta = app.isPackaged ? path.join(process.resourcesPath, "bandeja") : path.join(app.getAppPath(), "build", "bandeja");
@@ -195,7 +201,7 @@ function montarBandeja() {
 
 function criarJanela() {
   janela = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 960, minHeight: 600, show: false, title: "Alfred", icon: icone(),
+    width: 1280, height: 820, minWidth: 960, minHeight: 600, show: false, title: "Alfred", icon: iconeJanela(),
     backgroundColor: "#0b0b0c",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -362,6 +368,19 @@ async function configurarAtualizacao() {
 }
 
 // ---------------------------------------------------------------- IPC
+const linksAbertos: string[] = [];  // modo de teste: o smoke confere o que teria aberto no navegador
+function linkSeguro(url: unknown): string | null {
+  if (typeof url !== "string" || url.length > 2048) return null;
+  try {
+    const u = new URL(url);
+    if (!["http:", "https:", "mailto:"].includes(u.protocol)) return null;
+    if (u.username || u.password) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 function remetenteValido(e: IpcMainInvokeEvent): boolean {
   const url = e.senderFrame?.url ?? "";
   return !!janela && e.sender === janela.webContents && e.senderFrame === janela.webContents.mainFrame &&
@@ -400,6 +419,7 @@ function registrarIpc() {
       dados: DADOS,
       empacotado: app.isPackaged,
       teste: TESTE,
+      ...(TESTE ? { links_abertos: [...linksAbertos] } : {}),
       cofre: cofre.disponivel(),
       chaves: Object.fromEntries(CHAVES_API.map((k) => [k, !!chaves[k]])),
       autostart: autostart(),
@@ -467,6 +487,15 @@ function registrarIpc() {
   tratar("app:copiar", async (texto: unknown) => {
     if (typeof texto !== "string" || texto.length > 200_000) throw new Error("texto inválido");
     clipboard.writeText(texto);
+    return { ok: true };
+  });
+  // 2.3.2: link de uma resposta (conteúdo não confiável) abre no navegador do sistema; só http, https e mailto.
+  // O renderer nunca navega (will-navigate barra) e nenhum esquema local (file:, javascript:...) é executado.
+  tratar("app:abrirLink", async (url: unknown) => {
+    const u = linkSeguro(url);
+    if (!u) return { ok: false, erro: "link bloqueado: só http, https e mailto" };
+    if (TESTE) linksAbertos.push(u);
+    else await shell.openExternal(u);
     return { ok: true };
   });
   tratar("app:atualizacao:verificar", async () => atualizacao);

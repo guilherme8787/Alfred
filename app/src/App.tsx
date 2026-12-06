@@ -56,8 +56,18 @@ const ATALHOS: [string, string][] = [
 ];
 
 function Lateral({ novaConversa, sair, ajuda, opcoes }: { novaConversa: () => void; sair: () => void; ajuda: () => void; opcoes: () => void }) {
-  const { projetos, conversas, tela, params, irPara, decisoes, aprovacoes, diario } = useAlfred();
+  const { projetos, conversas, tela, params, irPara, decisoes, aprovacoes, diario, recarregarLateral, aviso } = useAlfred();
   const [filtro, setFiltro] = useState("");
+  const [confirmando, setConfirmando] = useState<string | null>(null);
+  // 2.3.2: excluir uma conversa pela própria lista (pede confirmação; a aberta, se excluída, dá lugar a uma nova)
+  const excluir = async (c: any) => {
+    try {
+      await api.del(`/v1/conversas/${c.id}`);
+      setConfirmando(null);
+      await recarregarLateral();
+      if (tela === "conversa" && params.id === c.id) novaConversa();
+    } catch (e: any) { aviso(`Não deu para excluir a conversa: ${e?.message ?? e}`, "erro"); }
+  };
   const [abertos, setAbertos] = useState<Record<string, boolean>>({});
   const f = filtro.trim().toLowerCase();
   const porProjeto = useMemo(() => {
@@ -69,13 +79,23 @@ function Lateral({ novaConversa, sair, ajuda, opcoes }: { novaConversa: () => vo
   const pendentes = decisoes.length + aprovacoes.length;
   // Recentes: conversas com conteúdo (a vazia aberta agora também aparece), mais novas primeiro.
   const recentes = conversas.filter((c) => (c.n_turnos > 0 || c.mensagens > 0 || (tela === "conversa" && params.id === c.id)) && casa(c.titulo)).slice(0, 15);
-  const itemConversa = (c: any) => (
-    <button key={c.id} className={`item ${tela === "conversa" && params.id === c.id ? "ativo" : ""}`}
-      onClick={() => irPara("conversa", { id: c.id })} data-testid={`conv-${c.id}`} title={c.titulo}>
-      <Estado estado={c.estado} />
-      <span className="titulo">{c.titulo || "Nova conversa"}</span>
-      {c.pendentes > 0 && <span className="contador alerta">{c.pendentes}</span>}
-    </button>
+  const itemConversa = (c: any) => confirmando === c.id ? (
+    <div key={c.id} className="item item-confirmar" data-testid={`excluir-confirmar-${c.id}`}>
+      <span className="titulo">Excluir “{c.titulo || "Nova conversa"}”?</span>
+      <button className="pequeno" onClick={() => excluir(c)} data-testid={`excluir-sim-${c.id}`}>Excluir</button>
+      <button className="fantasma pequeno" onClick={() => setConfirmando(null)} data-testid={`excluir-nao-${c.id}`}>Não</button>
+    </div>
+  ) : (
+    <div key={c.id} className="item-conversa">
+      <button className={`item ${tela === "conversa" && params.id === c.id ? "ativo" : ""}`}
+        onClick={() => irPara("conversa", { id: c.id })} data-testid={`conv-${c.id}`} title={c.titulo}>
+        <Estado estado={c.estado} />
+        <span className="titulo">{c.titulo || "Nova conversa"}</span>
+        {c.pendentes > 0 && <span className="contador alerta">{c.pendentes}</span>}
+      </button>
+      <button className="excluir-conversa" onClick={() => setConfirmando(c.id)} data-testid={`excluir-${c.id}`}
+        title="Excluir conversa" aria-label={`Excluir conversa ${c.titulo || "Nova conversa"}`}>×</button>
+    </div>
   );
   return (
     <nav className="lateral" aria-label="Conversas e projetos">

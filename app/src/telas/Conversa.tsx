@@ -8,6 +8,7 @@ import { api, ErroApi, fmtCusto, fmtDur, novoId, ponte } from "../api";
 import { Carregando, Erro, Faixa, Logo, Modal, Selo, Vazio } from "../componentes";
 import { useAlfred } from "../contexto";
 import Opcoes, { MODELOS, REGIMES, SeletorModelo } from "./Opcoes";
+import { Markdown } from "../Markdown";
 
 type Dir = { caminho: string; papel: string; globs: string[]; indexar: boolean; origem?: string; incluido?: boolean };
 const PAPEIS: Record<string, string> = { trabalho: "Trabalho (principal)", leitura: "Leitura", referencia: "Referência" };
@@ -90,6 +91,13 @@ function Trabalho({ t }: { t: any }) {
       </div>
     </details>
   );
+}
+
+// 2.3.2: copiar a mensagem entrega o markdown original (não o texto formatado sem marcação)
+function CopiarResposta({ texto, n }: { texto: string; n: number }) {
+  const [ok, setOk] = useState(false);
+  return <button className="fantasma pequeno copiar-resposta" data-testid={`copiar-${n}`}
+    onClick={async () => { await ponte().copiar(texto); setOk(true); setTimeout(() => setOk(false), 1500); }}>{ok ? "Copiado" : "Copiar"}</button>;
 }
 
 // 2.3.1: falha em linguagem de gente — frase curta, saídas em botões e o detalhe técnico recolhido.
@@ -260,7 +268,7 @@ function Supervisao({ sid, recarregar }: { sid: string; recarregar: () => void }
           <div className="evid">
             {(r.julgamento?.criterios ?? []).map((c: any, i: number) => <div key={i}>{c.ok ? "✓" : "✗"} {c.criterio} <span className="nota">{c.motivo}</span></div>)}
             {r.feedback && <div className="nota">Feedback: {r.feedback}</div>}
-            <pre className="json pequeno">{r.entrega}</pre>
+            <div className="entrega-md"><Markdown texto={String(r.entrega ?? "")} /></div>
           </div>
         </details>))}
       {s.motivo && <span className="nota">{s.motivo}</span>}
@@ -489,6 +497,8 @@ export default function Conversa() {
   const [handoff, setHandoff] = useState<string | null>(null);
   const [supervisionar, setSupervisionar] = useState(false);
   const fim = useRef<HTMLDivElement>(null);
+  const fio = useRef<HTMLDivElement>(null);
+  const noFim = useRef(true);  // 2.3.2: a rolagem só acompanha o texto novo se a pessoa está no fim da conversa
   const caixa = useRef<HTMLTextAreaElement>(null);
   const seq = useRef(0);
   const carregar = useCallback(async () => {
@@ -505,14 +515,16 @@ export default function Conversa() {
   useEffect(() => { caixa.current?.focus(); }, [cid]);
   const executando = conv?.turnos?.some((t: any) => t.estado === "executando");
   useEffect(() => { if (!executando) return; const t = setInterval(carregar, 1200); return () => clearInterval(t); }, [executando, carregar]);
-  useEffect(() => { fim.current?.scrollIntoView({ block: "end" }); }, [conv?.turnos?.length, conv?.turnos?.at?.(-1)?.estado]);
+  const ultimaResp = conv?.turnos?.at?.(-1)?.resposta?.length ?? 0;
+  useEffect(() => { if (noFim.current) fim.current?.scrollIntoView({ block: "end" }); },
+    [conv?.turnos?.length, conv?.turnos?.at?.(-1)?.estado, ultimaResp]);
   const modo = config?.modo ?? "normal";
   const destino = conv?.destino ?? "auto";
   const externo = modo === "normal" && destino !== "local";
   const enviar = async (txt?: string) => {
     const t = (txt ?? texto).trim();
     if (!t || enviando) return;
-    setEnviando(true); setErro(null);
+    setEnviando(true); setErro(null); noFim.current = true;
     try {
       await api.post(`/v1/conversas/${cid}/turnos`, { command_id: novoId("turno"), texto: t, anexos });
       setTexto(""); setAnexos([]); await carregar(); recarregarLateral();
@@ -549,7 +561,10 @@ export default function Conversa() {
           <button className="sec pequeno" onClick={() => setDetalhes((d) => !d)} aria-pressed={detalhes} data-testid="topo-detalhes">Detalhes</button>
           <button className="sec pequeno" onClick={() => abrirOpcoes(true)} data-testid="topo-opcoes">Opções</button>
         </header>
-        <div className="fio">
+        <div className="fio" ref={fio} data-testid="fio" onScroll={(e) => {
+          const el = e.currentTarget;
+          noFim.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}>
           <div className="fio-dentro">
             {avisos.length > 0 && <Dicas itens={avisos} cid={cid} recarregar={carregar} aplicar={aplicarDica} />}
             {vazia && (
@@ -560,7 +575,7 @@ export default function Conversa() {
             )}
             {conv.turnos.length === 0 && (conv.mensagens ?? []).map((m: any, i: number) => m.papel === "user"
               ? <div key={i} className="msg-usuario">{m.conteudo}</div>
-              : <div key={i} className="msg-alfred"><Logo tamanho={26} /><div className="corpo">{m.conteudo}</div></div>)}
+              : <div key={i} className="msg-alfred"><Logo tamanho={26} /><div className="corpo"><Markdown texto={String(m.conteudo ?? "")} /></div></div>)}
             {conv.turnos.map((t: any) => t.tipo === "comando" ? (
               <div key={t.id} className="turno-ajuste" data-testid={`turno-${t.n}`}>
                 <div className="msg-usuario">{t.pedido}</div>
@@ -577,7 +592,8 @@ export default function Conversa() {
                   <div className="corpo">
                     <Trabalho t={t} />
                     {t.estado === "executando" && !t.resposta && <span className="nota">…</span>}
-                    {t.resposta && <div data-testid={`resposta-${t.n}`}>{t.resposta}</div>}
+                    {t.resposta && <Markdown texto={t.resposta} testid={`resposta-${t.n}`} />}
+                    {t.resposta && t.estado !== "executando" && <CopiarResposta texto={t.resposta} n={t.n} />}
                     {t.estado === "falhou" && <AvisoFalha t={t} acao={(sd) => {
                       if (sd.conversa) salvarConversa(sd.conversa);
                       else if (sd.id === "opcoes") abrirOpcoes(true);
