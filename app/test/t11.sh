@@ -5,7 +5,7 @@
 # Uso: app/test/t11.sh [pasta release]   (padrão: app/release)
 set -euo pipefail
 APP="$(cd "$(dirname "$0")/.." && pwd)"
-REL="${1:-$APP/release}"
+REL="$(realpath "${1:-$APP/release}")"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/alfred-t11-XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 AI="$(ls "$REL"/*.AppImage | head -1)"

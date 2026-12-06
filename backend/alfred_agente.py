@@ -962,7 +962,9 @@ class Agente:
     def rodar_host(self, conv, argv, prazo_s=PRAZO_COMANDO_S):
         """Comando no computador da pessoa, na pasta da conversa (Livre/Equilibrado sem sandbox)."""
         raiz = self.pasta(conv)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("ALFRED_TOKEN", "ALFRED_SIDECAR"))}
+        # Nada do Alfred vaza para o comando: token, chaves de API do cofre (ALFRED_*_KEY), segredo do bridge
+        # (HARNESS_*) e configuração interna. O ambiente da própria pessoa continua (é o computador dela).
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("ALFRED_", "HARNESS_"))}
         from harness.contracts.errors import sanitize_text
         inicio = time.time()
         try:
