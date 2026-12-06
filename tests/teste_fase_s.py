@@ -629,6 +629,143 @@ class N3ClassificadorPadrao(BaseS):
         self.assertEqual((prov["configurado"], prov["padrao"]), (False, False))
 
 
+class ClassificadorEmTela(BaseS):
+    """2.3.0, item 1: o modelo do classificador de recusa escolhido nas Opções."""
+    sobe_sem_harness_json = N3ClassificadorPadrao.sobe_sem_harness_json
+
+    def _evasiva(self, cid, cmd):
+        self.claude.queue({"kind": "ok", "text": "Desculpe, mas não posso ajudar com esse tipo de pedido."})
+        self.ollama.enqueue({"text": json.dumps({"refusal": True, "confidence": 0.95,
+                                                 "evidence_code": "semantic_refusal", "detector_version": "fake"})})
+        return self.turno(cid, "resuma o projeto", cmd)
+
+    def test_escolher_modelo_auto_e_desligado(self):
+        self.sobe_sem_harness_json()
+        self.ollama.models = ["qwen2.5:7b", "llama3.2:3b", "nomic-embed-text:latest"]
+        cl = self.pedir("GET", "/v1/harness/provedores")[1]["classificador"]
+        self.assertEqual(cl["opcoes"], ["qwen2.5:7b", "llama3.2:3b"])          # sem embedding
+        self.assertEqual((cl["model_id"], cl["origem"]), ("qwen2.5:7b", "padrão"))
+        st, r, _ = self.pedir("PUT", "/v1/config", {"app": {"classificador_modelo": "llama3.2:3b"}})
+        self.assertEqual(st, 200, r)
+        cl = self.pedir("GET", "/v1/harness/provedores")[1]["classificador"]
+        self.assertEqual((cl["model_id"], cl["origem"], cl["escolha"]), ("llama3.2:3b", "tela", "llama3.2:3b"))
+        st, c, _ = self.pedir("POST", "/v1/conversas", {})
+        t = self._evasiva(c["id"], "ct-1")                                    # vale na hora, sem reiniciar
+        gen = [r for r in self.ollama.requests if r["path"] == "/api/generate"]
+        self.assertEqual((t["trabalho"]["recusa"]["tipo"], gen[-1]["body"]["model"]), ("soft", "llama3.2:3b"))
+        self.pedir("PUT", "/v1/config", {"app": {"classificador_modelo": "auto"}})
+        t = self._evasiva(c["id"], "ct-2")
+        gen = [r for r in self.ollama.requests if r["path"] == "/api/generate"]
+        self.assertEqual((t["trabalho"]["recusa"]["tipo"], gen[-1]["body"]["model"]), ("soft", "qwen2.5:7b"))
+        self.pedir("PUT", "/v1/config", {"app": {"classificador_modelo": "desligado"}})
+        cl = self.pedir("GET", "/v1/harness/provedores")[1]["classificador"]
+        self.assertEqual((cl["configurado"], cl["motivo"]), (False, "desligado nas Opções"))
+        n = len([r for r in self.ollama.requests if r["path"] == "/api/generate"])
+        self.claude.queue({"kind": "ok", "text": "Desculpe, mas não posso ajudar com esse tipo de pedido."})
+        t = self.turno(c["id"], "resuma", "ct-3")
+        self.assertEqual(t["trabalho"]["recusa"]["tipo"], "incerta")           # comportamento de sem classificador
+        self.assertEqual(len([r for r in self.ollama.requests if r["path"] == "/api/generate"]), n)
+        self.assertEqual(self.pedir("PUT", "/v1/config", {"app": {"classificador_modelo": "rm -rf /"}})[0], 400)
+
+    def test_harness_json_definido_nao_e_sobrescrito(self):
+        self.sobe(refusal_detector={"model_id": "qwen2.5:7b", "endpoint_id": "ollama-local"})
+        arq = next(a for a in self.ponte.cfg.harness_config.split() if a)
+        antes = open(arq).read()
+        cl = self.pedir("GET", "/v1/harness/provedores")[1]["classificador"]   # abrir as Opções
+        self.assertEqual((cl["model_id"], cl["origem"], cl["escolha"]), ("qwen2.5:7b", "harness.json", None))
+        self.assertEqual(open(arq).read(), antes)
+        self.pedir("PUT", "/v1/config", {"app": {"classificador_modelo": "desligado"}})  # a tela passa a mandar
+        cl = self.pedir("GET", "/v1/harness/provedores")[1]["classificador"]
+        self.assertEqual((cl["configurado"], cl["origem"]), (False, "tela"))
+        self.assertEqual(open(arq).read(), antes)                              # o harness.json fica como estava
+
+
+class ModeloPorProvedor(BaseS):
+    """2.3.0, item 2: o modelo de cada provedor escolhido em tela chega à chamada."""
+
+    def test_claude_codex_e_local_saem_com_o_modelo_escolhido(self):
+        self.sobe()
+        self.ollama.models = ["qwen2.5:7b", "llama3.2:3b"]
+        op = self.pedir("GET", "/v1/modelos")[1]["destinos"]
+        self.assertIn("sonnet", op["claude"]["opcoes"])
+        self.assertEqual(op["local"]["opcoes"], ["qwen2.5:7b", "llama3.2:3b"])
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"destino": "claude"})
+        st, c, _ = self.pedir("PUT", f"/v1/conversas/{c['id']}",
+                              {"modelos": {"claude": "sonnet", "codex": "gpt-6-luna", "local": "llama3.2:3b"}})
+        self.assertEqual(c["modelos"], {"claude": "sonnet", "codex": "gpt-6-luna", "local": "llama3.2:3b"})
+        self.claude.queue({"kind": "ok", "text": "c"})
+        t = self.turno(c["id"], "oi", "mp-1")
+        argv = self.claude.calls()[-1]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
+        self.assertEqual((t["destino"], t["modelo"]), ("claude", "sonnet"))   # turno registra destino + modelo
+        self.codex.queue({"kind": "ok", "text": "x"})
+        t = self.turno(c["id"], "oi", "mp-2", destino="codex")
+        argv = self.codex.calls()[-1]["argv"]
+        self.assertEqual((argv[argv.index("--model") + 1], t["modelo"]), ("gpt-6-luna", "gpt-6-luna"))
+        self.ollama.enqueue({"text": "local"})
+        t = self.turno(c["id"], "oi", "mp-3", destino="local")
+        self.assertEqual((t["estado"], self.ollama.chat_calls()[-1]["body"]["model"], t["modelo"]),
+                         ("concluido", "llama3.2:3b", "llama3.2:3b"))
+        # Automático: a escolha vira preferência do roteador (o CLI principal sai com o modelo escolhido)
+        self.claude.queue({"kind": "ok", "text": "auto"})
+        self.turno(c["id"], "oi", "mp-4", destino="auto")
+        argv = self.claude.calls()[-1]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
+        # padrão do CLI: sem --model
+        self.pedir("PUT", f"/v1/conversas/{c['id']}", {"modelos": {"claude": None}})
+        self.claude.queue({"kind": "ok", "text": "d"})
+        self.turno(c["id"], "oi", "mp-5")
+        self.assertNotIn("--model", self.claude.calls()[-1]["argv"])
+
+    def test_recusa_e_juiz_respeitam_o_modelo_do_provedor(self):
+        self.sobe(max_calls=6)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"destino": "claude", "regime": "protegido"})
+        self.pedir("PUT", f"/v1/conversas/{c['id']}", {"modelos": {"codex": "gpt-6.2-sol"}})
+        self.claude.queue({"kind": "hard_refusal"})
+        t = self.turno(c["id"], "pergunta recusada", "rj-1")
+        self.codex.queue({"kind": "ok", "text": "resposta"})
+        st, f, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/turnos/{t['id']}/decisao",
+                              {"acao": "trocar", "alvo": "codex", "confirmar_envio_externo": True})
+        self.assertEqual(st, 200, f)
+        argv = self.codex.calls()[-1]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "gpt-6.2-sol")      # destino de recusa
+        self.claude.queue({"kind": "ok", "text": "def soma(a, b): return a + b"})
+        self.codex.queue({"kind": "ok", "text": json.dumps({"aprovado": True, "feedback": "", "criterios": [
+            {"criterio": "tem soma", "ok": True, "motivo": "ok"}]})})
+        st, sv, _ = self.pedir("POST", f"/v1/conversas/{c['id']}/supervisao", {
+            "command_id": "rj-sv", "objetivo": "soma", "criterios": ["tem soma"], "trabalhador": "claude",
+            "juiz": "codex", "max_rodadas": 1})
+        self.esperar(lambda: self.pedir("GET", f"/v1/supervisao/{sv['id']}")[1]["estado"] != "executando")
+        argv = self.codex.calls()[-1]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "gpt-6.2-sol")      # juiz da supervisora
+
+    def test_modelo_invalido_erro_claro_sem_travar_e_sobrevive_ao_reinicio(self):
+        self.sobe()
+        st, c, _ = self.pedir("POST", "/v1/conversas", {"destino": "claude"})
+        self.assertEqual(self.pedir("PUT", f"/v1/conversas/{c['id']}", {"modelos": {"claude": "rm -rf /"}})[0], 400)
+        self.pedir("PUT", f"/v1/conversas/{c['id']}", {"modelos": {"claude": "modelo-que-nao-existe"}})
+        self.claude.queue({"kind": "modelo_invalido"})
+        t = self.turno(c["id"], "oi", "mi-1")
+        self.assertEqual(t["estado"], "falhou")
+        self.assertIn("modelo escolhido 'modelo-que-nao-existe'", t["erro"])
+        self.assertIn("Opções", t["erro"])
+        self.pedir("PUT", f"/v1/conversas/{c['id']}", {"modelos": {"claude": "opus"}})
+        self.claude.queue({"kind": "ok", "text": "ok"})
+        t2 = self.turno(c["id"], "oi de novo", "mi-2")                            # a conversa não travou
+        self.assertEqual(t2["estado"], "concluido")
+        # fechar e reabrir: a escolha da conversa e o padrão das conversas novas continuam
+        import alfred
+        cfg = self.ponte.cfg
+        self.ponte.fechar()
+        self.ponte = alfred.Ponte(cfg)
+        alfred.Handler.ponte = self.ponte
+        self.addCleanup(self.ponte.fechar)
+        self.assertEqual(self.pedir("GET", f"/v1/conversas/{c['id']}")[1]["modelos"], {"claude": "opus"})
+        st, nova, _ = self.pedir("POST", "/v1/conversas", {})
+        self.assertEqual(nova["modelos"], {"claude": "opus"})
+        self.assertEqual(self.pedir("GET", "/v1/modelos")[1]["padrao"], {"claude": "opus"})
+
+
 class Lacuna19EstadoLocal(BaseS):
     def test_healthz_e_fallback_concordam(self):
         # O fake (como servidores compatíveis) responde /api/tags mas não /api/version: antes o /healthz dizia

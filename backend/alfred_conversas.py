@@ -320,7 +320,8 @@ class Executor:
     def _consulta(self, t, anexos):
         snap = self.contexto_do_turno(t, anexos)
         doc = {"request_id": t["request_id"], "subtask": t["pedido"], "clean_context": snap["texto"],
-               "conversation_id": t["conversa_id"], "destino": t["destino"]}
+               "conversation_id": t["conversa_id"], "destino": t["destino"],
+               "modelos": self.e.conversa(t["conversa_id"])["modelos"]}
         if t.get("preset"):
             doc["preset"] = t["preset"]
         self.executar_harness(t, doc)
@@ -383,6 +384,10 @@ class Executor:
             self.publicar("artefato", {"conversa_id": t["conversa_id"], "turno_id": t["id"], "artefato_id": art["id"]})
         else:
             erro = "; ".join(trabalho["erros"]) or st
+            escolhido = modelo_do_destino(self.ponte, doc)
+            if escolhido:  # 2.3.0: erro claro quando o CLI/runtime não aceita o modelo escolhido; a conversa segue
+                erro = (f"{escolhido[0]} falhou com o modelo escolhido '{escolhido[1]}': {erro}. Se o nome não existe, "
+                        "escolha outro modelo (ou o padrão) em Opções ou no seletor do composer e envie de novo.")
             self.e.concluir_turno(t["id"], estado="falhou", erro=erro, custo=res.cost_usd,
                                   custo_conhecido=custo_conhecido, dur_ms=res.duration_ms,
                                   resultado={"request_id": res.request_id, "status": st},
@@ -527,6 +532,60 @@ def listagem_da_pasta(conv, proibidos=()):
                                "acima_do_limite": max(0, len(itens) - MAX_LISTAGEM)}}}
 
 
+def _modelo_da_conta_codex():
+    """O modelo configurado na conta do Codex (~/.codex/config.toml, chave 'model'), se houver — só leitura."""
+    cam = os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "config.toml")
+    try:
+        with open(cam, encoding="utf-8") as f:
+            for linha in f:
+                m = re.match(r'^\s*model\s*=\s*"([^"]+)"', linha)
+                if m:
+                    return m.group(1)
+    except OSError:
+        return None
+    return None
+
+
+def opcoes_de_modelo(ponte, e):
+    """2.3.0: o que cada destino aceita. Claude e Codex não têm comando que liste modelos: lista curada (nomes
+    curtos que o CLI aceita) + o configurado na conta do Codex + campo livre validado na primeira chamada.
+    Local: o que o Ollama tem de fato (sem :cloud e sem embedding)."""
+    import alfred_harness as ah
+    h = ponte.harness_http()
+    codex = list(ah.MODELOS_CURADOS["codex"])
+    conta = _modelo_da_conta_codex()
+    if conta and conta not in codex:
+        codex.insert(0, conta)
+    ep = ah._ollama_do_config(h.config)
+    locais = [n for n, _ in ah.modelos_ollama(ep.base_url)] if ep else []
+    return {"object": "alfred.modelos", "padrao": e._modelos_padrao(),
+            "destinos": {
+                "claude": {"opcoes": list(ah.MODELOS_CURADOS["claude"]), "padrao_rotulo": "padrão do CLI", "livre": True,
+                           "origem": "lista curada (o Claude CLI não lista modelos)"},
+                "codex": {"opcoes": codex, "padrao_rotulo": "padrão do CLI", "livre": True,
+                          "origem": "lista curada + modelo da conta (~/.codex/config.toml)" if conta else
+                          "lista curada (o Codex CLI não lista modelos)"},
+                "local": {"opcoes": locais, "padrao_rotulo": "automático", "livre": False,
+                          "origem": "Ollama" if ep else "nenhum runtime local configurado"}}}
+
+
+NOMES_PROVEDOR = {"claude": "Claude CLI", "codex": "Codex CLI", "local": "Modelo local"}
+
+
+def modelo_do_destino(ponte, doc):
+    """(provedor, modelo) escolhido para o destino deste pedido, ou None."""
+    doc = doc or {}
+    modelos = doc.get("modelos") or {}
+    destino = doc.get("destino") or "auto"
+    if destino == "auto":
+        try:
+            destino = getattr(ponte.harness_http().config.cli, "value", "claude")
+        except Exception:  # noqa: BLE001
+            destino = "claude"
+    m = modelos.get(destino)
+    return (NOMES_PROVEDOR.get(destino, destino), m) if m else None
+
+
 def tipo_de_recusa(res, ucr):
     """direta (marcador do provedor), soft (resposta evasiva detectada) ou incerta (suspeita sem confirmação)."""
     ra = res.refusal_assessment
@@ -559,7 +618,7 @@ def reformular(pedido):
 # ------------------------------------------------------------------ rotas
 PREFIXOS = ("/v1/projetos", "/v1/conversas", "/v1/memoria", "/v1/busca", "/v1/contexto/", "/v1/artefatos/",
             "/v1/aprovacoes", "/v1/agente", "/v1/turnos", "/v1/catalogo", "/v1/supervisao", "/v1/preferencias",
-            "/v1/dicas")
+            "/v1/dicas", "/v1/modelos")
 
 
 def montar(ponte, log):
@@ -851,6 +910,8 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
         escopo = _escopo(e, consulta)
         return {"object": "list", "q": q, "data": e.buscar(q, escopo=escopo, conversa_id=_q(consulta, "conversa"),
                                                            tipos=tipos, limite=int(_q(consulta, "limite") or 30))}
+    if raiz == "modelos" and len(p) == 1 and metodo == "GET":
+        return opcoes_de_modelo(h.ponte, e)
     if raiz == "preferencias":
         if metodo == "GET":
             return {"object": "alfred.preferencias", "regime_padrao": e.pref("regime_padrao", ap.REGIME_PADRAO),

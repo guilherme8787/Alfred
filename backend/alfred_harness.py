@@ -121,6 +121,90 @@ def _modelo_local_padrao(url):
     return None, None
 
 
+RE_MODELO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}$")
+# 2.3.0: modelos que o CLI aceita como nome curto (não há comando de listagem no CLI); campo livre para os demais.
+MODELOS_CURADOS = {"claude": ["haiku", "sonnet", "opus", "fable"], "codex": ["gpt-6-luna", "gpt-6.2-sol"]}
+
+
+def modelos_ollama(url):
+    """[(nome, MiB declarados)] dos modelos locais de geração do Ollama (nem :cloud, nem de embedding)."""
+    from harness.runtimes.ollama import is_remote_model
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/tags", timeout=1.5) as r:
+            doc = json.loads(r.read(4 * 1024 * 1024))
+    except (OSError, ValueError):
+        return []
+    out = []
+    for m in (doc.get("models") or []) if isinstance(doc, dict) else []:
+        nome = str((m or {}).get("name") or "")
+        if nome and not is_remote_model(nome) and "embed" not in nome.lower():
+            tam = (m or {}).get("size")
+            out.append((nome, int(tam * 1.1 / (1024 * 1024)) + 1 if isinstance(tam, int) and tam > 0 else None))
+    return out
+
+
+def _ollama_do_config(config):
+    return next((e for e in config.runtime_endpoints if e.runtime == "ollama" and _loopback(e.base_url)), None)
+
+
+def aplicar_classificador(config, app, padrao):
+    """2.3.0: a escolha feita em tela (app.classificador_modelo) manda; sem escolha, vale o que já estava —
+    harness.json de quem configurou, ou o padrão de fábrica. 'auto' = primeiro modelo local; 'desligado'."""
+    from harness.contracts.config import RefusalDetectorConfig
+    app = app or {}
+    escolha = app.get("classificador_modelo")
+    if escolha is None and padrao and app.get("classificador_recusa", True) is False:
+        escolha = "desligado"  # interruptor da 2.2.0
+    if escolha is None:
+        return config
+    if escolha == "desligado":
+        return dataclasses.replace(config, refusal_detector=RefusalDetectorConfig())
+    ep = _ollama_do_config(config)
+    if ep is None:
+        return dataclasses.replace(config, refusal_detector=RefusalDetectorConfig())
+    modelo = escolha
+    if escolha == "auto":
+        locais = modelos_ollama(ep.base_url)
+        if not locais:
+            return dataclasses.replace(config, refusal_detector=RefusalDetectorConfig())
+        modelo = locais[0][0]
+    endpoints = tuple(config.runtime_endpoints)
+    eid = ep.endpoint_id
+    if ep.models and modelo not in ep.models:
+        # endpoint próprio do classificador: o do Ollama padrão restringe o complete() à lista dele
+        endpoints += (RuntimeEndpoint("ollama-classificador", "ollama", ep.base_url, models=(modelo,)),)
+        eid = "ollama-classificador"
+    return dataclasses.replace(config, runtime_endpoints=endpoints, refusal_detector=RefusalDetectorConfig(
+        model_id=modelo, endpoint_id=eid, semantic_scope=config.refusal_detector.semantic_scope or "suspicious_only"))
+
+
+def config_com_modelos(config, modelos):
+    """2.3.0: o modelo escolhido por provedor entra nos destinos de recusa e, no local, restringe o endpoint a
+    ele (com a estimativa declarada se ninguém declarou). O modelo do CLI principal é aplicado no adaptador."""
+    from harness.contracts.config import ModelRequirements
+    modelos = dict(modelos or {})
+    alvos = []
+    for t in config.choice_targets:
+        if t.kind == "frontier_cli" and t.cli is not None and modelos.get(t.cli.value):
+            t = dataclasses.replace(t, model_id=modelos[t.cli.value])
+        elif t.kind == "local_runtime" and modelos.get("local"):
+            t = dataclasses.replace(t, model_id=modelos["local"])
+        alvos.append(t)
+    config = dataclasses.replace(config, choice_targets=tuple(alvos))
+    local = modelos.get("local")
+    ep = _ollama_do_config(config)
+    if local and ep is not None:
+        eps = tuple(dataclasses.replace(e, models=(local,)) if e.endpoint_id == ep.endpoint_id else e
+                    for e in config.runtime_endpoints)
+        config = dataclasses.replace(config, runtime_endpoints=eps)
+        mib = dict(modelos_ollama(ep.base_url)).get(local)
+        if mib:  # estimativa do modelo escolhido (mesma regra de fábrica: blob + 10%)
+            config = dataclasses.replace(config, model_requirements=dataclasses.replace(
+                config.model_requirements, estimated_memory_mib=mib))
+    return config
+
+
 def alvos_padrao(cfg, com_ollama, cli_principal="claude"):
     """Fase S (A3): sem onboarding, a instalação nova já oferece as saídas de uma recusa — o outro CLI de
     fronteira (se instalado) e um modelo local (se houver). Custo do CLI desconhecido, nunca zero."""
@@ -173,6 +257,8 @@ def carregar_config(cfg, harness_doc=None, modo=None, app=None):
                 model_id=modelo, endpoint_id="ollama-local", semantic_scope="suspicious_only"))
         config = dataclasses.replace(config, choice_targets=alvos_padrao(cfg, bool(endpoints), config.cli.value))
     config = dataclasses.replace(config, choice_ttl_s=float(CEM_ANOS_S))
+    padrao = not getattr(cfg, "harness_config", "") and harness_doc is None
+    config = aplicar_classificador(config, app, padrao)
     return aplicar_modo(config, modo or getattr(cfg, "modo", "normal"))
 
 
@@ -307,9 +393,7 @@ class HarnessHTTP:
     def redetectar(self):
         """N5/N3: no padrão de fábrica, refaz a detecção do modelo local (e do classificador) sem reiniciar.
         Só troca as dependências quando algo mudou (modelo apareceu/sumiu, interruptor do classificador)."""
-        if not getattr(self, "config_padrao", False):
-            return False
-        novo = carregar_config(self.cfg, None, self.modo, self.app)
+        novo = carregar_config(self.cfg, self.local.harness_doc(), self.modo, self.app)
         chave = lambda c: (c.runtime_endpoints, c.model_requirements, c.refusal_detector, c.choice_targets)  # noqa: E731
         with self._lock:
             if chave(novo) == chave(self.config):
@@ -318,19 +402,22 @@ class HarnessHTTP:
             self._deps = {}
         return True
 
-    def deps(self, ator, frontier=True, cli=None):
+    def deps(self, ator, frontier=True, cli=None, modelos=()):
         """Dependências por ator (com/sem frontier e, D5, por CLI escolhido no turno), criadas uma
         vez: reservas de memória, cache de hardware, budget, idempotência e escolhas são os mesmos
         entre pedidos concorrentes e entre CLIs (a troca de modelo não reinicia saldo)."""
         frontier = frontier and self.modo == "normal"
         cli = cli if frontier else None
-        base = self.deps(ator, frontier, None) if cli is not None else None
+        modelos = tuple(sorted((k, v) for k, v in dict(modelos or ()).items() if v))
+        base = self.deps(ator, frontier, None) if (cli is not None or modelos) else None
         with self._lock:
-            d = self._deps.get((ator, frontier, cli))
+            d = self._deps.get((ator, frontier, cli, modelos))
             if d is None:
                 config = self.config if frontier else aplicar_modo(self.config, "privado")
                 if cli is not None:
                     config = dataclasses.replace(config, cli=cli)
+                if modelos:
+                    config = config_com_modelos(config, dict(modelos))
                 d = build_dependencies(
                     config, self.estado, verified_actor_id=ator, cwd=self.ponte.dir,
                     log_stream=_LogHarness(self.log, self.andamento), frontier_enabled=frontier,
@@ -339,8 +426,27 @@ class HarnessHTTP:
                     d = dataclasses.replace(d, hardware=base.hardware, selector=base.selector,
                                             budget_ledger=base.budget_ledger, idempotency=base.idempotency,
                                             choice_store=base.choice_store, metrics=base.metrics)
-                self._deps[(ator, frontier, cli)] = d
+                modelo_cli = dict(modelos).get(config.cli.value)
+                if modelo_cli and d.frontier is not None and hasattr(d.frontier, "model"):
+                    import copy
+                    adaptador = copy.copy(d.frontier)   # o CLI principal com o modelo escolhido (--model)
+                    adaptador.model = modelo_cli
+                    d = dataclasses.replace(d, frontier=adaptador)
+                self._deps[(ator, frontier, cli, modelos)] = d
             return d
+
+    @staticmethod
+    def modelos_do_pedido(doc):
+        """2.3.0: {'claude'|'codex'|'local': nome} escolhidos na conversa; nomes validados (o CLI confere o resto)."""
+        m = doc.get("modelos")
+        if m is None:
+            return {}
+        if not isinstance(m, dict) or set(m) - {"claude", "codex", "local"}:
+            raise ErroPedido(400, "modelos deve ser {claude, codex, local: nome}")
+        for k, v in m.items():
+            if v is not None and (not isinstance(v, str) or not RE_MODELO.match(v)):
+                raise ErroPedido(400, f"nome de modelo inválido para {k}: use letras, números e . _ : / @ + -")
+        return {k: v for k, v in m.items() if v}
 
     def destino_do_pedido(self, doc, frontier):
         """D5: troca manual de modelo por turno. 'auto' = o preset decide; 'local' = sem frontier;
@@ -442,10 +548,15 @@ class HarnessHTTP:
                                                                       if not t.external_send))
         if cli is not None:
             config = dataclasses.replace(config, cli=cli)
+        modelos = self.modelos_do_pedido(doc)
+        if modelos:
+            config = config_com_modelos(config, modelos)
         extra_fp = {"preset": preset, "testes": testes} if (preset or testes) else None
+        if modelos:
+            extra_fp = {**(extra_fp or {}), "modelos": modelos}
         if destino != "auto":
             extra_fp = {**(extra_fp or {}), "destino": destino}
-        res = execute_harness(tarefa, contexto, config, self.deps(ator, frontier, cli), request_id=rid,
+        res = execute_harness(tarefa, contexto, config, self.deps(ator, frontier, cli, modelos), request_id=rid,
                               cancel_token=cancel or CancelToken(), conversation_id=conversa or rid,
                               actor_id=ator, idempotency_extra=extra_fp)
         self.contabilizar(rid, res)
@@ -708,11 +819,18 @@ def provedores(h, ator, ponte):
                           "cost_known": t.cost_per_call_usd is not None} for t in h.config.choice_targets],
             "classificador": {"configurado": det.model_id is not None, "model_id": det.model_id,
                               "endpoint_id": det.endpoint_id, "escopo": det.semantic_scope,
+                              "escolha": h.app.get("classificador_modelo"),
+                              "origem": "tela" if h.app.get("classificador_modelo") is not None else (
+                                  "padrão" if getattr(h, "config_padrao", False) else "harness.json"),
+                              "opcoes": [n for n, _ in modelos_ollama(_ollama_do_config(h.config).base_url)]
+                              if _ollama_do_config(h.config) else [],
                               "padrao": bool(getattr(h, "config_padrao", False)),
                               "interruptor": bool(h.app.get("classificador_recusa", True)),
                               "motivo": None if det.model_id else (
-                                  "desligado nas Opções" if getattr(h, "config_padrao", False)
-                                  and not h.app.get("classificador_recusa", True) else
+                                  "desligado nas Opções" if h.app.get("classificador_modelo") == "desligado" or (
+                                      getattr(h, "config_padrao", False) and not h.app.get("classificador_recusa", True)) else
+                                  "sem modelo local detectado (resposta evasiva aparece como incerta, com as saídas)"
+                                  if h.app.get("classificador_modelo") == "auto" else
                                   "sem modelo local (resposta evasiva aparece como incerta, com as saídas)"
                                   if getattr(h, "config_padrao", False) else "não configurado no harness.json")}}
 

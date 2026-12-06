@@ -264,3 +264,6 @@ details summary { cursor: pointer; color: var(--fraco); margin: 6px 0; }
 .lista-telas { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
 .lista-telas .item { font-size: 12.5px; padding: 6px 8px; }
 .grade2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.seletor-modelo { display: inline-flex; gap: 4px; align-items: center; }
+.seletor-modelo input { width: 150px; }
+.seletor-modelo.compacto select { border-radius: 999px; padding: 4px 10px; font-size: 12.5px; border-color: var(--borda); background: var(--painel); max-width: 170px; }

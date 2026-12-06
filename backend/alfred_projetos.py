@@ -31,7 +31,7 @@ def redact(texto):
     from harness.execution.minimize import redact as _r
     return _r(texto)
 
-VERSAO_ESQUEMA = 5
+VERSAO_ESQUEMA = 6
 MODOS_CONVERSA = ("local", "worktree")
 PERMISSOES_CONVERSA = ("auto", "perguntar", "agente", "conversar")
 DESTINOS = ("auto", "local", "claude", "codex")
@@ -427,7 +427,26 @@ class Estudio:
                 except Exception:
                     self.db.execute("ROLLBACK")
                     raise
-        self._migrar_v5(tem_dados)
+        if versao < 5:
+            self._migrar_v5(tem_dados)
+        self._migrar_v6()
+
+    def _migrar_v6(self):
+        """2.3.0: modelo escolhido por provedor na conversa e o modelo registrado em cada turno."""
+        with self.lock:
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 6:
+                return
+            self.db.execute("BEGIN")
+            try:
+                if "modelos" not in {r[1] for r in self.db.execute("PRAGMA table_info(conversas)")}:
+                    self.db.execute("ALTER TABLE conversas ADD COLUMN modelos TEXT NOT NULL DEFAULT '{}'")
+                if "modelo" not in {r[1] for r in self.db.execute("PRAGMA table_info(turnos)")}:
+                    self.db.execute("ALTER TABLE turnos ADD COLUMN modelo TEXT")
+                self.db.execute("PRAGMA user_version=6")
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
 
     def _migrar_v5(self, tem_dados):
         """Fase S: o padrão novo é Livre, mas conversas que já existiam mantêm o comportamento que tinham
@@ -453,7 +472,7 @@ class Estudio:
                     # Aviso único e dispensável na primeira abertura depois de atualizar.
                     self.db.execute("INSERT OR IGNORE INTO preferencias VALUES (?,?,?)",
                                     ("dica:aviso_regime", _j("pendente"), agora))
-                self.db.execute("PRAGMA user_version=5")
+                self.db.execute("PRAGMA user_version=5")  # v6 em seguida (_migrar_v6)
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")
@@ -773,6 +792,7 @@ class Estudio:
         d["sandbox_escolhido"] = bool(d.get("sandbox"))
         d["skills_ligadas"] = bool(d.get("skills_ligadas", 1))
         d["supervisora"] = {"ligada": False, "juiz": "auto", **_l(d.get("supervisora"), {})}
+        d["modelos"] = {k: v for k, v in _l(d.get("modelos"), {}).items() if v}
         princ = self._principal(d)
         d["pasta_efetiva"] = princ["caminho"] if princ else d.get("pasta")
         return d
@@ -837,9 +857,10 @@ class Estudio:
                 titulo = " ".join(str(doc.get("titulo") or "Nova conversa").split())[:120]
                 self.db.execute(
                     "INSERT INTO conversas (id, titulo, criada, atualizada, projeto_id, modo, estado, preset, destino,"
-                    " permissao, regime, pasta, sandbox, teto_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " permissao, regime, pasta, sandbox, teto_usd, modelos) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (cid, titulo, agora, agora, pid, modo, "ociosa", doc.get("preset") or None, destino, permissao,
-                     regime, pasta, int(bool(doc.get("sandbox"))), self._teto(doc.get("teto_usd"))))
+                     regime, pasta, int(bool(doc.get("sandbox"))), self._teto(doc.get("teto_usd")),
+                     _j(self._modelos(doc["modelos"]) if "modelos" in doc else self._modelos_padrao())))
                 if pid:
                     self._herdar_dirs(cid, pid)
                 for d in dirs:
@@ -917,6 +938,10 @@ class Estudio:
             mudar["teto_usd"] = self._teto(doc["teto_usd"])
         if "skills_ligadas" in doc:
             mudar["skills_ligadas"] = int(bool(doc["skills_ligadas"]))
+        if "modelos" in doc:
+            with self.lock:
+                atuais = _l(self._conversa(cid)["modelos"], {})
+            mudar["modelos"] = _j({k: v for k, v in {**atuais, **self._modelos(doc["modelos"], parcial=True)}.items() if v})
         if "supervisora" in doc:
             sv = doc["supervisora"]
             if not isinstance(sv, dict) or (sv.get("juiz") not in (None, *DESTINOS)):
@@ -961,6 +986,10 @@ class Estudio:
                                     (*mudar.values(), cid))
                 if mudar.get("regime") == "protegido":
                     self._preparar_protegido(cid)
+                if "modelos" in mudar:  # a escolha vira também o padrão das conversas novas
+                    pad = {**self._modelos_padrao_sem_lock(), **_l(mudar["modelos"], {})}
+                    self.db.execute("INSERT OR REPLACE INTO preferencias VALUES (?,?,?)",
+                                    ("modelos_padrao", _j(pad), time.time()))
                 if mudar.get("projeto_id"):
                     self._herdar_dirs(cid, mudar["projeto_id"])
                 if "titulo" in mudar:
@@ -973,6 +1002,29 @@ class Estudio:
             return self._conv_dict(self._conversa(cid))
 
     # ---------------------------------------------- Fase S: regime, pasta, ajustes
+    @staticmethod
+    def _modelos(m, parcial=False):
+        """{claude|codex|local: nome} — nome curto validado; None/"" = padrão do CLI / automático."""
+        import re as _re
+        if not isinstance(m, dict) or set(m) - {"claude", "codex", "local"}:
+            raise Erro(400, "modelos deve ser {claude, codex, local: nome}")
+        out = {}
+        for k, v in m.items():
+            if v in (None, ""):
+                out[k] = None if parcial else None
+                continue
+            if not isinstance(v, str) or not _re.match(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}$", v.strip()):
+                raise Erro(400, f"nome de modelo inválido para {k}: use letras, números e . _ : / @ + -")
+            out[k] = v.strip()
+        return out if parcial else {k: v for k, v in out.items() if v}
+
+    def _modelos_padrao_sem_lock(self):
+        l = self.db.execute("SELECT valor FROM preferencias WHERE chave='modelos_padrao'").fetchone()
+        return _l(l[0], {}) if l else {}
+
+    def _modelos_padrao(self):
+        return {k: v for k, v in self._modelos_padrao_sem_lock().items() if v}
+
     @staticmethod
     def _teto(v):
         if v in (None, "", 0):
@@ -1283,9 +1335,10 @@ class Estudio:
             trabalho = {"atalho": atalho, "origem_atalho": "linguagem"} if atalho else {}
             self.db.execute(
                 "INSERT INTO turnos (id, conversa_id, n, command_id, criado, atualizado, tipo, pedido, preset, destino,"
-                " permissao, request_id, estado, trabalho, pai) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " permissao, request_id, estado, trabalho, pai, modelo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (tid, cid, n, comando, agora, agora, tipo, pedido, doc.get("preset") or c["preset"], destino,
-                 permissao, "turno-" + tid, "executando", _j(trabalho), pai))
+                 permissao, "turno-" + tid, "executando", _j(trabalho), pai,
+                 _l(c["modelos"], {}).get(destino) if tipo != "comando" else None))
             if c["titulo"] in ("", "Nova conversa") and tipo != "comando":
                 titulo = " ".join(pedido.split())[:80]
                 self.db.execute("UPDATE conversas SET titulo=? WHERE id=?", (titulo, cid))
