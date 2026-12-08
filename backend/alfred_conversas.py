@@ -15,6 +15,7 @@ import urllib.parse
 import alfred_atalhos
 import alfred_avisos
 import alfred_projetos as ap
+import alfred_tarefa as tarefa
 from alfred_projetos import Erro
 
 # Supervisora ligada na conversa (Opções ou /supervisora on): todo pedido é delegado com estes critérios.
@@ -127,8 +128,17 @@ class Executor:
         except Exception as e:  # noqa: BLE001 — a thread não pode morrer calada
             if self.fechando():
                 return  # o Alfred está fechando: o turno continua "executando" e é retomado na próxima subida
-            self.log(f"turno {tid}: falha interna {type(e).__name__}: {e}")
-            self.e.concluir_turno(tid, estado="falhou", erro=f"falha interna: {type(e).__name__}",
+            self.log(f"turno {tid}: {type(e).__name__}: {e}")
+            # 2.3.3: plano do agente fica interrompido e retomável; permissão vira explicação com o caminho.
+            if turno["tipo"] == "agente" and self.agente is not None and self.agente.interromper_turno(turno, e):
+                return
+            if tarefa.eh_permissao(e):
+                expl = tarefa.explicar_permissao(getattr(e, "filename", None), "ler", e)
+                self.e.atualizar_trabalho(tid, retomada={"explicacao": expl})
+                self.e.concluir_turno(tid, estado="falhou", erro=f"permissão negada: {expl['texto']} "
+                                      f"({type(e).__name__}: {e})"[:600], dur_ms=int((time.time() - inicio) * 1000))
+                return
+            self.e.concluir_turno(tid, estado="falhou", erro=f"falha interna: {type(e).__name__}: {e}"[:300],
                                   dur_ms=int((time.time() - inicio) * 1000))
         finally:
             with self.lock:

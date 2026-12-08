@@ -123,6 +123,7 @@ function Harness() {
             {["none", "json", "python", "bash", "schema"].map((m) => <option key={m}>{m}</option>)}</select></label>
           <label>Reparos (max_retries)<input type="number" min={0} value={campos.max_retries} onChange={(e) => mudar("max_retries", Number(e.target.value))} /></label>
           <label>Chamadas por conversa<input type="number" min={1} value={campos.max_calls} onChange={(e) => mudar("max_calls", Number(e.target.value))} /></label>
+          <label>Tempo por conversa (s)<input type="number" min={1} value={campos.total_budget_s} onChange={(e) => mudar("total_budget_s", Number(e.target.value))} data-testid="cfg-tempo-conversa" /></label>
           <label>US$ por conversa<input value={campos.max_cost_usd ?? ""} onChange={(e) => mudar("max_cost_usd", e.target.value === "" ? null : Number(e.target.value))} placeholder="sem teto" /></label>
           <label>Timeout por chamada (s)<input type="number" min={1} value={campos.timeout_s} onChange={(e) => mudar("timeout_s", Number(e.target.value))} /></label>
         </div>

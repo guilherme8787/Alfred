@@ -11,6 +11,7 @@ const TURNO = "t[a-f0-9]{15}";
 const ART = "a[a-f0-9]{15}";
 const APROV = "ap-[a-f0-9]{12}";
 const SNAP = "[A-Za-z0-9._:-]{1,160}";
+const PLANO = "pl-[a-f0-9]{12}";
 
 type Regra = { metodo: "GET" | "POST" | "PUT" | "DELETE"; rota: RegExp; consulta?: string[] };
 
@@ -64,6 +65,8 @@ export const REGRAS: Regra[] = [
   r("PUT", `/v1/conversas/${CONVERSA}/diretorios`),
   r("POST", `/v1/conversas/${CONVERSA}/(indexar|contexto|turnos|terminal)`),
   r("POST", `/v1/conversas/${CONVERSA}/diff/(trecho|commit|aplicar|pr)`),
+  // 2.3.3: tarefa que parou num passo continua dele (outro destino, pular ou encerrar)
+  r("POST", `/v1/conversas/${CONVERSA}/planos/${PLANO}/retomar`),
   r("DELETE", `/v1/conversas/${CONVERSA}/permissoes`),
   r("GET", `/v1/conversas/${CONVERSA}/turnos/${TURNO}`),
   r("GET", `/v1/conversas/${CONVERSA}/turnos/${TURNO}/contexto`),

@@ -28,9 +28,49 @@ import hashlib
 
 import alfred_atalhos as atalhos
 import alfred_fontes as fontes
+import alfred_tarefa as tarefa
 from alfred_projetos import DESTINOS, NUNCA_AUTO, PERMISSOES_PADRAO, REGIME_PADRAO, Erro, _j, _l, limpar
 
 TIPOS_PASSO = ("ler", "analisar", "comando", "sandbox", "escrever", "esteira", "externo")
+# 2.3.3: passo resolvido não roda de novo na retomada ("Tentar de novo" continua do passo que falhou).
+RESOLVIDOS = ("concluido", "recusado", "pulado", "nao_verificado", "cancelado")
+TENTATIVAS_ESCRITA = 3   # 1 + 2 novas tentativas com o problema como feedback ao modelo
+SO_CONSULTA = {"--version", "-v", "-V", "version", "--help", "-h", "help", "--list-langs"}
+REGRAS_PLANO = (
+    "\n\nRegras do plano: (1) para saber se um programa, pasta ou arquivo existe, use um passo {cmd} com um comando "
+    "de consulta (ex.: [\"ls\", \"-la\", caminho] ou [\"programa\", \"--version\"]) — nunca suponha; \"analisar\" só "
+    "raciocina sobre o que passos anteriores leram ou executaram. (2) \"escrever\" cria ou edita arquivos e já cria "
+    "as pastas que faltam: não faça passo só para criar pasta; em args.arquivos liste os caminhos relativos à pasta "
+    "de trabalho. (3) para testar com uma imagem quando a pessoa não indicou nenhuma, escreva {img} no lugar do "
+    "caminho, só dentro de args.comando de um passo {cmd}: o Alfred gera uma imagem com texto conhecido (nunca "
+    "escreva {img} dentro de arquivos). (4) siga o lugar e o formato dos exemplos existentes e use só o que os "
+    "fatos verificados mostram (versões, idiomas, opções), quando houver; use o nome que a pessoa pediu, na forma "
+    "dos exemplos (ex.: minúsculas). (5) use o mínimo de passos; se o pedido "
+    "cria algo que roda (script, skill, comando), termine com um passo {cmd} que teste de verdade o programa que ele "
+    "usa, chamando o programa direto com a sintaxe do uso nos fatos (nunca abra outro assistente de IA, como "
+    "\"opencode run\", \"claude\" ou \"codex\", para testar); não escreva o mesmo arquivo duas vezes.")
+
+
+ASSISTENTES = {"claude", "codex", "gemini", "aider", "cursor-agent", "llm", "chatgpt"}
+
+
+def _abre_assistente(argv):
+    base = os.path.basename(argv[0]) if argv else ""
+    return base in ASSISTENTES or (base in ("opencode", "ollama") and argv[1:2] == ["run"])
+
+
+def _executavel_se_script(destino, conteudo):
+    """Script com shebang ("#!") que o agente cria ou reescreve sai executável (x onde há r): senão o próprio passo
+    de teste do plano bate em "permissão negada" (achado na prova real da 2.3.3)."""
+    if isinstance(conteudo, str) and conteudo.startswith("#!"):
+        modo = os.stat(destino).st_mode & 0o777
+        os.chmod(destino, modo | ((modo & 0o444) >> 2))
+
+
+def _erro(codigo, msg, tipo="server_error", **extra):
+    e = Erro(codigo, msg, tipo)
+    e.extra = extra
+    return e
 PERMISSAO_DO_PASSO = {"ler": "ler_fontes", "sandbox": "executar_sandbox", "comando": "executar_sandbox",
                       "escrever": "escrever_worktree", "esteira": "iniciar_esteira", "externo": "efeito_externo"}
 # "Aprovar nesta conversa" não vale para o que sai da máquina nem para mexer no repositório do usuário.
@@ -157,8 +197,38 @@ class Agente:
         base = os.path.dirname(os.path.abspath(db)) if db else "/tmp"
         self.pasta_worktrees = os.path.join(base, "worktrees")
         self.pasta_pontos = os.path.join(base, "pontos")
+        self.pasta_amostras = os.path.join(base, "amostras")
         with self.e.lock:  # reservas vencidas de uma execução anterior não seguram nada
             self.e.db.execute("DELETE FROM reservas WHERE expira < ?", (time.time(),))
+        self.reconciliar()
+
+    def reconciliar(self):
+        """2.3.3: plano que ficou "executando" com o turno já encerrado (exceção que derrubou o turno antes da
+        2.3.3) vira "interrompido" — retomável, com o passo do meio marcado como falho. Nada fica órfão."""
+        with self.e.lock:
+            orfaos = [r[0] for r in self.e.db.execute(
+                "SELECT p.id FROM planos p JOIN turnos t ON t.id = p.turno_id WHERE p.estado='executando' "
+                "AND t.estado <> 'executando'")]
+        for pid in orfaos:
+            try:
+                plano = self.plano(pid)
+                p = next((x for x in plano["passos"] if x["estado"] == "executando"), None) or \
+                    next((x for x in plano["passos"] if x["estado"] not in RESOLVIDOS), None)
+                t = self.e.turno(plano["turno_id"])
+                self._interromper(pid, p, t.get("erro") or "o turno foi encerrado no meio deste passo",
+                                  falha="sistema", concluir=False)
+            except Exception as e:  # noqa: BLE001 — reconciliar nunca impede a subida
+                self.log(f"reconciliar {pid}: {type(e).__name__}: {e}")
+        # Passo com destino trocado que não terminou (o app fechou no meio): o "Só local" volta.
+        with self.e.lock:
+            pendurados = [(r[0], r[1], r[2], r[3]) for r in self.e.db.execute(
+                "SELECT s.id, s.args, p.conversa_id, p.turno_id FROM passos s JOIN planos p ON p.id = s.plano_id "
+                "WHERE s.args LIKE '%_restaurar_destino%'")]
+        for sid, args, cid, tid in pendurados:
+            try:
+                self._restaurar_destino(cid, tid, {"id": sid, "args": _l(args, {})})
+            except Exception as e:  # noqa: BLE001
+                self.log(f"reconciliar destino {sid}: {type(e).__name__}: {e}")
 
     @staticmethod
     def regime(conv):
@@ -458,16 +528,22 @@ class Agente:
         with self.e.lock:
             self.e.db.execute("UPDATE planos SET estado=?, atualizado=? WHERE id=?", (estado, time.time(), pid))
 
-    def chamar_modelo(self, t, sufixo, tarefa, contexto, papel, json_estrito=False):
-        """Uma geração do agente pelo harness, com request_id derivado (idempotente na retomada)."""
+    def destino_efetivo(self, t, papel, destino=None):
+        return destino or (t["destino"] if t["destino"] != "auto" else self.papeis()[papel]["destino"])
+
+    def chamar_modelo(self, t, sufixo, pedido, contexto, papel, json_estrito=False, destino=None, preset=None):
+        """Uma geração do agente pelo harness, com request_id derivado (idempotente na retomada). `destino`:
+        troca escolhida pela pessoa só para este passo (2.3.3)."""
         import alfred_harness as ah
         h = self.ponte.harness_http()
         pap = self.papeis()[papel]
-        doc = {"request_id": f"{t['request_id']}-{sufixo}", "subtask": f"[{papel}] {pap['instrucao']}\n\n{tarefa}",
+        doc = {"request_id": f"{t['request_id']}-{sufixo}", "subtask": f"[{papel}] {pap['instrucao']}\n\n{pedido}",
                "clean_context": contexto, "conversation_id": t["conversa_id"],
-               "destino": t["destino"] if t["destino"] != "auto" else pap["destino"],
+               "destino": self.destino_efetivo(t, papel, destino),
                "modelos": self.e.conversa(t["conversa_id"])["modelos"]}
-        if json_estrito and h.preset("json-estrito") is not None:
+        if preset and h.preset(preset) is not None:
+            doc["preset"] = preset
+        elif json_estrito and h.preset("json-estrito") is not None:
             doc["preset"] = "json-estrito"
         try:
             res, _ = h.executar(doc, self.ex.ator(), ah.CancelToken())
@@ -475,7 +551,7 @@ class Agente:
             raise Erro(e.codigo, e.msg, e.tipo)
         self.e.atualizar_trabalho(t["id"], fases=[{"etapa": sufixo, "papel": papel, "fonte": res.source.value,
                                                    "modelo": res.model, "tentativas": res.attempts,
-                                                   "status": res.status.value}])
+                                                   "status": res.status.value, "destino": doc["destino"]}])
         custo = res.cost_usd
         trab = self.e.turno(t["id"])["trabalho"]
         acum = trab.get("custo_agente", {"conhecido": 0.0, "sem_custo": 0})
@@ -501,14 +577,37 @@ class Agente:
             if plano["estado"] == "executando":
                 self.executar_plano(plano["id"])
             return
+        reg = self.regime(conv)
+        fatos = None
+        if reg != "protegido":
+            raiz = self.pasta(conv)
+            if not os.access(raiz, os.R_OK | os.X_OK):   # nenhuma chamada gasta numa pasta que não dá para abrir
+                expl = tarefa.explicar_permissao(raiz, "ler")
+                self.e.atualizar_trabalho(t["id"], retomada={"explicacao": expl, "antes_do_plano": True})
+                raise Erro(403, f"permissão negada: {expl['texto']}", "permission_error")
+            # O plano nasce da máquina: programas citados no pedido, versões, pastas de configuração e exemplos
+            # existentes (Equilibrado só olha o sistema de arquivos: rodar programa ali pergunta antes).
+            fatos = tarefa.descobrir(t["pedido"], raiz, executar=reg == "livre", limpar=limpar,
+                                     eh_segredo=fontes.eh_segredo, excluir=self.e.proibidos)
+            if fatos["comandos"]:
+                self.e.atualizar_trabalho(t["id"], comandos=[shlex.join(c["argv"]) for c in fatos["comandos"]],
+                                          terminal=[{"comando": shlex.join(c["argv"]), "exit": c["exit"],
+                                                     "onde": "pasta", "saida": c["saida"][-2000:]}
+                                                    for c in fatos["comandos"]])
         snap = self.ex.contexto_do_turno(t, anexos)
-        tipos = [x for x in TIPOS_PASSO if x != ("comando" if self.regime(conv) == "protegido" else "sandbox")]
+        tipos = [x for x in TIPOS_PASSO if x != ("comando" if reg == "protegido" else "sandbox")]
+        if not any(d["papel"] == "trabalho" and d.get("incluido", True) for d in conv["diretorios"]):
+            tipos.remove("esteira")   # esteira é do backlog de um projeto; sem ele o planejador nem a vê
+        cmd = "sandbox" if "sandbox" in tipos else "comando"
         pedido = (f"Objetivo do usuário:\n{t['pedido']}\n\nResponda SOMENTE com JSON: {{\"objetivo\": texto, \"passos\": "
                   f"[{{\"tipo\": um de {tipos}, \"descricao\": texto, \"papel\": planejador|executor|revisor, "
                   f"\"args\": objeto}}]}}. Args: ler {{arquivos: [caminhos relativos à pasta de trabalho]}}, "
-                  f"analisar {{pergunta}}, {'sandbox' if 'sandbox' in tipos else 'comando'} {{comando: [argv]}}, "
+                  f"analisar {{pergunta}}, {cmd} {{comando: [argv]}}, "
                   f"escrever {{instrucao, arquivos}}, esteira {{acao: iniciar}}, externo {{descricao}}. "
-                  f"No máximo {MAX_PASSOS} passos.")
+                  f"No máximo {MAX_PASSOS} passos." + REGRAS_PLANO.format(cmd=cmd, img=tarefa.MARCADOR_IMAGEM))
+        if fatos and fatos["texto"]:
+            pedido += ("\n\nFatos verificados agora nesta máquina (o Alfred executou e leu; use estes caminhos e "
+                       f"formatos, não suponha outros):\n{fatos['texto']}")
         try:
             bruto = self.chamar_modelo(t, "plano", pedido, snap["texto"], "planejador", json_estrito=True)
         except Erro as e:
@@ -523,26 +622,43 @@ class Agente:
             raise Erro(502, "o planejador não devolveu um plano JSON válido", "server_error")
         pid = "pl-" + uuid.uuid4().hex[:12]
         agora = time.time()
+        desloc = 1 if fatos and fatos["ferramentas"] else 0
         with self.e.lock:
             self.e.db.execute("BEGIN")
             try:
                 self.e.db.execute("INSERT INTO planos VALUES (?,?,?,?,?,?,?)",
                                   (pid, conv["id"], t["id"], "aguardando_aprovacao",
                                    str(doc.get("objetivo") or t["pedido"])[:500], agora, agora))
-                for i, p in enumerate(passos[:MAX_PASSOS], 1):
+                if desloc:   # a descoberta já aconteceu: entra no plano como passo feito, com a evidência
+                    nomes = [f["nome"] for f in fatos["ferramentas"]]
+                    self.e.db.execute("INSERT INTO passos VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                        "ps-" + uuid.uuid4().hex[:12], pid, 1, "descobrir",
+                        f"Descobrir nesta máquina: {', '.join(nomes)} (programa, versão, configuração, exemplos)",
+                        "executor", _j({"ferramentas": nomes}), "concluido",
+                        _j({"descoberta": fatos["ferramentas"], "resposta": fatos["texto"][:8000],
+                            "comandos": [c["argv"] for c in fatos["comandos"]]}), agora))
+                for i, p in enumerate(passos[:MAX_PASSOS], 1 + desloc):
                     tipo = p.get("tipo") if isinstance(p, dict) else None
                     if tipo not in TIPOS_PASSO:
                         raise Erro(502, f"passo {i}: tipo inválido {tipo!r}", "server_error")
                     papel = p.get("papel") if p.get("papel") in PAPEIS_PADRAO else "executor"
+                    args = p.get("args") if isinstance(p.get("args"), dict) else {}
+                    if tipo == "escrever":
+                        args = tarefa.normalizar_alvos(args)
                     self.e.db.execute("INSERT INTO passos VALUES (?,?,?,?,?,?,?,?,?,?)",
                                       ("ps-" + uuid.uuid4().hex[:12], pid, i, tipo, str(p.get("descricao") or tipo)[:300],
-                                       papel, _j(p.get("args") if isinstance(p.get("args"), dict) else {}),
-                                       "pendente", None, agora))
+                                       papel, _j(args), "pendente", None, agora))
                 self.e.db.execute("COMMIT")
             except Exception:
                 self.e.db.execute("ROLLBACK")
                 raise
         self.e.atualizar_trabalho(t["id"], plano_id=pid)
+        if reg != "protegido":   # destino de escrita sem permissão: avisa antes de gastar chamadas gerando arquivos
+            self._ancorar_plano(pid, self.pasta(conv))
+            problema = self._checar_destinos(conv, pid)
+            if problema:
+                return self._interromper(pid, problema.pop("passo"), problema["texto"], explicacao=problema,
+                                         falha="permissao")
         if self.permissao(conv, "plano") == "auto":
             self._estado_plano(pid, "executando")
             self.executar_plano(pid)
@@ -597,7 +713,7 @@ class Agente:
             if self.ex.fechando():
                 return
             self.log(f"plano {pid}: {type(e).__name__}: {e}")
-            self._finalizar(pid, "falhou", erro=str(getattr(e, "msg", e))[:300])
+            self._interromper(pid, None, str(getattr(e, "msg", e))[:300], falha="sistema")
 
     def executar_plano(self, pid):
         with self.lock:
@@ -621,7 +737,7 @@ class Agente:
         conv = self.e.conversa(t["conversa_id"])
         dono = f"plano:{pid}"
         for p in plano["passos"]:
-            if p["estado"] in ("concluido", "recusado", "pulado"):
+            if p["estado"] in RESOLVIDOS:
                 continue
             perm = PERMISSAO_DO_PASSO.get(p["tipo"])
             nivel = self.permissao(conv, perm) if perm else "auto"
@@ -642,36 +758,81 @@ class Agente:
                 return
             self._passo(p["id"], estado="executando")
             try:
-                if p["tipo"] == "escrever":
-                    direto = reg != "protegido"
-                    alvo_res = ("pasta", self.pasta(conv)) if direto else ("worktree", conv["id"])
-                    self.reservar(*alvo_res, dono)
-                    try:
-                        res = self._passo_escrever_direto(conv, t, p) if direto else self._passo_escrever(conv, t, p)
-                    finally:
-                        self.liberar(*alvo_res, dono)
-                elif p["tipo"] in ("comando", "sandbox"):
-                    res = self._passo_comando(conv, t, p)
-                else:
-                    res = getattr(self, f"_passo_{p['tipo']}")(conv, t, p)
-                if res.get("aguardando"):
-                    self._estado_plano(pid, "aguardando_aprovacao")
-                    self.e.concluir_turno(t["id"], estado="aguardando_aprovacao", resposta=t.get("resposta"))
-                    return
-            except Erro as e:
-                self._passo(p["id"], estado="falhou", resultado={"erro": e.msg})
-                return self._finalizar(pid, "falhou", erro=f"passo {p['n']} ({p['tipo']}): {e.msg}")
-            self._passo(p["id"], estado="concluido", resultado=res)
+                return_now, res = self._rodar_passo_com_teto(conv, t, p, reg, dono, pid)
+            finally:
+                if p["args"].get("_restaurar_destino"):
+                    self._restaurar_destino(conv["id"], t["id"], p)
+            if return_now:
+                return res
+            estado = res.pop("_estado", "concluido") if isinstance(res, dict) else "concluido"
+            self._passo(p["id"], estado=estado, resultado=res)
         self._finalizar(pid, "concluido")
+
+    def _restaurar_destino(self, cid, tid, p):
+        destino = p["args"].get("_restaurar_destino")
+        with self.e.lock:
+            l = self.e.db.execute("SELECT args FROM passos WHERE id=?", (p["id"],)).fetchone()
+            args = {k: v for k, v in _l(l[0] if l else None, {}).items() if k != "_restaurar_destino"}
+            self.e.db.execute("UPDATE passos SET args=? WHERE id=?", (_j(args), p["id"]))
+        p["args"] = args
+        self.e.atualizar_conversa(cid, {"destino": destino}, origem="sistema", turno_id=tid)
+
+    def _rodar_passo_com_teto(self, conv, t, p, reg, dono, pid):
+        """(encerrar_agora, valor): roda um passo; falha vira interrupção retomável, nunca abandona o plano."""
+        try:
+            if p["tipo"] == "escrever":
+                direto = reg != "protegido"
+                alvo_res = ("pasta", self.pasta(conv)) if direto else ("worktree", conv["id"])
+                self.reservar(*alvo_res, dono)
+                try:
+                    res = self._passo_escrever_direto(conv, t, p) if direto else self._passo_escrever(conv, t, p)
+                finally:
+                    self.liberar(*alvo_res, dono)
+            elif p["tipo"] in ("comando", "sandbox"):
+                res = self._passo_comando(conv, t, p)
+            else:
+                res = getattr(self, f"_passo_{p['tipo']}")(conv, t, p)
+            if res.get("aguardando"):
+                self._estado_plano(pid, "aguardando_aprovacao")
+                self.e.concluir_turno(t["id"], estado="aguardando_aprovacao", resposta=t.get("resposta"))
+                return True, None
+        except Erro as e:
+            extra = getattr(e, "extra", None) or {}
+            b = (e.msg or "").lower()
+            falha = extra.get("falha") or (
+                "permissao" if e.tipo == "permission_error" else
+                "recusa" if e.tipo == "awaiting_user_choice" else
+                "orcamento" if e.tipo == "budget_exceeded" or "budget" in b or "max_calls" in b else
+                "modelo" if e.codigo == 502 or e.tipo.startswith("local_") else "passo")
+            if falha in ("modelo", "formato") and self._saldo_esgotado(conv["id"]):
+                # Com o tempo da conversa no fim, o harness ainda tenta listar os modelos com prazo ~0 e devolve
+                # "nenhum runtime/modelo local" — a causa real é o limite, e é ele que a conversa explica.
+                falha = "orcamento"
+            return True, self._interromper(pid, p, e.msg, explicacao=extra.get("explicacao"), falha=falha,
+                                           tentativas=extra.get("tentativas"))
+        except OSError as e:  # 2.3.3: erro do sistema vira explicação com saída, nunca "falha interna"
+            if tarefa.eh_permissao(e):
+                expl = tarefa.explicar_permissao(e.filename, "gravar" if p["tipo"] == "escrever" else "ler", e)
+                return True, self._interromper(pid, p, f"permissão negada: {expl['texto']}", explicacao=expl,
+                                               falha="permissao")
+            return True, self._interromper(pid, p, f"{type(e).__name__}: {e}"[:300], falha="sistema")
+        return False, res
 
     def _finalizar(self, pid, estado, erro=None):
         plano = self.plano(pid)
         self._estado_plano(pid, estado)
         linhas = [f"Objetivo: {plano['objetivo']}"]
+        sem_prova = []
         for p in plano["passos"]:
             r = p.get("resultado") or {}
-            extra = f" (exit {r['exit_code']})" if isinstance(r, dict) and "exit_code" in r else ""
+            extra = f" (exit {r['exit_code']})" if isinstance(r, dict) and r.get("exit_code") is not None else ""
+            if p["estado"] == "nao_verificado":
+                sem_prova.append(p["n"])
+                extra += f" — {r.get('motivo')}" if isinstance(r, dict) and r.get("motivo") else ""
             linhas.append(f"{p['n']}. [{p['estado']}] {p['tipo']}: {p['descricao']}{extra}")
+        if sem_prova:
+            linhas.append(f"\nNão verificado (sem comando ou leitura que provasse): passo(s) "
+                          f"{', '.join(map(str, sem_prova))}.")
         t = self.e.turno(plano["turno_id"])
         custo = t["trabalho"].get("custo_agente", {"conhecido": 0.0, "sem_custo": 0})
         self.e.concluir_turno(plano["turno_id"], estado="concluido" if estado in ("concluido", "recusado") else "falhou",
@@ -679,15 +840,261 @@ class Agente:
                               custo_conhecido=custo["sem_custo"] == 0)
         return estado
 
+    # ------------------------------------------------- 2.3.3: interrupção e retomada
+    def _interromper(self, pid, p, msg, explicacao=None, falha="passo", tentativas=None, concluir=True):
+        """Passo falho não abandona o plano: o que foi feito fica, o passo fica "falhou", o plano "interrompido" e
+        o turno leva `retomada` (o que a conversa oferece: tentar de novo deste passo, outro destino para ele,
+        outra pasta, ajustar permissão, pular quando faz sentido, encerrar)."""
+        plano = self.plano(pid)
+        if isinstance(p, int):
+            p = next((x for x in plano["passos"] if x["n"] == p), None)
+        if p is None:
+            p = next((x for x in plano["passos"] if x["estado"] == "executando"), None)
+        if p is not None:
+            atual = p.get("resultado") if isinstance(p.get("resultado"), dict) else {}
+            self._passo(p["id"], estado="falhou", resultado={**{k: v for k, v in atual.items() if k != "erro"},
+                                                             "erro": msg, **({"explicacao": explicacao}
+                                                                             if explicacao else {})})
+        t = self.e.turno(plano["turno_id"])
+        conv = self.e.conversa(t["conversa_id"])
+        destino = ((p or {}).get("args") or {}).get("_destino") or t["destino"]
+        retomada = {"plano_id": pid, "passo": p["n"] if p else None, "tipo": p["tipo"] if p else None,
+                    "falha": falha, "explicacao": explicacao, "destino": destino, "tentativas": tentativas,
+                    "feitos": [x["n"] for x in plano["passos"] if x["estado"] == "concluido"],
+                    "pendentes": [x["n"] for x in plano["passos"] if x["estado"] not in RESOLVIDOS],
+                    "pular": bool(p) and p["tipo"] in ("ler", "analisar", "comando", "sandbox", "externo", "esteira"),
+                    "alternativas": self._alternativas(conv, destino) if falha in ("formato", "modelo", "recusa")
+                    else []}
+        if explicacao and explicacao.get("pasta_sugerida"):
+            retomada["pasta_sugerida"] = explicacao["pasta_sugerida"]
+        if falha == "orcamento":   # qual limite acabou, com os números reais do saldo da conversa
+            try:
+                import alfred_harness as ah
+                o = ah.orcamento(self.ponte.harness_http(), self.ex.ator(), conv["id"])
+                retomada["limite"] = {"chamadas": [o["chamadas"]["usadas"], o["chamadas"]["maximo"]],
+                                      "tempo_s": [round(o["tempo_s"]["usado"]), round(o["tempo_s"]["total"])]}
+            except Exception:  # noqa: BLE001 — sem o saldo, o aviso fica genérico
+                pass
+        self.e.atualizar_trabalho(t["id"], retomada=retomada)
+        if not concluir:
+            self._estado_plano(pid, "interrompido")
+            return "interrompido"
+        onde = f"passo {p['n']} ({p['tipo']}): " if p else ""
+        return self._finalizar(pid, "interrompido", erro=f"{onde}{msg}"[:600])
+
+    def _saldo_esgotado(self, cid):
+        try:
+            import alfred_harness as ah
+            o = ah.orcamento(self.ponte.harness_http(), self.ex.ator(), cid)
+        except Exception:  # noqa: BLE001
+            return False
+        return o["chamadas"]["restantes"] <= 0 or o["tempo_s"]["restante"] < 10
+
+    def _alternativas(self, conv, atual):
+        """Outro destino só para o passo que falhou, com o custo à vista. Só oferece: em "Só local" nada sai do
+        computador sem a pessoa escolher o botão."""
+        out = []
+        if atual != "local":
+            h = self.ponte.harness_http()
+            try:
+                locais = h.locais() or []
+            except Exception:  # noqa: BLE001
+                locais = []
+            if locais:
+                out.append({"destino": "local", "rotulo": "Só local", "externo": False,
+                            "custo": "US$ 0, não sai do computador"})
+        if atual in ("local", "claude", "codex"):
+            out.append({"destino": "auto", "rotulo": "Automático", "externo": True, "custo": self._custo_externo()})
+        return out
+
+    def _custo_externo(self):
+        try:
+            with self.e.lock:
+                v = self.e.db.execute("SELECT AVG(custo_usd), COUNT(*) FROM (SELECT custo_usd FROM chamadas WHERE "
+                                      "custo_usd > 0 ORDER BY criada DESC LIMIT 20)").fetchone()
+        except Exception:  # noqa: BLE001 — sem a tabela de chamadas o custo só é conhecido depois
+            v = None
+        if v and v[1]:
+            return f"envia para fora; cerca de US$ {v[0]:.3f} por chamada, média de {v[1]} recentes"
+        return "envia para fora; o custo só aparece depois da chamada"
+
+    def _pastas_descobertas(self, pid):
+        out = []
+        for p in self.plano(pid)["passos"]:
+            if p["tipo"] == "descobrir":
+                for f in (p.get("resultado") or {}).get("descoberta") or []:
+                    out += [x for x in f.get("pastas") or [] if x not in out]
+        return out
+
+    def _exemplos(self, pid):
+        out = []
+        for p in self.plano(pid)["passos"]:
+            if p["tipo"] == "descobrir":
+                for f in (p.get("resultado") or {}).get("descoberta") or []:
+                    out += [e["exemplo"] for e in f.get("extensoes") or [] if e.get("exemplo")]
+        return out
+
+    def _ancorar_plano(self, pid, raiz):
+        """Destinos de escrita relativos à pasta de configuração de uma ferramenta (o modelo escreveu
+        `skills/ocr/SKILL.md` pensando na configuração do opencode) passam a apontar para lá, com base no que a
+        descoberta achou. A troca fica registrada em args._ancorados."""
+        pastas = self._pastas_descobertas(pid)
+        if not pastas:
+            return
+        for p in self.plano(pid)["passos"]:
+            if p["tipo"] != "escrever" or not isinstance(p["args"].get("arquivos"), list):
+                continue
+            mapa, novos = {}, []
+            for a in p["args"]["arquivos"]:
+                ancorado = tarefa.ancorar(a, raiz, pastas)
+                if ancorado:
+                    mapa[a] = ancorado
+                novos.append(ancorado or a)
+            if mapa:
+                args = {**p["args"], "arquivos": novos, "_ancorados": mapa}
+                if isinstance(args.get("_conteudos"), dict):
+                    args["_conteudos"] = {mapa.get(k, k): v for k, v in args["_conteudos"].items()}
+                with self.e.lock:
+                    self.e.db.execute("UPDATE passos SET args=? WHERE id=?", (_j(args), p["id"]))
+
+    def _checar_destinos(self, conv, pid):
+        """Antes de gerar arquivos: cada destino de escrita do plano existe ou pode ser criado e é gravável, e fica
+        dentro da pasta da conversa (regra do Livre/Equilibrado). Devolve o primeiro problema (com o passo)."""
+        raiz = self.pasta(conv)
+        real = os.path.realpath(raiz)
+        for p in self.plano(pid)["passos"]:
+            if p["tipo"] != "escrever" or p["estado"] in RESOLVIDOS:
+                continue
+            alvos = [a for a in (p["args"].get("arquivos") or []) if isinstance(a, str) and a.strip()]
+            alvos += tarefa.diretorios_do_mkdir(p["args"].get("instrucao"))
+            for a in alvos:
+                cam = os.path.expanduser(a)
+                destino = cam if os.path.isabs(cam) else os.path.join(raiz, cam)
+                destino = os.path.normpath(destino)
+                if not fontes.dentro(raiz, destino) and not os.path.normpath(destino).startswith(real + os.sep):
+                    base = tarefa._existente(os.path.dirname(destino))
+                    prob = {"tipo": "fora_da_pasta", "caminho": destino, "existente": base, "operacao": "gravar",
+                            "texto": f"O plano quer gravar em {destino}, fora da pasta desta conversa ({raiz}). "
+                                     "Aqui o Alfred só grava dentro da pasta da conversa.", "comando": None}
+                    if base and os.path.isdir(base) and os.access(base, os.W_OK | os.X_OK):
+                        prob["pasta_sugerida"] = base
+                    return {**prob, "passo": p["n"]}
+                prob = tarefa.destino_gravavel(destino)
+                if prob:
+                    return {**prob, "passo": p["n"]}
+        return None
+
+    def retomar(self, conv, pid, doc):
+        """"Tentar de novo" de um plano interrompido: continua do passo que falhou (os feitos não repetem), com
+        outro destino só para ele, pulando-o, ou encerra a tarefa marcando o que faltava como cancelado."""
+        plano = self.plano(pid)
+        if plano["conversa_id"] != conv["id"]:
+            raise Erro(404, f"plano {pid} não é desta conversa", "not_found")
+        if plano["estado"] not in ("interrompido", "falhou"):
+            raise Erro(409, f"o plano está {plano['estado']}; não há o que retomar", "conflict")
+        t = self.e.turno(plano["turno_id"])
+        destino = doc.get("destino")
+        if destino is not None and destino not in DESTINOS:
+            raise Erro(400, f"destino inválido: {destino!r}")
+        falho = next((x for x in plano["passos"] if x["estado"] in ("falhou", "executando")), None)
+        if doc.get("encerrar") is True:
+            for x in plano["passos"]:
+                if x["estado"] not in RESOLVIDOS:
+                    atual = x.get("resultado") if isinstance(x.get("resultado"), dict) else {}
+                    self._passo(x["id"], estado="cancelado", resultado={**atual, "motivo": "tarefa encerrada"})
+            self._estado_plano(pid, "encerrado")
+            self.e.atualizar_trabalho(t["id"], retomada=None)
+            feitos = [x["n"] for x in self.plano(pid)["passos"] if x["estado"] == "concluido"]
+            self.e.concluir_turno(t["id"], estado="cancelado", resposta=t.get("resposta"),
+                                  erro="Tarefa encerrada a seu pedido. " + (
+                                      f"Ficou feito: passo(s) {', '.join(map(str, feitos))}." if feitos else
+                                      "Nada foi feito."), custo=t.get("custo_usd"),
+                                  custo_conhecido=t.get("custo_conhecido", True) is not False)
+            return {"object": "alfred.plano", "plano_id": pid, "estado": "encerrado"}
+        if falho is not None:
+            args = dict(falho["args"])
+            args["_rodada"] = int(args.get("_rodada") or 0) + 1   # request_id novo: não devolve a resposta ruim
+            if destino:
+                args["_destino"] = destino
+                if destino != "local" and conv.get("destino") == "local":
+                    # "Só local" é teto central (decisão 154): a escolha explícita da pessoa tira a conversa dele
+                    # só durante este passo (ajuste registrado) e o teto volta ao fim do passo, com ou sem sucesso.
+                    args["_restaurar_destino"] = "local"
+                    self.e.atualizar_conversa(conv["id"], {"destino": destino}, origem="opcoes", turno_id=t["id"])
+            if doc.get("pular") is True:
+                atual = falho.get("resultado") if isinstance(falho.get("resultado"), dict) else {}
+                self._passo(falho["id"], estado="pulado", resultado={**atual, "motivo": "pulado a seu pedido"})
+            else:
+                with self.e.lock:
+                    self.e.db.execute("UPDATE passos SET args=?, estado='pendente', atualizado=? WHERE id=?",
+                                      (_j(args), time.time(), falho["id"]))
+        if self.regime(conv) != "protegido":
+            problema = self._checar_destinos(conv, pid)
+            if problema:
+                n = problema.pop("passo")
+                self._interromper(pid, n, problema["texto"], explicacao=problema, falha="permissao")
+                return {"object": "alfred.plano", "plano_id": pid, "estado": "interrompido", "problema": problema}
+        with self.e.lock:
+            self.e.db.execute("UPDATE turnos SET estado='executando', erro=NULL, atualizado=? WHERE id=?",
+                              (time.time(), t["id"]))
+            self.e.db.execute("UPDATE conversas SET estado='rodando' WHERE id=?", (conv["id"],))
+        self.e.atualizar_trabalho(t["id"], retomada=None, retomadas=[{
+            "em": time.time(), "passo": falho["n"] if falho else None, "destino": destino,
+            "pular": doc.get("pular") is True}])
+        self._estado_plano(pid, "executando")
+        self.ex.publicar("turno", {"conversa_id": conv["id"], "turno_id": t["id"], "estado": "executando"})
+        self._em_fundo(pid)
+        return {"object": "alfred.plano", "plano_id": pid, "estado": "executando",
+                "passo": falho["n"] if falho else None}
+
+    def interromper_turno(self, turno, exc):
+        """Exceção que escapou do turno do agente: o plano (se existe) fica interrompido e retomável."""
+        with self.e.lock:
+            l = self.e.db.execute("SELECT id FROM planos WHERE turno_id=?", (turno["id"],)).fetchone()
+        if l is None:
+            return False
+        if tarefa.eh_permissao(exc):
+            expl = tarefa.explicar_permissao(getattr(exc, "filename", None), "ler", exc)
+            self._interromper(l[0], None, f"permissão negada: {expl['texto']}", explicacao=expl, falha="permissao")
+        else:
+            self._interromper(l[0], None, f"{type(exc).__name__}: {exc}"[:300], falha="sistema")
+        return True
+
     # -------------------------------------------------------------- passos
     def _passo_ler(self, conv, t, p):
         raiz = self.raiz_de_trabalho(conv)
         globs = self._globs(conv)
-        lidos, recusados = [], []
-        for rel in (p["args"].get("arquivos") or [])[:20]:
-            rel = str(rel).lstrip("./") if isinstance(rel, str) else ""
-            if not rel or rel.startswith("/") or ".." in rel.split("/") or not fontes.casa_globs(rel, globs) \
-                    or any(pr and fontes.dentro(pr, os.path.join(raiz, rel)) for pr in self.e.proibidos):
+        lidos, recusados, listados, inexistentes = [], [], [], []
+        for item in (p["args"].get("arquivos") or [])[:20]:
+            rel = os.path.expanduser(item) if isinstance(item, str) else ""
+            if os.path.isabs(rel):   # 2.3.3: absoluto dentro da pasta vale (antes virava "home/..." e sumia)
+                rel = os.path.relpath(os.path.realpath(rel), os.path.realpath(raiz)) \
+                    if fontes.dentro(raiz, rel) else "/" + rel
+            rel = rel.replace(os.sep, "/")
+            while rel.startswith("./"):
+                rel = rel[2:]
+            rel = rel or "."
+            cam = os.path.normpath(os.path.join(raiz, rel))
+            if rel.startswith("/") or ".." in rel.split("/") or \
+                    any(pr and fontes.dentro(pr, cam) for pr in self.e.proibidos):
+                recusados.append(str(item))
+                continue
+            if not os.path.lexists(cam):
+                inexistentes.append(rel)   # verificado de verdade: não existe (o plano não pode supor que existe)
+                continue
+            if os.path.isdir(cam):
+                try:
+                    nomes = sorted(os.listdir(cam))
+                except OSError as e:
+                    if tarefa.eh_permissao(e):
+                        raise
+                    recusados.append(rel)
+                    continue
+                nomes = [n + ("/" if os.path.isdir(os.path.join(cam, n)) else "") for n in nomes
+                         if not fontes.eh_segredo(n)][:200]
+                listados.append({"pasta": rel, "itens": nomes})
+                continue
+            if not fontes.casa_globs(rel, globs):
                 recusados.append(rel)
                 continue
             texto = fontes.ler_texto(raiz, rel)
@@ -696,8 +1103,17 @@ class Agente:
                 continue
             lidos.append({"arquivo": rel, "linhas": texto.count("\n") + 1, "texto": texto[:8000]})
         self.e.atualizar_trabalho(t["id"], arquivos_lidos=[x["arquivo"] for x in lidos])
-        return {"lidos": [x["arquivo"] for x in lidos], "recusados": recusados,
-                "_conteudo": {x["arquivo"]: x["texto"] for x in lidos}}
+        conteudo = {x["arquivo"]: x["texto"] for x in lidos}
+        for x in listados:
+            conteudo[f"{x['pasta']}/ (listagem)"] = "\n".join(x["itens"]) or "(vazia)"
+        for x in inexistentes:
+            conteudo[x] = "(não existe nesta máquina)"
+        res = {"lidos": [x["arquivo"] for x in lidos], "recusados": recusados,
+               "listados": [x["pasta"] for x in listados], "inexistentes": inexistentes, "_conteudo": conteudo}
+        if not (lidos or listados or inexistentes):
+            res["_estado"] = "nao_verificado"
+            res["motivo"] = "nada pôde ser lido" + (f" (recusado: {', '.join(recusados[:5])})" if recusados else "")
+        return res
 
     def _acumulado(self, pid):
         partes = []
@@ -719,10 +1135,24 @@ class Agente:
                                         recuperar=self.ex.recuperador())
         return self.e.texto_do_contexto(pacote) + "\n\n## Passos anteriores\n" + self._acumulado(p["plano_id"])
 
+    @staticmethod
+    def _sufixo(p):
+        rodada = int((p.get("args") or {}).get("_rodada") or 0)
+        return f"p{p['n']}" + (f"-v{rodada}" if rodada else "")
+
     def _passo_analisar(self, conv, t, p):
         pergunta = p["args"].get("pergunta") or p["descricao"]
-        resp = self.chamar_modelo(t, f"p{p['n']}", str(pergunta), self._pacote_compacto(conv, t, p), p["papel"])
-        return {"resposta": resp[:8000]}
+        evidencia = None
+        if tarefa.eh_verificacao(p["descricao"], str(pergunta)):
+            # Verificação só conclui sobre evidência deste turno; sem ela o modelo não é chamado para "supor".
+            evidencia = [x["n"] for x in self.plano(p["plano_id"])["passos"]
+                         if x["n"] < p["n"] and tarefa.tem_evidencia(x.get("resultado"))]
+            if not evidencia:
+                return {"_estado": "nao_verificado", "verificado": False,
+                        "motivo": "nenhum comando ou leitura deste turno confirmou isto; nada foi suposto"}
+        resp = self.chamar_modelo(t, self._sufixo(p), str(pergunta), self._pacote_compacto(conv, t, p), p["papel"],
+                                  destino=p["args"].get("_destino"))
+        return {"resposta": resp[:8000], **({"evidencia": evidencia} if evidencia else {})}
 
     def _passo_sandbox(self, conv, t, p):
         argv = p["args"].get("comando")
@@ -777,21 +1207,11 @@ class Agente:
 
     def _passo_escrever(self, conv, t, p):
         wt = self.worktree(conv)  # modo Local → recusado aqui (trocar para Protegido pelo menu ativa a worktree)
-        instr = p["args"].get("instrucao") or p["descricao"]
-        alvo = ", ".join(map(str, p["args"].get("arquivos") or [])) or "(escolha os arquivos)"
-        atual = self.conteudo_atual(wt, p["args"].get("arquivos"))
-        pedido = (f"{instr}\nArquivos: {alvo}{atual}\nResponda SOMENTE com JSON {{\"arquivos\": [{{\"caminho\": relativo ao "
-                  f"diretório principal, \"conteudo\": texto completo do arquivo}}], \"mensagem\": texto curto}}.")
-        bruto = self.chamar_modelo(t, f"p{p['n']}", pedido, self._pacote_compacto(conv, t, p), p["papel"],
-                                   json_estrito=True)
-        doc = _json_do_modelo(bruto)
-        arquivos = (doc or {}).get("arquivos") if isinstance(doc, dict) else None
-        if not isinstance(arquivos, list) or not arquivos:
-            raise Erro(502, "o executor não devolveu arquivos JSON válidos", "server_error")
+        arquivos, mensagem = self._gerar_arquivos(conv, t, p, "diretório principal", wt)
         escritos = []
-        for a in arquivos[:20]:
+        for a in arquivos:
             rel = self.validar_escrita(conv, a.get("caminho") if isinstance(a, dict) else None)
-            conteudo = a.get("conteudo")
+            conteudo = tarefa.sem_marcador(a.get("conteudo"))
             if not isinstance(conteudo, str) or len(conteudo) > fontes.MAX_ARQUIVO:
                 raise Erro(400, f"conteúdo inválido para {rel}")
             _, red = limpar(conteudo)
@@ -803,6 +1223,7 @@ class Agente:
             fd = os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(conteudo)
+            _executavel_se_script(destino, conteudo)
             escritos.append(rel)
         git(["add", "-N", "--", *escritos], wt)
         diff = git(["diff", "--no-color", "--", *escritos], wt).stdout
@@ -811,7 +1232,6 @@ class Agente:
                                      meta={"arquivos": escritos, "worktree": True})
         self.e.atualizar_trabalho(t["id"], arquivos_editados=escritos, diffs=[art["id"]])
         self.ex.publicar("artefato", {"conversa_id": conv["id"], "turno_id": t["id"], "artefato_id": art["id"]})
-        mensagem = str((doc or {}).get("mensagem") or p["descricao"])[:200]
         if self.permissao(conv, "escrever_worktree") == "auto":
             r = self._commit(conv, mensagem)
             return {"arquivos": escritos, "diff": art["id"], "commit": r.get("commit"), "diff_aprovado": "conversa"}
@@ -905,28 +1325,66 @@ class Agente:
             sub = "" if sub == "." else sub
             info = {"tipo": "git", "topo": topo, "sub": sub, "arvore": self._arvore(topo, sub)}
         else:
+            contagem = 0
+            for atual, dirs, arqs in os.walk(raiz):
+                dirs[:] = [d for d in dirs if d not in fontes.PODA and not any(
+                    pr and fontes.dentro(pr, os.path.join(atual, d)) for pr in self.e.proibidos)]
+                contagem += len(arqs)
+                if contagem > COPIA_MAX_ARQUIVOS:
+                    break
+            if contagem > COPIA_MAX_ARQUIVOS:
+                # 2.3.3: numa pasta como a pessoal (milhões de arquivos) uma cópia parcial de 20 mil arquivos
+                # quaisquer levava minutos e não garantia nada; o ponto fica registrado sem cópia, e o desfazer diz.
+                info = {"tipo": "sem_copia", "parcial": True, "limite_arquivos": COPIA_MAX_ARQUIVOS,
+                        "motivo": f"a pasta tem mais de {COPIA_MAX_ARQUIVOS} arquivos"}
+                with self.e.lock:
+                    self.e.db.execute("INSERT INTO pontos_retorno VALUES (?,?,?,?,?,?,?)",
+                                      (pid, conv["id"], t["id"] if t else None, raiz, _j(info), time.time(), None))
+                return pid
             base = os.path.join(self.pasta_pontos, pid, "copia")
             os.makedirs(base, mode=0o700, exist_ok=True)
-            copiados, total, fora, pulados = [], 0, 0, []
+            copiados, total, fora, pulados, sem_permissao, parou = [], 0, 0, [], [], False
             for atual, dirs, arqs in os.walk(raiz):
+                if parou:
+                    break
                 dirs[:] = [d for d in dirs if d not in fontes.PODA and not any(
                     pr and fontes.dentro(pr, os.path.join(atual, d)) for pr in self.e.proibidos)]
                 for nome in arqs:
                     cam = os.path.join(atual, nome)
                     rel = os.path.relpath(cam, raiz)
-                    if os.path.islink(cam) or not os.path.isfile(cam):
+                    try:
+                        if os.path.islink(cam) or not os.path.isfile(cam):
+                            continue
+                        tam = os.path.getsize(cam)
+                    except OSError:
                         continue
-                    tam = os.path.getsize(cam)
-                    if len(copiados) >= COPIA_MAX_ARQUIVOS or total + tam > COPIA_MAX_BYTES:
+                    if len(copiados) >= COPIA_MAX_ARQUIVOS:
+                        # 2.3.3: chegou ao limite, para de varrer (a pasta pessoal tem milhões de arquivos)
+                        fora, parou = fora + 1, True
+                        break
+                    if total + tam > COPIA_MAX_BYTES:
                         fora += 1
                         continue
                     destino = os.path.join(base, rel)
-                    os.makedirs(os.path.dirname(destino), mode=0o700, exist_ok=True)
-                    shutil.copy2(cam, destino)
+                    try:
+                        os.makedirs(os.path.dirname(destino), mode=0o700, exist_ok=True)
+                        shutil.copy2(cam, destino)
+                    except OSError as e:
+                        # 2.3.3: arquivo que a pessoa não pode ler (ex.: de root, modo 600) não derruba o comando:
+                        # fica fora do ponto de retorno, com o caminho registrado.
+                        if not tarefa.eh_permissao(e):
+                            raise
+                        if os.path.exists(destino):
+                            os.unlink(destino)
+                        sem_permissao.append(rel)
+                        continue
                     copiados.append(rel)
                     total += tam
             pulados = sorted({d for d in os.listdir(raiz) if d in fontes.PODA and os.path.isdir(os.path.join(raiz, d))})
-            info = {"tipo": "copia", "arquivos": copiados, "bytes": total, "parcial": fora > 0, "fora_do_limite": fora,
+            info = {"tipo": "copia", "arquivos": copiados, "bytes": total,
+                    "parcial": fora > 0 or bool(sem_permissao) or parou, "fora_do_limite": fora,
+                    "varredura_interrompida": parou, "sem_permissao": sem_permissao[:50],
+                    "sem_permissao_total": len(sem_permissao),
                     "limite_bytes": COPIA_MAX_BYTES, "limite_arquivos": COPIA_MAX_ARQUIVOS, "pastas_ignoradas": pulados}
         with self.e.lock:
             self.e.db.execute("INSERT INTO pontos_retorno VALUES (?,?,?,?,?,?,?)",
@@ -989,9 +1447,14 @@ class Agente:
             shutil.copy2(origem, destino)
             mexidos.append(rel)
         if info.get("parcial"):
-            fora.append(f"cópia parcial: {info['fora_do_limite']} arquivo(s) acima do limite de "
-                        f"{info['limite_bytes'] // (1024 * 1024)} MiB/{info['limite_arquivos']} arquivos não foram "
-                        "guardados e não voltam; arquivos novos não foram apagados")
+            if info.get("fora_do_limite") or info.get("varredura_interrompida"):
+                fora.append(f"cópia parcial: {'mais de ' if info.get('varredura_interrompida') else ''}"
+                            f"{info['fora_do_limite']} arquivo(s) acima do limite de "
+                            f"{info['limite_bytes'] // (1024 * 1024)} MiB/{info['limite_arquivos']} arquivos não foram "
+                            "guardados e não voltam; arquivos novos não foram apagados")
+            if info.get("sem_permissao_total"):
+                fora.append(f"{info['sem_permissao_total']} arquivo(s) sem permissão de leitura não foram guardados "
+                            f"(ex.: {', '.join(info['sem_permissao'][:3])}); arquivos novos não foram apagados")
         else:  # cópia completa: o que surgiu depois (fora das pastas ignoradas) sai
             for atual, dirs, arqs in os.walk(raiz):
                 dirs[:] = [d for d in dirs if d not in fontes.PODA and not any(
@@ -1038,6 +1501,9 @@ class Agente:
                 com_comando = True
                 if info["tipo"] == "git":
                     mexidos, notas = self._restaurar_git(info, pr["raiz"])
+                elif info["tipo"] == "sem_copia":
+                    mexidos, notas = [], [f"{info['motivo']}: o ponto de retorno não guardou cópia, então os efeitos "
+                                          "desse comando não voltam"]
                 else:
                     mexidos, notas = self._restaurar_copia(pr["id"], info, pr["raiz"])
                 restaurados += mexidos
@@ -1082,32 +1548,120 @@ class Agente:
             partes.append(f"### {rel} (conteúdo atual — preserve tudo o que o pedido não manda mudar)\n```\n{texto}\n```")
         return ("\n\nConteúdo atual dos arquivos:\n" + "\n\n".join(partes)) if partes else ""
 
-    def _gerar_arquivos(self, conv, t, p, raiz_rotulo, raiz=None):
+    def _gerar_arquivos(self, conv, t, p, raiz_rotulo, raiz=None, validar=None):
+        """Arquivos do executor robustos a saída imperfeita (2.3.3): extração tolerante e reparo local; se nada
+        servir (ou o formato não confere com o exemplo existente), nova tentativa com o problema como feedback —
+        até TENTATIVAS_ESCRITA chamadas no passo. `validar(caminho, conteudo)` → problema ou None."""
         instr = p["args"].get("instrucao") or p["descricao"]
-        alvo = ", ".join(map(str, p["args"].get("arquivos") or [])) or "(escolha os arquivos)"
-        atual = self.conteudo_atual(raiz, p["args"].get("arquivos")) if raiz else ""
-        pedido = (f"{instr}\nArquivos: {alvo}{atual}\nResponda SOMENTE com JSON {{\"arquivos\": [{{\"caminho\": relativo à "
-                  f"{raiz_rotulo}, \"conteudo\": texto completo do arquivo}}], \"mensagem\": texto curto}}.")
-        bruto = self.chamar_modelo(t, f"p{p['n']}", pedido, self._pacote_compacto(conv, t, p), p["papel"],
-                                   json_estrito=True)
-        doc = _json_do_modelo(bruto)
-        arquivos = (doc or {}).get("arquivos") if isinstance(doc, dict) else None
-        if not isinstance(arquivos, list) or not arquivos:
-            raise Erro(502, "o executor não devolveu arquivos JSON válidos", "server_error")
-        return arquivos[:20], str((doc or {}).get("mensagem") or p["descricao"])[:200]
+        alvos = [a for a in (p["args"].get("arquivos") or []) if isinstance(a, str)]
+        problemas, inicio, amostras = [], "", []
+
+        def conferir(arquivos):
+            if validar is None:
+                return None
+            return next((x for x in (validar(a["caminho"], a["conteudo"]) for a in arquivos) if x), None)
+
+        def registrar(tentativas, reparo, sem_modelo=False):
+            self.e.atualizar_trabalho(t["id"], escrita=[{"passo": p["n"], "tentativas": tentativas, "reparo": reparo,
+                                                         "problemas": problemas, "amostras": amostras,
+                                                         **({"sem_modelo": True} if sem_modelo else {})}])
+        dados = p["args"].get("_conteudos") if isinstance(p["args"].get("_conteudos"), dict) else {}
+        if alvos and all(a in dados for a in alvos):
+            dado_plano = [{"caminho": a, "conteudo": dados[a]} for a in alvos]
+        else:
+            dado = tarefa.conteudo_da_instrucao(p["args"].get("instrucao")) if len(alvos) == 1 else None
+            dado_plano = [{"caminho": alvos[0], "conteudo": dado}] if dado else None
+        if dado_plano:   # o plano já escreveu o arquivo inteiro: grava sem chamada (se o formato confere)
+            problema = conferir(dado_plano)
+            if problema is None:
+                registrar(0, "conteúdo dado no plano", sem_modelo=True)
+                return dado_plano, p["descricao"][:200]
+            problemas.append(f"o conteúdo dado no plano não confere: {problema}")
+        alvo = ", ".join(alvos) or "(escolha os arquivos)"
+        atual = self.conteudo_atual(raiz, alvos) if raiz else ""
+        base = (f"{instr}\nArquivos: {alvo}{atual}\nResponda SOMENTE com JSON {{\"arquivos\": [{{\"caminho\": relativo à "
+                f"{raiz_rotulo}, \"conteudo\": texto completo do arquivo}}], \"mensagem\": texto curto}}. "
+                "As pastas que faltam são criadas pelo Alfred.")
+        contexto = self._pacote_compacto(conv, t, p)
+        # No modelo local o Alfred recebe a saída crua (preset sem validação): a validação JSON do harness tentaria
+        # de novo por conta própria e devolveria só a última saída, perdendo a que dava para reparar aqui. No
+        # frontier fica o "json-estrito", cujo reparo é local e barato.
+        local = self.destino_efetivo(t, p["papel"], p["args"].get("_destino")) == "local"
+        preset = "rapido" if local else None
+        for k in range(TENTATIVAS_ESCRITA):
+            pedido = base if not problemas else (
+                f"{base}\n\nSua resposta anterior não pôde ser usada: {problemas[-1]}."
+                + (f" Ela começava assim: «{inicio}»." if inicio else "")
+                + " Responda de novo SOMENTE com o objeto JSON pedido, sem texto antes ou depois, com pelo menos um "
+                "arquivo e o conteúdo completo de cada um.")
+            try:
+                bruto = self.chamar_modelo(t, self._sufixo(p) + (f"-r{k}" if k else ""), pedido, contexto,
+                                           p["papel"], json_estrito=not local, destino=p["args"].get("_destino"),
+                                           preset=preset)
+            except Erro as e:
+                if e.tipo != "server_error" or e.codigo != 502 or "invalid_artifact" not in e.msg:
+                    registrar(k, None)
+                    raise
+                bruto = ""   # o frontier esgotou o reparo do harness: conta como tentativa sem arquivos
+                problemas.append(f"o harness rejeitou a resposta ({e.msg[:160]})")
+                continue
+            r = tarefa.extrair_arquivos(bruto, alvos)
+            inicio = " ".join((bruto or "").split())[:160]
+            if r["arquivos"]:
+                problema = conferir(r["arquivos"])
+                if problema is None:
+                    registrar(k + 1, r["reparo"])
+                    return r["arquivos"][:20], str(r["mensagem"] or p["descricao"])[:200]
+                problemas.append(problema)
+            else:
+                problemas.append("a lista \"arquivos\" veio vazia" if r["vazio"] else r["problema"])
+            amostras.append(inicio[:120])
+            # A resposta recusada inteira fica como artefato do turno (local, segredos redigidos): diagnóstico
+            # sem precisar reproduzir; aparece nos Detalhes da conversa.
+            self.e.gravar_artefato(conversa_id=conv["id"], turno_id=t["id"], request_id=t["request_id"],
+                                   tipo="resposta_recusada",
+                                   nome=f"resposta-recusada-turno-{t['n']}-passo-{p['n']}-{k + 1}.txt",
+                                   conteudo=(bruto or "")[:20000], meta={"problema": problemas[-1][:300]})
+        registrar(TENTATIVAS_ESCRITA, None)
+        raise _erro(502, f"o executor não devolveu arquivos utilizáveis em {TENTATIVAS_ESCRITA} tentativas "
+                         f"(último problema: {problemas[-1]})", falha="formato", tentativas=TENTATIVAS_ESCRITA)
 
     def _passo_escrever_direto(self, conv, t, p):
         raiz = self.pasta(conv)
         anterior = p.get("resultado") or {}
+        alvos = [a for a in (p["args"].get("arquivos") or []) if isinstance(a, str) and a.strip()]
+        # Pasta não é arquivo: "mkdir -p x", "x/" ou uma pasta que já existe são criadas pelo Alfred, sem modelo.
+        dirs = tarefa.diretorios_do_mkdir(p["args"].get("instrucao")) if not alvos else []
+        dirs += [a for a in alvos if a.endswith("/") or os.path.isdir(os.path.join(raiz, os.path.expanduser(a)))]
+        arquivos_alvo = [a for a in alvos if a not in dirs]
+        criados = []
+        if dirs and self.permissao(conv, "escrever_worktree") == "auto":
+            for d in dirs:
+                rel = self.validar_escrita_direta(raiz, os.path.expanduser(d).rstrip("/"))
+                os.makedirs(self.caminho_seguro(raiz, rel), exist_ok=True)
+                criados.append(rel)
+            if not arquivos_alvo:
+                return {"diretorios": criados, "direto": True, "sem_modelo": True}
+            p = {**p, "args": {**p["args"], "arquivos": arquivos_alvo}}
         if p["estado"] == "aprovado" and anterior.get("_pendente"):
             propostos = anterior["_pendente"]   # Equilibrado: aprovado, escreve exatamente o que foi mostrado
             mensagem = anterior.get("mensagem") or p["descricao"]
         else:
-            arquivos, mensagem = self._gerar_arquivos(conv, t, p, "pasta de trabalho", raiz)
+            pastas = self._pastas_descobertas(p["plano_id"])
+            exemplos = self._exemplos(p["plano_id"])
+
+            def validar(cam, conteudo):
+                cam = tarefa.ancorar(cam, raiz, pastas) or cam
+                destino = cam if os.path.isabs(cam) else os.path.join(raiz, os.path.expanduser(cam))
+                return tarefa.conferir_formato(destino, conteudo, exemplos)
+            arquivos, mensagem = self._gerar_arquivos(conv, t, p, "pasta de trabalho", raiz,
+                                                      validar=validar if exemplos else None)
             propostos = {}
             for a in arquivos:
-                rel = self.validar_escrita_direta(raiz, a.get("caminho") if isinstance(a, dict) else None)
-                conteudo = a.get("conteudo")
+                cam = a.get("caminho") if isinstance(a, dict) else None
+                cam = tarefa.ancorar(cam, raiz, pastas) or cam   # o mesmo erro de base, agora na resposta
+                rel = self.validar_escrita_direta(raiz, cam)
+                conteudo = tarefa.sem_marcador(a.get("conteudo"))
                 if not isinstance(conteudo, str) or len(conteudo) > fontes.MAX_ARQUIVO:
                     raise Erro(400, f"conteúdo inválido para {rel}")
                 if limpar(conteudo)[1]:
@@ -1132,13 +1686,15 @@ class Agente:
             fd = os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(conteudo)
+            _executavel_se_script(destino, conteudo)
         self._fechar_ponto(ponto, raiz)
         art = self.e.gravar_artefato(conversa_id=conv["id"], turno_id=t["id"], request_id=t["request_id"], tipo="diff",
                                      nome=f"diff-turno-{t['n']}-passo-{p['n']}.patch", conteudo=diff,
                                      meta={"arquivos": sorted(propostos), "worktree": False, "ponto": ponto})
         self.e.atualizar_trabalho(t["id"], arquivos_editados=sorted(propostos), diffs=[art["id"]], pontos=[ponto])
         self.ex.publicar("artefato", {"conversa_id": conv["id"], "turno_id": t["id"], "artefato_id": art["id"]})
-        return {"arquivos": sorted(propostos), "diff": art["id"], "ponto": ponto, "direto": True, "mensagem": mensagem}
+        return {"arquivos": sorted(propostos), "diff": art["id"], "ponto": ponto, "direto": True, "mensagem": mensagem,
+                **({"diretorios": criados} if criados else {})}
 
     def rodar_host(self, conv, argv, prazo_s=PRAZO_COMANDO_S):
         """Comando no computador da pessoa, na pasta da conversa (Livre/Equilibrado sem sandbox)."""
@@ -1158,6 +1714,16 @@ class Agente:
             err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
         except FileNotFoundError:
             codigo, out, err, estourou = 127, "", f"comando não encontrado: {argv[0]}", False
+        except PermissionError:
+            alvo = os.path.join(raiz, argv[0]) if not os.path.isabs(argv[0]) and "/" in argv[0] else argv[0]
+            codigo, out, estourou = 126, "", False
+            err = (f"permissão negada para executar {argv[0]} (falta o bit de execução; para ajustar: "
+                   f"chmod u+x {shlex.quote(alvo)})")
+        except OSError as e:
+            if e.errno != 8:   # ENOEXEC: arquivo sem shebang/formato executável
+                raise
+            codigo, out, estourou = 126, "", False
+            err = f"{argv[0]} não é um executável (falta a linha #! no início do script)"
         return {"argv": list(argv), "exit_code": codigo, "timeout": estourou, "onde": "pasta", "pasta": raiz,
                 "stdout": sanitize_text(out[-MAX_SAIDA:], MAX_SAIDA), "stderr": sanitize_text(err[-3000:], 3000),
                 "dur_ms": int((time.time() - inicio) * 1000), "rede": True}
@@ -1184,10 +1750,33 @@ class Agente:
                                      detalhe={"comando": argv, "motivo": motivo, "pasta": self.pasta(conv)},
                                      turno_id=t["id"], passo_id=p["id"])
                 return {"aguardando": True}
-        ponto = self.checkpoint_pasta(conv, t, self.pasta(conv))
+        # 2.3.3: imagem de teste suposta pelo plano (ou o marcador IMAGEM_DE_TESTE) → imagem gerada pelo Alfred,
+        # com texto conhecido; nunca um caminho inventado como ~/Imagens/teste.png.
+        trocas = tarefa.imagens_supostas(argv, t["pedido"], self.pasta(conv))
+        imagem = None
+        if trocas:
+            imagem = tarefa.gerar_imagem_teste(self.pasta_amostras, f"teste-{p['id']}.png")
+            argv = tarefa.trocar_imagens(argv, trocas, imagem)
+        if imagem and _abre_assistente(argv) and not p["args"].get("_corrigido"):
+            # Testar a skill abrindo outro assistente de IA não prova o programa (e leva minutos): vai direto para a
+            # correção única, com o motivo como feedback.
+            pulado = {"exit_code": None, "stdout": "", "stderr": f"teste não executado: {shlex.join(argv[:2])} abriria "
+                      "outro assistente de IA; chame o programa da skill direto"}
+            corrigido = self._corrigir_teste(conv, t, p, pulado)
+            if corrigido is not None:
+                return corrigido
+            return {"argv": argv, "exit_code": None, "_estado": "nao_verificado", "nao_executado": True,
+                    "motivo": "o teste abriria outro assistente de IA e não foi executado",
+                    "imagem_teste": {"caminho": imagem, "no_lugar_de": trocas, "texto_esperado": tarefa.TEXTO_TESTE,
+                                     "confere": False}}
+        # Comando que só consulta (ls, cat, --version, --help…) não tem efeito a desfazer: sem cópia da pasta.
+        so_consulta = atalhos.comando_de_consulta(argv) or (len(argv) >= 2 and all(a in SO_CONSULTA for a in argv[1:]))
+        ponto = None if so_consulta else self.checkpoint_pasta(conv, t, self.pasta(conv))
+        inicio = time.time()
         r = self.rodar_host(conv, argv)
-        self._fechar_checkpoint(ponto)
-        self.e.atualizar_trabalho(t["id"], pontos=[ponto])
+        if ponto:
+            self._fechar_checkpoint(ponto)
+            self.e.atualizar_trabalho(t["id"], pontos=[ponto])
         texto = f"$ {shlex.join(argv)}\n{r['stdout']}\n{r['stderr']}\n[exit {r['exit_code']}]"
         art = self.e.gravar_artefato(conversa_id=conv["id"], turno_id=t["id"], request_id=t["request_id"],
                                      tipo="terminal", nome=f"comando-turno-{t['n']}-passo-{p['n']}.txt", conteudo=texto,
@@ -1195,11 +1784,88 @@ class Agente:
         self.e.atualizar_trabalho(t["id"], comandos=[shlex.join(argv)], terminal=[{
             "comando": shlex.join(argv), "exit": r["exit_code"], "onde": "pasta", "saida": (r["stdout"] + r["stderr"])[-2000:],
             "artefato": art["id"]}])
-        return {**r, "artefato": art["id"]}
+        res = {**r, "artefato": art["id"], **({"sem_ponto": "comando de consulta"} if so_consulta else {})}
+        if imagem:
+            lido = r["stdout"] + "\n" + r["stderr"] + "\n" + tarefa.saidas_gravadas(argv, self.pasta(conv), inicio)
+            confere = r["exit_code"] == 0 and tarefa.texto_confere(lido)
+            if not confere and not p["args"].get("_corrigido"):
+                corrigido = self._corrigir_teste(conv, t, p, r)
+                if corrigido is not None:
+                    return corrigido
+            res["imagem_teste"] = {"caminho": imagem, "no_lugar_de": trocas, "texto_esperado": tarefa.TEXTO_TESTE,
+                                   "confere": confere}
+            if not confere:
+                res["_estado"] = "nao_verificado"
+                res["motivo"] = f"a saída não trouxe o texto da imagem de teste ({tarefa.TEXTO_TESTE})"
+        return res
+
+    def _corrigir_teste(self, conv, t, p, r):
+        """Teste com a imagem gerada que falhou por uso errado do programa (ex.: `--lang` no lugar de `-l`): uma
+        única correção pelo modelo, com o erro e o uso documentado (nos fatos) como feedback, e roda de novo."""
+        original = p["args"].get("comando")
+        motivo = (f"exit {r['exit_code']}\n{(r['stderr'] or r['stdout'])[-800:]}" if r.get("exit_code") not in (0, None)
+                  else (r.get("stderr") or f"a saída não trouxe o texto da imagem de teste ({tarefa.TEXTO_TESTE})"))
+        pedido = (f"O comando de teste falhou.\n$ {shlex.join(original) if isinstance(original, list) else original}\n"
+                  f"{motivo}\nCorrija só o comando: chame o programa direto (nunca outro assistente de IA), com a "
+                  f"sintaxe de uso que está nos fatos verificados (passos anteriores), {tarefa.MARCADOR_IMAGEM} no "
+                  "lugar da imagem e o texto reconhecido saindo na tela (stdout). Responda SOMENTE com JSON "
+                  "{\"comando\": [argv]}.")
+        local = self.destino_efetivo(t, p["papel"], p["args"].get("_destino")) == "local"
+        try:
+            bruto = self.chamar_modelo(t, self._sufixo(p) + "-c1", pedido, self._pacote_compacto(conv, t, p),
+                                       p["papel"], json_estrito=not local, destino=p["args"].get("_destino"),
+                                       preset="rapido" if local else None)
+        except Erro as e:
+            self.log(f"correção do teste (passo {p['n']}): {e.msg}")
+            return None
+        doc = _json_do_modelo(bruto)
+        novo = doc.get("comando") if isinstance(doc, dict) else doc
+        if isinstance(novo, str):
+            try:
+                novo = shlex.split(novo)
+            except ValueError:
+                novo = None
+        if not (isinstance(novo, list) and novo and all(isinstance(a, str) for a in novo)) or novo == original:
+            return None
+        res = self._passo_comando(conv, t, {**p, "args": {**p["args"], "comando": novo, "_corrigido": True}})
+        res["correcao"] = {"de": original, "para": novo, "erro_original": (r.get("stderr") or "")[-300:]}
+        if (res.get("imagem_teste") or {}).get("confere") and isinstance(original, list):
+            removidas = [a for a in original if a.startswith("-") and a not in novo]
+            if removidas and self.permissao(conv, "escrever_worktree") == "auto":
+                res["ajustados"] = self._ajustar_arquivos(conv, t, p, removidas, novo, r)
+        return res
+
+    def _ajustar_arquivos(self, conv, t, p, removidas, novo, r):
+        """O teste aprendeu que uma opção não existe (ex.: `--lang` no tesseract): os arquivos que este plano criou
+        e que ainda mostram essa opção são corrigidos — o modelo devolve o arquivo inteiro, com a mesma conferência
+        de formato; grava com ponto de retorno. Falha aqui não derruba o teste (fica registrada)."""
+        raiz = self.pasta(conv)
+        criados = []
+        for x in self.plano(p["plano_id"])["passos"]:
+            if x["tipo"] == "escrever" and x["estado"] == "concluido":
+                criados += [a for a in (x.get("resultado") or {}).get("arquivos") or [] if a not in criados]
+        ajustados = []
+        for rel in criados:
+            texto = fontes.ler_texto(raiz, rel)
+            if not texto or not any(re.search(rf"(?<![\w-]){re.escape(o)}(?![\w-])", texto) for o in removidas):
+                continue
+            ajuste = {**p, "n": f"{p['n']}a{len(ajustados) + 1}", "tipo": "escrever", "args": {
+                "arquivos": [rel], "instrucao": (
+                    f"O teste mostrou que {', '.join(removidas)} não existe: {(r.get('stderr') or '')[-200:]} O comando "
+                    f"que funcionou foi: {shlex.join(novo)}. Corrija só o uso desse programa neste arquivo, com a "
+                    "sintaxe de uso dos fatos verificados, mantendo todo o resto igual (inclusive o frontmatter).")}}
+            try:
+                feito = self._passo_escrever_direto(conv, t, ajuste)
+                ajustados += feito.get("arquivos") or []
+            except (Erro, OSError) as e:
+                self.log(f"ajuste de {rel} depois do teste: {getattr(e, 'msg', e)}")
+        return ajustados
 
     def _passo_esteira(self, conv, t, p):
         import alfred_harness as ah
         h = self.ponte.harness_http()
+        if not any(d["papel"] == "trabalho" and d.get("incluido", True) for d in conv["diretorios"]):
+            return {"_estado": "pulado", "motivo": "esteira só existe num projeto com backlog; este pedido não tem um"}
         repo = self.principal(conv)["caminho"]
         try:
             st, corpo, _ = ah.esteira(h, "iniciar", {"repo": repo}, {})
@@ -1392,6 +2058,19 @@ class Agente:
             return {"object": "list", "data": self.pontos(cid)}
         if sub == ["planos"] and metodo == "GET":
             return {"object": "list", "data": self.planos(cid)}
+        if len(sub) == 3 and sub[0] == "planos" and sub[2] == "retomar" and metodo == "POST":
+            if not re.match(r"^pl-[0-9a-f]{12}$", sub[1]):
+                raise Erro(400, "id de plano inválido")
+            doc = corpo(h)
+            cmd = doc.get("command_id")
+            with self.e.lock:
+                feito = self.e._comando_feito(cmd, "retomar", sub[1])
+            if feito:
+                return feito
+            res = self.retomar(conv, sub[1], doc)
+            with self.e.lock:
+                self.e._comando_gravar(cmd, "retomar", sub[1], res)
+            return res
         if sub == ["aprovacoes"] and metodo == "GET":
             return {"object": "list", "data": self.aprovacoes(cid, pendentes=bool(consulta.get("pendentes")))}
         if sub == ["permissoes"] and metodo == "GET":

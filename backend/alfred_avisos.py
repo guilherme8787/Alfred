@@ -25,11 +25,92 @@ def _sem(texto, *saidas, tipo, comando=None):
     return out
 
 
+def _aviso_retomada(r, erro=""):
+    """2.3.3: tarefa do agente que parou num passo. Nada recomeça do zero: "Tentar de novo" continua do passo que
+    falhou; as outras saídas são as reais para a causa (destino com custo, pasta, permissão, pular, encerrar)."""
+    pid, n, expl = r.get("plano_id"), r.get("passo"), r.get("explicacao") or {}
+    feitos = r.get("feitos") or []
+    guardado = f" Os passos já feitos ({', '.join(map(str, feitos))}) ficaram guardados." if feitos else ""
+
+    def ret(**k):
+        return {"plano_id": pid, **k} if pid else None
+    tentar = ({"id": "tentar", "rotulo": f"Tentar de novo (do passo {n})" if n else "Tentar de novo",
+               "retomar": ret()} if pid else TENTAR)
+    saidas, comando = [], None
+    if expl.get("tipo") in ("permissao", "caminho", "fora_da_pasta"):
+        tipo = "permissao" if expl.get("tipo") != "fora_da_pasta" else "fora_da_pasta"
+        texto = expl.get("texto", "Não consegui acessar um caminho.") + guardado + (
+            " Escolha outra pasta, ajuste a permissão ou continue sem este passo." if r.get("pular") else
+            " Escolha outra pasta ou ajuste a permissão; depois é só tentar de novo.")
+        comando = expl.get("comando")
+        if r.get("pasta_sugerida"):
+            saidas.append({"id": "pasta_sugerida", "rotulo": f"Usar {r['pasta_sugerida']} como pasta e continuar",
+                           "conversa": {"pasta": r["pasta_sugerida"]}, "retomar": ret()})
+        saidas.append({"id": "pasta", "rotulo": "Escolher outra pasta", **({"retomar": ret()} if pid else {})})
+        saidas.append(tentar)
+        if r.get("pular") and pid:
+            saidas.append({"id": "pular", "rotulo": "Continuar sem este passo", "retomar": ret(pular=True)})
+    elif r.get("falha") == "formato":
+        tipo = "formato"
+        texto = (f"O passo {n} não conseguiu gerar os arquivos: o modelo respondeu num formato que não deu para usar, "
+                 f"mesmo depois de {r.get('tentativas') or 3} tentativas com correção.{guardado} Dá para continuar deste "
+                 "passo, com o mesmo modelo ou com outro.")
+        saidas.append(tentar)
+    elif r.get("falha") == "recusa":
+        tipo = "recusa"
+        texto = (f"O provedor recusou o passo {n}.{guardado} Você pode fazer só este passo com outro destino ou "
+                 "encerrar a tarefa.")
+    elif r.get("falha") == "orcamento":
+        tipo = "limite_gasto"
+        lim = r.get("limite") or {}
+        ch, tp = lim.get("chamadas") or [None, None], lim.get("tempo_s") or [None, None]
+        if ch[1] and ch[0] is not None and ch[0] >= ch[1]:
+            qual = f"o limite de chamadas desta conversa acabou ({ch[0]} de {ch[1]})"
+            onde = "em Opções → Configurações → Harness, \"Chamadas por conversa\""
+        elif tp[1] and tp[0] is not None and tp[0] >= tp[1] * 0.9:
+            qual = f"o tempo de modelo desta conversa acabou ({tp[0]} de {tp[1]} s)"
+            onde = "em Opções → Configurações → Harness, \"Tempo por conversa (s)\""
+        else:
+            qual = "o limite de chamadas ou de tempo desta conversa acabou"
+            onde = "em Opções → Configurações → Harness"
+        texto = (f"A tarefa parou no passo {n}: {qual}, então nada mais foi enviado.{guardado} Aumente o limite "
+                 f"{onde} e tente de novo deste passo, ou encerre a tarefa.")
+        saidas += [OPCOES, tentar]
+    else:
+        # Em "Só local" o harness acrescenta "frontier desligado… nada foi enviado" a qualquer falha local: é nota,
+        # não a causa — a causa (tempo, memória, Ollama parado…) é o que sobra.
+        limpo = re.sub(r"unavailable: frontier desligado[^;]*;?\s*", "", erro or "").strip()
+        base = aviso(limpo) if limpo else {}
+        especifico = base.get("tipo") not in (None, "generico", "interno")
+        tipo = base["tipo"] if especifico else "passo"
+        comando = base.get("comando")
+        texto = (f"A tarefa parou no passo {n}." if n else "A tarefa parou antes de terminar.") + (
+            " " + base["texto"] if especifico else "") + guardado + \
+            " Dá para continuar de onde parou; o detalhe técnico está em Detalhes."
+        saidas.append(tentar)
+    for alt in r.get("alternativas") or []:
+        if pid:
+            saidas.append({"id": f"retomar_{alt['destino']}", "externo": bool(alt.get("externo")),
+                           "rotulo": f"Fazer este passo com {alt['rotulo']} ({alt['custo']})",
+                           "retomar": ret(destino=alt["destino"])})
+    if pid:
+        saidas.append({"id": "encerrar", "rotulo": "Encerrar a tarefa", "retomar": ret(encerrar=True)})
+    return _sem(texto, *saidas, tipo=tipo, comando=comando)
+
+
 def aviso(erro, turno=None, conv=None):
     """{tipo, texto, saidas[, comando]} para um erro técnico. `turno`/`conv` dão contexto (destino, supervisão)."""
     e = str(erro or "")
     b = e.lower()
     turno = turno or {}
+    trab = turno.get("trabalho") if isinstance(turno.get("trabalho"), dict) else {}
+    if trab.get("retomada"):
+        return _aviso_retomada(trab["retomada"], e)
+    if "permissão negada" in b or "permissionerror" in b or "permission denied" in b:
+        return _sem("Não consegui acessar um arquivo ou pasta por falta de permissão. Escolha outra pasta ou ajuste "
+                    "a permissão e tente de novo; o caminho está em Detalhes.", {"id": "pasta", "rotulo":
+                                                                                 "Escolher outra pasta"}, TENTAR,
+                    tipo="permissao")
     destino = (conv or {}).get("destino") or turno.get("destino") or "auto"
     sup = turno.get("tipo") == "supervisao"
     desligar_sup = {"id": "supervisora_off", "rotulo": "Desligar a supervisora",
@@ -48,6 +129,7 @@ def aviso(erro, turno=None, conv=None):
                     "(no terminal: ollama serve) e tente de novo, ou troque o destino.", TENTAR, trocar, desligar_sup,
                     tipo="sem_ollama", comando="ollama serve")
     if ("nenhum modelo local de conversa" in b or "nenhum modelo compatível" in b or "nenhum runtime local" in b
+            or "nenhum runtime/modelo local" in b
             or "memória estimada desconhecida" in b):
         return _sem("Não há um modelo local pronto para conversar neste computador. Para baixar um, rode no "
                     f"terminal: {COMANDO_BAIXAR_MODELO} — depois envie de novo. Ou troque o destino.",
