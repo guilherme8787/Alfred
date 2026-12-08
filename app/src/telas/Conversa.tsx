@@ -532,7 +532,20 @@ export default function Conversa() {
   };
   const anexar = async () => { const r = await ponte().escolher("arquivo"); if (r.ok) setAnexos((a) => [...new Set([...a, ...r.caminhos])].slice(0, 20)); };
   const salvarConversa = async (m: any) => { try { await api.put(`/v1/conversas/${cid}`, m); await carregar(); recarregarLateral(); } catch (e) { setErro((e as ErroApi).message); } };
-  const trocarPasta = async () => { const r = await ponte().escolher("diretorio"); if (r.ok && r.caminhos[0]) salvarConversa({ pasta: r.caminhos[0] }); };
+  const trocarPasta = async () => {
+    const r = await ponte().escolher("diretorio");
+    if (!(r.ok && r.caminhos[0])) return false;
+    await salvarConversa({ pasta: r.caminhos[0] });
+    return true;
+  };
+  // 2.3.3: tarefa que parou num passo continua dele (não recomeça); com outro destino, pulando ou encerrando.
+  const retomar = async (r: { plano_id: string; destino?: string; pular?: boolean; encerrar?: boolean }) => {
+    setErro(null); noFim.current = true;
+    try {
+      await api.post(`/v1/conversas/${cid}/planos/${r.plano_id}/retomar`, { command_id: novoId("retomar"), ...r });
+      await carregar(); recarregarLateral();
+    } catch (e) { setErro((e as ErroApi).message); }
+  };
   const aplicarDica = (a: any) => {
     if (a.conversa) salvarConversa(a.conversa);
     else if (a.comando) enviar(a.comando);
@@ -594,9 +607,12 @@ export default function Conversa() {
                     {t.estado === "executando" && !t.resposta && <span className="nota">…</span>}
                     {t.resposta && <Markdown texto={t.resposta} testid={`resposta-${t.n}`} />}
                     {t.resposta && t.estado !== "executando" && <CopiarResposta texto={t.resposta} n={t.n} />}
-                    {t.estado === "falhou" && <AvisoFalha t={t} acao={(sd) => {
-                      if (sd.conversa) salvarConversa(sd.conversa);
-                      else if (sd.id === "opcoes") abrirOpcoes(true);
+                    {t.estado === "falhou" && <AvisoFalha t={t} acao={async (sd) => {
+                      if (sd.conversa) await salvarConversa(sd.conversa);
+                      if (sd.id === "pasta" && !(await trocarPasta())) return;
+                      if (sd.retomar) return retomar(sd.retomar);
+                      if (sd.conversa || sd.id === "pasta") return;
+                      if (sd.id === "opcoes") abrirOpcoes(true);
                       else if (sd.id === "tentar") enviar(t.pedido);
                     }} />}
                     {t.trabalho?.aviso_supervisao && <span className="nota" data-testid={`aviso-supervisao-${t.n}`}>{t.trabalho.aviso_supervisao}</span>}

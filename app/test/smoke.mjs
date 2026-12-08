@@ -277,6 +277,48 @@ try {
   await esperar(() => fs.readFileSync(path.join(repo, "src", "juros.py"), "utf8").includes("return c * (1 + t) ** n"), 10000);
   ok("TS2 (tela): Livre editou src/juros.py direto na pasta sem aprovação, rodou o comando e o botão Desfazer restaurou");
 
+  // 2.3.3: escrita sem permissão é explicada com o caminho (sem "falha interna", antes de gerar arquivos) e
+  // "Tentar de novo" continua do passo que falhou — o comando já feito não roda de novo.
+  // conversa própria: o orçamento de chamadas da conversa principal já foi gasto pelos passos anteriores
+  const idsAntes3 = new Set((await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data.map((c) => c.id));
+  await win.getByTestId("nova-conversa").click();
+  const cid3 = await esperar(async () => (await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data.map((c) => c.id).find((id) => !idsAntes3.has(id)), 10000);
+  await win.getByTestId("boas-vindas").waitFor({ timeout: 10000 });
+  if ((await ponte("pedir", "PUT", `/v1/conversas/${cid3}`, { pasta: repo, destino: "auto" })).status !== 200) throw new Error("pasta da conversa 3");
+  await win.getByTestId("topo-pasta").getByText("repo-exemplo").waitFor({ timeout: 10000 });
+  const ro = path.join(repo, "somente-leitura");
+  fs.mkdirSync(ro);
+  fs.chmodSync(ro, 0o555);
+  fila([{ kind: "ok", text: JSON.stringify({ objetivo: "nota", passos: [
+    { tipo: "comando", descricao: "conferir o repositório", args: { comando: ["git", "status", "--short"] } },
+    { tipo: "escrever", descricao: "criar a nota", args: { instrucao: "uma nota curta", arquivos: ["somente-leitura/NOTA.md"] } }] }) }]);
+  const chamadasAntes = chamadasClaude();
+  const nTurno = 1;
+  await win.getByTestId("composer-texto").fill("crie somente-leitura/NOTA.md com uma nota");
+  await win.getByTestId("composer-enviar").click();
+  await win.getByTestId(`aviso-${nTurno}`).waitFor({ timeout: 30000 });
+  const avisoTxt = await win.getByTestId(`aviso-${nTurno}`).innerText();
+  if (!avisoTxt.includes(ro) || /falha interna|PermissionError/.test(avisoTxt)) throw new Error("aviso sem o caminho: " + avisoTxt);
+  if ((await win.getByTestId(`aviso-${nTurno}`).getAttribute("data-tipo")) !== "permissao") throw new Error("aviso não é de permissão");
+  const cmdAjuste = await win.getByTestId(`aviso-comando-${nTurno}`).innerText();
+  if (!cmdAjuste.includes("chmod u+rwx")) throw new Error("sem o comando exato de ajuste: " + cmdAjuste);
+  for (const b of ["pasta", "tentar", "encerrar"]) await win.getByTestId(`saida-${b}-${nTurno}`).waitFor();
+  if (chamadasClaude() !== chamadasAntes + 1) throw new Error("gastou chamadas além do plano antes de perceber a permissão");
+  fs.chmodSync(ro, 0o755);
+  fila([{ kind: "ok", text: JSON.stringify({ arquivos: [{ caminho: "somente-leitura/NOTA.md", conteudo: "nota\n" }] }) }]);
+  await win.getByTestId(`saida-tentar-${nTurno}`).click();
+  await esperar(() => fs.existsSync(path.join(ro, "NOTA.md")), 20000);
+  const tRetomado = await esperar(async () => {
+    const t = (await ponte("pedir", "GET", `/v1/conversas/${cid3}`)).corpo.turnos.find((x) => x.n === nTurno);
+    return t?.estado === "concluido" && t;
+  }, 15000);
+  const gitStatus = (tRetomado.trabalho.terminal ?? []).filter((x) => x.comando.startsWith("git status"));
+  if (gitStatus.length !== 1) throw new Error(`o passo já feito rodou de novo (${gitStatus.length}x)`);
+  await win.getByTestId(`resposta-${nTurno}`).waitFor();
+  await win.getByTestId(`conv-${conv1.id}`).click();
+  await win.getByTestId("topo-pasta").getByText("repo-exemplo").waitFor({ timeout: 10000 });
+  ok("2.3.3: escrita em pasta somente leitura explicada com o caminho e o comando exato (sem falha interna, só a chamada do plano gasta); 'Tentar de novo' continuou do passo que falhou sem repetir o comando feito");
+
   // 5. recusa inline (A3): saídas na conversa; "Manter assim" encerra sem nova chamada
   fila([{ kind: "hard_refusal" }]);
   const antes = chamadasClaude();
