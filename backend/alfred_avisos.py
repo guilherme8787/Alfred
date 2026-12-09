@@ -60,6 +60,16 @@ def _aviso_retomada(r, erro=""):
         tipo = "recusa"
         texto = (f"O provedor recusou o passo {n}.{guardado} Você pode fazer só este passo com outro destino ou "
                  "encerrar a tarefa.")
+    elif r.get("falha") == "ia_externa":
+        tipo = "ia_externa"
+        texto = (f"O passo {n} abriria outra ferramenta de IA, que pode usar um modelo fora do computador — e esta "
+                 f"conversa está em Só local, então nada rodou.{guardado} Você escolhe: rodar mesmo assim (o custo dessa "
+                 "ferramenta é desconhecido), continuar sem este passo ou encerrar.")
+        if pid:
+            saidas.append({"id": "autorizar_ia", "externo": True,
+                           "rotulo": "Rodar mesmo assim (pode sair do computador; custo desconhecido)",
+                           "retomar": ret(autorizar_ia=True)})
+            saidas.append({"id": "pular", "rotulo": "Continuar sem este passo", "retomar": ret(pular=True)})
     elif r.get("falha") == "orcamento":
         tipo = "limite_gasto"
         lim = r.get("limite") or {}

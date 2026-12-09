@@ -33,7 +33,7 @@ from alfred_projetos import DESTINOS, NUNCA_AUTO, PERMISSOES_PADRAO, REGIME_PADR
 
 TIPOS_PASSO = ("ler", "analisar", "comando", "sandbox", "escrever", "esteira", "externo")
 # 2.3.3: passo resolvido não roda de novo na retomada ("Tentar de novo" continua do passo que falhou).
-RESOLVIDOS = ("concluido", "recusado", "pulado", "nao_verificado", "cancelado")
+RESOLVIDOS = ("concluido", "recusado", "pulado", "nao_verificado", "cancelado", "com_erro")
 TENTATIVAS_ESCRITA = 3   # 1 + 2 novas tentativas com o problema como feedback ao modelo
 SO_CONSULTA = {"--version", "-v", "-V", "version", "--help", "-h", "help", "--list-langs"}
 REGRAS_PLANO = (
@@ -51,12 +51,7 @@ REGRAS_PLANO = (
     "\"opencode run\", \"claude\" ou \"codex\", para testar); não escreva o mesmo arquivo duas vezes.")
 
 
-ASSISTENTES = {"claude", "codex", "gemini", "aider", "cursor-agent", "llm", "chatgpt"}
-
-
-def _abre_assistente(argv):
-    base = os.path.basename(argv[0]) if argv else ""
-    return base in ASSISTENTES or (base in ("opencode", "ollama") and argv[1:2] == ["run"])
+NOMES_DESTINO = {"auto": "Automático", "claude": "Claude", "codex": "Codex", "local": "Só local"}
 
 
 def _executavel_se_script(destino, conteudo):
@@ -821,24 +816,125 @@ class Agente:
     def _finalizar(self, pid, estado, erro=None):
         plano = self.plano(pid)
         self._estado_plano(pid, estado)
-        linhas = [f"Objetivo: {plano['objetivo']}"]
-        sem_prova = []
+        t = self.e.turno(plano["turno_id"])
+        conv = self.e.conversa(t["conversa_id"])
+        trab = t["trabalho"]
+        reconhecimentos, limpeza, raiz = [], None, None
+        try:
+            raiz = self.pasta(conv) if self.regime(conv) != "protegido" else self.raiz_de_trabalho(conv)
+        except Erro:
+            raiz = None
+        if raiz and estado == "concluido":
+            reconhecimentos = self._reconhecer(plano, raiz)
+        if raiz:
+            limpeza = self._limpar(plano)
+        plano = self.plano(pid)
+        # tempo real do turno: do envio (ou da retomada) ao fim, somando as retomadas
+        desde = trab.get("exec_desde") or t.get("criado") or time.time()
+        dur = int((trab.get("duracao_ms") or 0) + max(0.0, time.time() - desde) * 1000)
+        fases = trab.get("fases") or []
+        externos = sorted({f.get("destino") for f in fases if f.get("fonte") == "frontier_cli"} - {None})
+        custo = trab.get("custo_agente", {"conhecido": 0.0, "sem_custo": 0})
+        resposta = tarefa.resumo_tarefa(plano["passos"], estado if estado != "recusado" else "concluido", raiz or "",
+                                        reconhecimentos=reconhecimentos, limpeza=limpeza, custo=custo["conhecido"],
+                                        externo=", ".join(NOMES_DESTINO.get(x, x) for x in externos) or None)
+        if estado == "recusado":
+            resposta = "**Tarefa recusada; nada mais foi executado.**"
+        # listas são somadas por atualizar_trabalho: o log de uma execução anterior (retomada) é trocado, não somado
+        self.e.atualizar_trabalho(t["id"], passos_log=None, reconhecimento=None)
+        self.e.atualizar_trabalho(t["id"], duracao_ms=dur, exec_desde=None, objetivo=plano["objetivo"],
+                                  reconhecimento=reconhecimentos, limpeza=limpeza,
+                                  passos_log=[self._passo_log(p, raiz) for p in plano["passos"]])
+        self.e.concluir_turno(plano["turno_id"], estado="concluido" if estado in ("concluido", "recusado") else "falhou",
+                              resposta=resposta, erro=erro, custo=custo["conhecido"],
+                              custo_conhecido=custo["sem_custo"] == 0, dur_ms=dur)
+        return estado
+
+    @staticmethod
+    def _passo_log(p, raiz):
+        """Uma linha do log recolhido (Detalhes da execução), em português — sem códigos internos."""
+        r = p.get("resultado") if isinstance(p.get("resultado"), dict) else {}
+        out = {"n": p["n"], "tipo": tarefa.TIPOS_PT.get(p["tipo"], p["tipo"]), "descricao": p["descricao"],
+               "estado": tarefa.ESTADOS_PT.get(p["estado"], p["estado"]),
+               "falha": p["estado"] in ("falhou", "com_erro") or bool(r.get("correcao"))
+               or (r.get("exit_code") not in (None, 0))}
+        if r.get("argv"):
+            out["comando"] = shlex.join(r["argv"])
+        if r.get("exit_code") is not None:
+            out["exit"] = r["exit_code"]
+        for k in ("explicacao", "motivo", "erro"):
+            if r.get(k):
+                v = r[k]
+                out["explicacao"] = str(v.get("texto") if isinstance(v, dict) else v)[:400]
+                break
+        if r.get("correcao"):
+            c = r["correcao"]
+            out["recuperacao"] = (f"o comando {' '.join(c['de']) if isinstance(c['de'], list) else c['de']} falhou "
+                                  f"({(c.get('erro_original') or '').strip()[-160:]}); corrigido para "
+                                  f"{' '.join(c['para'])}")
+        if r.get("imagem_teste"):
+            it = r["imagem_teste"]
+            out["evidencia"] = (f"texto lido da imagem de teste: \"{it.get('texto_lido') or ''}\" (esperado "
+                                f"\"{it.get('texto_esperado')}\") — " + ("verificado" if it.get("confere") else
+                                                                         "não verificado"))
+        arquivos = [a for k in ("arquivos", "ajustados") if isinstance(r.get(k), list) for a in r[k]]
+        if arquivos:
+            out["arquivos"] = [tarefa._abreviar(a, raiz or "") for a in arquivos]
+        if r.get("diretorios"):
+            out["pastas"] = r["diretorios"]
+        if r.get("evidencia"):
+            out["com_base_em"] = [f"passo {n}" for n in r["evidencia"]]
+        return out
+
+    def _reconhecer(self, plano, raiz):
+        """Arquivo criado numa pasta de extensão descoberta de uma ferramenta com listagem própria (ex.: skill do
+        opencode → `opencode debug skill`): confere que a ferramenta reconhece, sem invocar modelo."""
+        out = []
+        descoberta = []
+        for p in plano["passos"]:
+            if p["tipo"] == "descobrir":
+                descoberta += (p.get("resultado") or {}).get("descoberta") or []
+        criados = []
         for p in plano["passos"]:
             r = p.get("resultado") or {}
-            extra = f" (exit {r['exit_code']})" if isinstance(r, dict) and r.get("exit_code") is not None else ""
-            if p["estado"] == "nao_verificado":
-                sem_prova.append(p["n"])
-                extra += f" — {r.get('motivo')}" if isinstance(r, dict) and r.get("motivo") else ""
-            linhas.append(f"{p['n']}. [{p['estado']}] {p['tipo']}: {p['descricao']}{extra}")
-        if sem_prova:
-            linhas.append(f"\nNão verificado (sem comando ou leitura que provasse): passo(s) "
-                          f"{', '.join(map(str, sem_prova))}.")
-        t = self.e.turno(plano["turno_id"])
-        custo = t["trabalho"].get("custo_agente", {"conhecido": 0.0, "sem_custo": 0})
-        self.e.concluir_turno(plano["turno_id"], estado="concluido" if estado in ("concluido", "recusado") else "falhou",
-                              resposta="\n".join(linhas), erro=erro, custo=custo["conhecido"],
-                              custo_conhecido=custo["sem_custo"] == 0)
-        return estado
+            if p["tipo"] == "escrever":
+                criados += r.get("arquivos") or []
+        for f in descoberta:
+            if f.get("nome") not in tarefa.RECONHECIMENTO or not f.get("binario"):
+                continue
+            sub, _ = tarefa.RECONHECIMENTO[f["nome"]]
+            for ext in f.get("extensoes") or []:
+                if os.path.basename(ext["pasta"]) != sub:
+                    continue
+                for rel in dict.fromkeys(criados):
+                    destino = os.path.realpath(os.path.join(raiz, rel))
+                    if os.path.basename(destino) == "SKILL.md" and \
+                            os.path.dirname(os.path.dirname(destino)) == os.path.realpath(ext["pasta"]):
+                        item = tarefa.frontmatter_de(destino).get("name") or os.path.basename(os.path.dirname(destino))
+                        res = tarefa.reconhecer(f["binario"], f["nome"], item, destino)
+                        out.append({"ferramenta": f["nome"], "item": item, "arquivo": tarefa._abreviar(destino, raiz),
+                                    **res})
+        return out
+
+    def _limpar(self, plano):
+        """Resíduo da tarefa: o que os testes gravaram na pasta da pessoa sai; a imagem de teste gerada (fora da pasta
+        pessoal, em <dados>/amostras) também. Devolve o que saiu e o que ficou."""
+        removidos, ficou = [], []
+        for p in plano["passos"]:
+            for cam in (p.get("resultado") or {}).get("saidas_teste") or []:
+                try:
+                    if os.path.isfile(cam) and not os.path.islink(cam):
+                        os.unlink(cam)
+                        removidos.append(cam)
+                except OSError:
+                    ficou.append(cam)
+            img = ((p.get("resultado") or {}).get("imagem_teste") or {}).get("caminho")
+            if img and os.path.realpath(img).startswith(os.path.realpath(self.pasta_amostras) + os.sep):
+                try:
+                    os.unlink(img)
+                except OSError:
+                    pass
+        return {"removidos": removidos, "ficou": ficou} if (removidos or ficou) else None
 
     # ------------------------------------------------- 2.3.3: interrupção e retomada
     def _interromper(self, pid, p, msg, explicacao=None, falha="passo", tentativas=None, concluir=True):
@@ -1021,6 +1117,8 @@ class Agente:
                     # só durante este passo (ajuste registrado) e o teto volta ao fim do passo, com ou sem sucesso.
                     args["_restaurar_destino"] = "local"
                     self.e.atualizar_conversa(conv["id"], {"destino": destino}, origem="opcoes", turno_id=t["id"])
+            if doc.get("autorizar_ia") is True:
+                args["_ia_autorizada"] = True   # escolha explícita da pessoa, só para este passo
             if doc.get("pular") is True:
                 atual = falho.get("resultado") if isinstance(falho.get("resultado"), dict) else {}
                 self._passo(falho["id"], estado="pulado", resultado={**atual, "motivo": "pulado a seu pedido"})
@@ -1038,7 +1136,7 @@ class Agente:
             self.e.db.execute("UPDATE turnos SET estado='executando', erro=NULL, atualizado=? WHERE id=?",
                               (time.time(), t["id"]))
             self.e.db.execute("UPDATE conversas SET estado='rodando' WHERE id=?", (conv["id"],))
-        self.e.atualizar_trabalho(t["id"], retomada=None, retomadas=[{
+        self.e.atualizar_trabalho(t["id"], exec_desde=time.time(), retomada=None, retomadas=[{
             "em": time.time(), "passo": falho["n"] if falho else None, "destino": destino,
             "pular": doc.get("pular") is True}])
         self._estado_plano(pid, "executando")
@@ -1757,21 +1855,41 @@ class Agente:
         if trocas:
             imagem = tarefa.gerar_imagem_teste(self.pasta_amostras, f"teste-{p['id']}.png")
             argv = tarefa.trocar_imagens(argv, trocas, imagem)
-        if imagem and _abre_assistente(argv) and not p["args"].get("_corrigido"):
-            # Testar a skill abrindo outro assistente de IA não prova o programa (e leva minutos): vai direto para a
-            # correção única, com o motivo como feedback.
-            pulado = {"exit_code": None, "stdout": "", "stderr": f"teste não executado: {shlex.join(argv[:2])} abriria "
-                      "outro assistente de IA; chame o programa da skill direto"}
-            corrigido = self._corrigir_teste(conv, t, p, pulado)
-            if corrigido is not None:
-                return corrigido
-            return {"argv": argv, "exit_code": None, "_estado": "nao_verificado", "nao_executado": True,
-                    "motivo": "o teste abriria outro assistente de IA e não foi executado",
-                    "imagem_teste": {"caminho": imagem, "no_lugar_de": trocas, "texto_esperado": tarefa.TEXTO_TESTE,
-                                     "confere": False}}
+        # 2.3.4: comando que invoca outra IA respeita o destino da conversa (essa IA pode chamar modelo externo).
+        ia = tarefa.assistente_ia(argv)
+        if ia:
+            registro = {"passo": p["n"], "comando": shlex.join(argv)[:300], "ferramenta": ia["nome"],
+                        "destino": "local (comprovado)" if ia["local"] else "pode sair do computador",
+                        "custo": "US$ 0" if ia["local"] else "desconhecido"}
+            if imagem or tarefa.eh_verificacao(p["descricao"]):
+                # Testar abrindo outra IA não é teste de uso real (prompt com caminho de programa/imagem): não roda.
+                self.e.atualizar_trabalho(t["id"], subprocessos_ia=[{**registro, "executado": False,
+                                                                     "motivo": "teste por outra IA não é prova"}])
+                if imagem and not p["args"].get("_corrigido"):
+                    pulado = {"exit_code": None, "stdout": "", "stderr": f"teste não executado: {shlex.join(argv[:2])} "
+                              "abriria outro assistente de IA; chame o programa da skill direto"}
+                    corrigido = self._corrigir_teste(conv, t, p, pulado)
+                    if corrigido is not None:
+                        return corrigido
+                if imagem:
+                    return {"argv": argv, "exit_code": None, "_estado": "nao_verificado", "nao_executado": True,
+                            "motivo": "o teste abriria outro assistente de IA e não foi executado",
+                            "imagem_teste": {"caminho": imagem, "no_lugar_de": trocas,
+                                             "texto_esperado": tarefa.TEXTO_TESTE, "confere": False}}
+                return {"argv": argv, "exit_code": None, "_estado": "pulado", "nao_executado": True,
+                        "motivo": f"testar abrindo outra IA ({ia['nome']}) não é teste de uso real; o Alfred confere "
+                                  "o reconhecimento pela listagem da própria ferramenta"}
+            if conv.get("destino") == "local" and not ia["local"] and not p["args"].get("_ia_autorizada"):
+                self.e.atualizar_trabalho(t["id"], subprocessos_ia=[{**registro, "executado": False,
+                                                                     "motivo": "Só local: esperando sua escolha"}])
+                raise _erro(409, f"o passo abriria {ia['nome']}, outra IA que pode usar modelo fora do computador; "
+                                 "em Só local isso só roda se você escolher", "ia_externa", falha="ia_externa")
+            self.e.atualizar_trabalho(t["id"], subprocessos_ia=[{**registro, "executado": True,
+                                                                 "autorizado": bool(p["args"].get("_ia_autorizada"))}])
         # Comando que só consulta (ls, cat, --version, --help…) não tem efeito a desfazer: sem cópia da pasta.
         so_consulta = atalhos.comando_de_consulta(argv) or (len(argv) >= 2 and all(a in SO_CONSULTA for a in argv[1:]))
         ponto = None if so_consulta else self.checkpoint_pasta(conv, t, self.pasta(conv))
+        novos = tarefa.saidas_possiveis(argv, self.pasta(conv)) if imagem else []
         inicio = time.time()
         r = self.rodar_host(conv, argv)
         if ponto:
@@ -1783,20 +1901,30 @@ class Agente:
                                      meta={"exit_code": r["exit_code"], "onde": "pasta"})
         self.e.atualizar_trabalho(t["id"], comandos=[shlex.join(argv)], terminal=[{
             "comando": shlex.join(argv), "exit": r["exit_code"], "onde": "pasta", "saida": (r["stdout"] + r["stderr"])[-2000:],
-            "artefato": art["id"]}])
+            "artefato": art["id"], "passo": p["n"]}])
         res = {**r, "artefato": art["id"], **({"sem_ponto": "comando de consulta"} if so_consulta else {})}
         if imagem:
+            criadas = [x for x in novos if os.path.isfile(x)]   # o que o teste gravou: limpo ao fim da tarefa
             lido = r["stdout"] + "\n" + r["stderr"] + "\n" + tarefa.saidas_gravadas(argv, self.pasta(conv), inicio)
             confere = r["exit_code"] == 0 and tarefa.texto_confere(lido)
             if not confere and not p["args"].get("_corrigido"):
-                corrigido = self._corrigir_teste(conv, t, p, r)
+                corrigido = self._corrigir_teste(conv, t, {**p, "_saidas": criadas}, r)
                 if corrigido is not None:
                     return corrigido
+            res["saidas_teste"] = criadas + [x for x in p.get("_saidas") or [] if x not in criadas]
             res["imagem_teste"] = {"caminho": imagem, "no_lugar_de": trocas, "texto_esperado": tarefa.TEXTO_TESTE,
-                                   "confere": confere}
+                                   "confere": confere, "texto_lido": tarefa.texto_lido(lido)}
             if not confere:
                 res["_estado"] = "nao_verificado"
                 res["motivo"] = f"a saída não trouxe o texto da imagem de teste ({tarefa.TEXTO_TESTE})"
+        elif r["exit_code"] != 0:
+            # 2.3.4: exit diferente de zero nunca fica escondido num passo "concluído": o passo diz que terminou com
+            # erro, em português, e a tarefa segue (como na 2.3.3) — o detalhe abre sozinho na tela.
+            erro = (r["stderr"] or r["stdout"] or "").strip().splitlines()
+            res["_estado"] = "com_erro"
+            res["explicacao"] = ("passou do tempo e foi interrompido" if r.get("timeout") else
+                                 f"o comando terminou com erro (código {r['exit_code']})"
+                                 + (f": {erro[-1][:200]}" if erro else "")) + "; a tarefa seguiu para o próximo passo."
         return res
 
     def _corrigir_teste(self, conv, t, p, r):
@@ -1805,11 +1933,19 @@ class Agente:
         original = p["args"].get("comando")
         motivo = (f"exit {r['exit_code']}\n{(r['stderr'] or r['stdout'])[-800:]}" if r.get("exit_code") not in (0, None)
                   else (r.get("stderr") or f"a saída não trouxe o texto da imagem de teste ({tarefa.TEXTO_TESTE})"))
+        programas = []   # 2.3.4: os programas da tarefa, com o uso — o modelo não cai no programa do exemplo
+        for x in self.plano(p["plano_id"])["passos"]:
+            for f in ((x.get("resultado") or {}).get("descoberta") or []) if x["tipo"] == "descobrir" else []:
+                if f.get("binario") and tarefa.assistente_ia([f["binario"], "run", "x"]) is None:
+                    uso = "\n    ".join((f.get("uso") or "").splitlines()[:4])
+                    programas.append(f"- {f['nome']}: {f['binario']}" + (f"\n    {uso}" if uso else ""))
         pedido = (f"O comando de teste falhou.\n$ {shlex.join(original) if isinstance(original, list) else original}\n"
                   f"{motivo}\nCorrija só o comando: chame o programa direto (nunca outro assistente de IA), com a "
                   f"sintaxe de uso que está nos fatos verificados (passos anteriores), {tarefa.MARCADOR_IMAGEM} no "
-                  "lugar da imagem e o texto reconhecido saindo na tela (stdout). Responda SOMENTE com JSON "
-                  "{\"comando\": [argv]}.")
+                  "lugar da imagem e o texto reconhecido saindo na tela (stdout)."
+                  + (("\nProgramas desta tarefa, descobertos nesta máquina (use um deles):\n" + "\n".join(programas))
+                     if programas else "")
+                  + "\nResponda SOMENTE com JSON {\"comando\": [argv]}.")
         local = self.destino_efetivo(t, p["papel"], p["args"].get("_destino")) == "local"
         try:
             bruto = self.chamar_modelo(t, self._sufixo(p) + "-c1", pedido, self._pacote_compacto(conv, t, p),
@@ -1825,9 +1961,15 @@ class Agente:
                 novo = shlex.split(novo)
             except ValueError:
                 novo = None
+        if isinstance(novo, list) and len(novo) > 1 and novo[-1] == "--":
+            novo = novo[:-1]   # "--" solto no fim não marca nada; programas como o tesseract recusam
         if not (isinstance(novo, list) and novo and all(isinstance(a, str) for a in novo)) or novo == original:
             return None
         res = self._passo_comando(conv, t, {**p, "args": {**p["args"], "comando": novo, "_corrigido": True}})
+        if res.get("nao_executado"):
+            return None   # a correção também não pôde rodar (ex.: outra IA): não é recuperação
+        res["saidas_teste"] = (res.get("saidas_teste") or []) + [x for x in p.get("_saidas") or []
+                                                                 if x not in (res.get("saidas_teste") or [])]
         res["correcao"] = {"de": original, "para": novo, "erro_original": (r.get("stderr") or "")[-300:]}
         if (res.get("imagem_teste") or {}).get("confere") and isinstance(original, list):
             removidas = [a for a in original if a.startswith("-") and a not in novo]

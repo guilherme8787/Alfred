@@ -56,7 +56,7 @@ const ATALHOS: [string, string][] = [
 ];
 
 function Lateral({ novaConversa, sair, ajuda, opcoes }: { novaConversa: () => void; sair: () => void; ajuda: () => void; opcoes: () => void }) {
-  const { projetos, conversas, tela, params, irPara, decisoes, aprovacoes, diario, recarregarLateral, aviso } = useAlfred();
+  const { projetos, conversas, tela, params, irPara, decisoes, aprovacoes, diario, recarregarLateral, aviso, app } = useAlfred();
   const [filtro, setFiltro] = useState("");
   const [confirmando, setConfirmando] = useState<string | null>(null);
   // 2.3.2: excluir uma conversa pela própria lista (pede confirmação; a aberta, se excluída, dá lugar a uma nova)
@@ -148,6 +148,9 @@ function Lateral({ novaConversa, sair, ajuda, opcoes }: { novaConversa: () => vo
           <button className="link" onClick={ajuda}>Atalhos (?)</button>
           <button className="link" onClick={sair} data-testid="sair">Sair</button>
         </div>
+        {/* 2.3.4: a versão vem do empacotamento (app.getVersion), nunca de texto fixo; um toque abre o Sobre */}
+        <button className="link versao-app" onClick={() => irPara("sobre")} data-testid="versao-app"
+          title="Versão instalada — abrir o Sobre">Alfred {app?.versao ?? "…"}</button>
       </div>
     </nav>
   );

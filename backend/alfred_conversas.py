@@ -111,6 +111,10 @@ class Executor:
     def _rodar(self, turno, anexos):
         tid, cid = turno["id"], turno["conversa_id"]
         inicio = time.time()
+        if not (turno.get("trabalho") or {}).get("versao"):
+            # 2.3.4: a versão que executou o turno fica no registro (relato de defeito reproduzível)
+            import alfred_versao
+            self.e.atualizar_trabalho(tid, versao=alfred_versao.versoes())
         try:
             if turno["tipo"] != "comando":
                 self._checar_teto(cid)
@@ -1078,7 +1082,13 @@ def dicas(ponte, e, conv):
     out = []
     cid = conv["id"]
 
+    turnos_ = conv.get("turnos") or []
+    ultimo_ = next((t for t in reversed(turnos_) if t["tipo"] != "comando"), None)
+    vitoria = bool(ultimo_ and ultimo_["tipo"] == "agente" and ultimo_["estado"] == "concluido")
+
     def oferecer(did, **extra):
+        if vitoria:
+            return  # 2.3.4: nada de banner logo depois de uma tarefa bem-sucedida; volta num momento neutro
         est = _estado_dica(e, did)
         if est in ("dispensada", "aceita", "recusada"):
             return

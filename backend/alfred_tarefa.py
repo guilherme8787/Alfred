@@ -781,3 +781,188 @@ def tem_evidencia(resultado):
 __all__ = ["extrair_arquivos", "diretorios_do_mkdir", "png_texto", "gerar_imagem_teste", "imagens_supostas",
            "trocar_imagens", "texto_confere", "eh_permissao", "explicar_permissao", "destino_gravavel",
            "ferramentas_do_pedido", "descobrir", "eh_verificacao", "tem_evidencia", "TEXTO_TESTE", "MARCADOR_IMAGEM"]
+
+
+# ------------------------------------------------------------------ 6. 2.3.4: subprocesso de IA, prova, resumo
+IAS_EXTERNAS = {"claude", "codex", "gemini", "aider", "cursor-agent", "llm", "chatgpt", "sgpt", "copilot"}
+
+
+def assistente_ia(argv):
+    """Comando que invoca outra ferramenta de IA (que pode chamar modelo por conta própria). None se não invoca —
+    consultas sem modelo (versão, ajuda, listagem/descoberta, configuração) não contam. `local` só é True quando
+    dá para provar que roda na máquina (ollama run de modelo que não é :cloud)."""
+    if not argv:
+        return None
+    base = os.path.basename(argv[0])
+    resto = [a for a in argv[1:] if not a.startswith("-")]
+    if any(a in ("--version", "-v", "-V", "--help", "-h") for a in argv[1:2]):
+        return None
+    if base in IAS_EXTERNAS:
+        if resto[:1] in (["mcp"], ["config"], ["doctor"], ["update"], ["login"], ["logout"]):
+            return None
+        return {"nome": base, "local": False}
+    if base == "opencode":
+        if not resto or resto[0] == "run":   # `opencode` sozinho abre a interface com modelo; `run` manda prompt
+            return {"nome": "opencode", "local": False}
+        return None                          # debug, models, agent list, mcp… só consultam
+    if base == "ollama" and resto[:1] == ["run"]:
+        modelo = resto[1] if len(resto) > 1 else ""
+        return {"nome": "ollama", "local": bool(modelo) and not modelo.endswith(":cloud")}
+    return None
+
+
+ESTADOS_PT = {"concluido": "feito", "nao_verificado": "não verificado", "falhou": "falhou", "pulado": "pulado",
+              "cancelado": "cancelado", "pendente": "não feito", "executando": "em andamento",
+              "com_erro": "terminou com erro (explicado)", "recusado": "recusado",
+              "aguardando_aprovacao": "esperando aprovação", "aprovado": "aprovado"}
+TIPOS_PT = {"descobrir": "descoberta", "comando": "comando", "sandbox": "comando no sandbox", "escrever": "escrita",
+            "ler": "leitura", "analisar": "análise", "esteira": "esteira", "externo": "ação externa"}
+
+
+def _abreviar(caminho, raiz):
+    casa = os.path.realpath(os.path.expanduser("~"))
+    real = os.path.realpath(caminho if os.path.isabs(caminho) else os.path.join(raiz, caminho))
+    if real == casa or real.startswith(casa + os.sep):
+        return "~/" + os.path.relpath(real, casa)
+    return real
+
+
+RECONHECIMENTO = {
+    # ferramenta: (pasta de extensão, comando de listagem sem modelo)
+    "opencode": ("skills", ["debug", "skill"]),
+}
+
+
+def reconhecer(binario, ferramenta, item, destino, prazo=90):
+    """A própria ferramenta lista o que foi criado? (sem invocar modelo). {reconhecido, comando, motivo}."""
+    pasta, argv = RECONHECIMENTO[ferramenta]
+    cmd = [binario, *argv]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ALFRED_", "HARNESS_"))}
+    import tempfile
+    try:
+        # Saída num arquivo, não num pipe: o opencode (Bun) corta a listagem em ~64 KB quando escreve num pipe
+        # (achado na prova real da 2.3.4 — com 50+ skills a "ocr" ficava de fora).
+        with tempfile.TemporaryFile() as arq:
+            subprocess.run(cmd, stdout=arq, stderr=subprocess.DEVNULL, timeout=prazo, stdin=subprocess.DEVNULL,
+                           env=env, cwd=os.path.expanduser("~"))
+            arq.seek(0)
+            saida = arq.read().decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"reconhecido": None, "comando": " ".join([ferramenta, *argv]), "motivo": type(e).__name__}
+    nome_ok = re.search(r'"name"\s*:\s*"' + re.escape(item) + '"', saida) is not None
+    local_ok = re.search(r'"location"\s*:\s*"' + re.escape(os.path.realpath(destino)) + '"', saida) is not None
+    return {"reconhecido": nome_ok and local_ok, "comando": " ".join([ferramenta, *argv]),
+            "motivo": None if nome_ok and local_ok else
+            ("o nome não aparece na listagem" if not nome_ok else "aparece com outro caminho")}
+
+
+def frontmatter_de(caminho):
+    try:
+        with open(caminho, encoding="utf-8", errors="replace") as f:
+            return _frontmatter(f.read(6000)) or {}
+    except OSError:
+        return {}
+
+
+def _primeira_frase(texto):
+    t = " ".join((texto or "").split())
+    m = re.match(r"(.+?[.!?])(\s|$)", t)
+    return (m.group(1) if m else t)[:200]
+
+
+def resumo_tarefa(passos, estado, raiz, reconhecimentos=(), limpeza=None, custo=None, externo=None):
+    """Resposta da tarefa que lidera pelo resultado, em português: o que foi feito, onde ficou, como usar, a
+    evidência do teste e o que falhou/não foi verificado. O log completo fica em `trabalho` (Detalhes)."""
+    criados = []
+    for p in passos:
+        r = p.get("resultado") or {}
+        if p["tipo"] == "escrever" and p["estado"] == "concluido" and isinstance(r.get("arquivos"), list):
+            criados += [a for a in r["arquivos"] if a not in criados]
+        if isinstance(r.get("ajustados"), list):
+            criados += [a for a in r["ajustados"] if a not in criados]
+    testes = [p for p in passos if (p.get("resultado") or {}).get("imagem_teste")]
+    testado = next((p for p in testes if p["resultado"]["imagem_teste"].get("confere")), None)
+    skills = [c for c in criados if os.path.basename(c) == "SKILL.md"]
+    if skills:
+        fm = frontmatter_de(os.path.join(raiz, skills[0]))
+        nome = fm.get("name") or os.path.basename(os.path.dirname(skills[0]))
+        titulo = f"Skill {nome.upper() if len(nome) <= 4 else nome} criada"
+    elif criados:
+        titulo = f"{len(criados)} arquivo(s) criado(s) ou alterado(s)"
+    else:
+        titulo = "Tarefa concluída" if estado == "concluido" else ""
+    if estado == "concluido":
+        titulo += " e testada" if (testado and skills) else (" e testado(s)" if testado and criados else "")
+        linhas = [f"**{titulo}.**"]
+    else:
+        parado = next((p for p in passos if p["estado"] == "falhou"), None)
+        linhas = [f"**A tarefa parou no passo {parado['n']} ({parado['descricao']}).**" if parado else
+                  "**A tarefa parou antes de terminar.**"]
+        if titulo:
+            linhas.append(f"Até aqui: {titulo.lower()}.")
+    for rec in reconhecimentos:
+        if rec.get("reconhecido"):
+            linhas.append(f"O {rec['ferramenta']} reconheceu a skill `{rec['item']}` (`{rec['comando']}`).")
+        elif rec.get("reconhecido") is False:
+            linhas.append(f"O {rec['ferramenta']} **não** listou a skill `{rec['item']}` ({rec['motivo']}); confira com "
+                          f"`{rec['comando']}`.")
+    if testado:
+        lido = " ".join((testado["resultado"]["imagem_teste"].get("texto_lido") or "").split())[:120]
+        linhas.append(f"Teste: a imagem de teste virou o texto \"{lido}\" — o esperado era "
+                      f"\"{testado['resultado']['imagem_teste'].get('texto_esperado')}\".")
+    elif testes:
+        linhas.append("Teste: **não verificado** — " + (testes[-1]["resultado"].get("motivo") or "a saída não trouxe o "
+                      "texto esperado") + ". Para verificar, rode o comando do teste com uma imagem sua.")
+    if criados:
+        linhas.append("Arquivos:")
+        linhas += [f"- `{_abreviar(c, raiz)}`" for c in criados]
+    if skills:
+        fm = frontmatter_de(os.path.join(raiz, skills[0]))
+        dono = next((rec["ferramenta"] for rec in reconhecimentos), None) or "a ferramenta"
+        if fm.get("description"):
+            linhas.append(f"Para usar, peça ao {dono} o que a skill descreve: {_primeira_frase(fm['description'])}")
+    for p in passos:
+        r = p.get("resultado") or {}
+        if r.get("correcao"):
+            c = r["correcao"]
+            antes = " ".join(c["de"]) if isinstance(c["de"], list) else str(c["de"])
+            depois = " ".join(c["para"])
+            erro = (c.get("erro_original") or "").strip().splitlines()[-1:] or ["falhou"]
+            linhas.append(f"Recuperação no passo {p['n']}: `{antes}` falhou ({erro[0][:140]}); o Alfred corrigiu para "
+                          f"`{depois}`" + (" e o teste passou." if (r.get("imagem_teste") or {}).get("confere") else
+                                           ", mas o teste ainda não passou."))
+        if p["estado"] == "com_erro":
+            linhas.append(f"Atenção, passo {p['n']} ({p['descricao']}): {r.get('explicacao') or 'terminou com erro'}")
+        if p["estado"] == "nao_verificado" and not r.get("imagem_teste"):
+            linhas.append(f"Não verificado, passo {p['n']} ({p['descricao']}): {r.get('motivo') or 'sem evidência'}.")
+        if p["estado"] == "pulado" and r.get("motivo"):
+            linhas.append(f"Pulado, passo {p['n']} ({p['descricao']}): {r['motivo']}.")
+    if limpeza and limpeza.get("removidos"):
+        linhas.append("Limpeza: apaguei o que o teste criou (" + ", ".join(
+            _abreviar(x, raiz) for x in limpeza["removidos"][:5]) + ").")
+    if limpeza and limpeza.get("ficou"):
+        linhas.append("Ficou: " + ", ".join(_abreviar(x, raiz) for x in limpeza["ficou"][:5]) + ".")
+    if externo or (custo and custo > 0):
+        linhas.append(f"Custo: US$ {custo or 0:.4f}" + (f" · enviado para fora ({externo})" if externo else "") + ".")
+    return "\n".join(linhas)
+
+
+def saidas_possiveis(argv, raiz):
+    """Arquivos que um comando de teste pode criar (argumento ou argumento + .txt) e que ainda NÃO existem: os que
+    existirem depois são resíduo do teste e saem ao fim da tarefa."""
+    out = []
+    for a in argv[1:]:
+        if not isinstance(a, str) or a.startswith("-") or "\n" in a or a in ("stdout", "-"):
+            continue
+        base = a if os.path.isabs(a) else os.path.join(raiz, os.path.expanduser(a))
+        for cam in (base, base + ".txt"):
+            if not os.path.lexists(cam) and cam not in out:
+                out.append(cam)
+    return out
+
+
+def texto_lido(saida, limite=300):
+    """O trecho da saída que traz o texto reconhecido (a evidência que a conversa mostra)."""
+    linhas = [l.strip() for l in (saida or "").splitlines() if l.strip()]
+    alvo = [l for l in linhas if texto_confere(l)]
+    return (alvo[0] if alvo else " ".join(linhas))[:limite]

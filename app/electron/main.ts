@@ -79,7 +79,7 @@ function comandoSidecar() {
   return { exe: process.env.ALFRED_APP_PYTHON || "python3", args: ["-u", path.join(raiz, "backend", "alfred.py")], cwd: raiz };
 }
 
-const sidecar = new Sidecar(DADOS, comandoSidecar, cofre, lerChaves);
+const sidecar = new Sidecar(DADOS, comandoSidecar, cofre, lerChaves, app.getVersion());
 
 function enviar(canal: string, dados: unknown) {
   if (janela && !janela.isDestroyed()) janela.webContents.send(canal, dados);
