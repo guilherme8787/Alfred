@@ -324,9 +324,12 @@ try {
   if (!/^1 arquivo\(s\) criado\(s\) ou alterado\(s\)\./.test(respTarefa.trim()) || /Objetivo:|\[concluido\]/.test(respTarefa))
     throw new Error("resposta não lidera pelo resultado: " + respTarefa);
   const det = win.getByTestId(`trabalho-${nTurno}`);
-  if (await det.evaluate((e) => e.open)) throw new Error("detalhes abertos no caminho feliz");
+  // Recolhido no caminho feliz; aberto sozinho se algum comando falhou (no T11 o PATH vazio derruba o git: 127)
+  const tApi = (await ponte("pedir", "GET", `/v1/conversas/${cid3}`)).corpo.turnos.find((x) => x.n === nTurno);
+  const deveAbrir = (tApi.trabalho.terminal ?? []).some((x) => x.exit !== null && x.exit !== undefined && x.exit !== 0);
+  if ((await det.evaluate((e) => e.open)) !== deveAbrir) throw new Error(`detalhes ${deveAbrir ? "fechados com falha" : "abertos no caminho feliz"}`);
   if (!(await det.locator("summary").first().innerText()).startsWith("Detalhes da execução")) throw new Error("sem 'Detalhes da execução'");
-  await det.locator("summary").first().click();
+  if (!deveAbrir) await det.locator("summary").first().click();
   const vTurno = await win.getByTestId(`versao-turno-${nTurno}`).innerText();
   if (!vTurno.includes(`Alfred ${versaoPacote}`)) throw new Error("turno sem a versão que o executou: " + vTurno);
   await win.getByTestId(`copiar-log-${nTurno}`).click();
@@ -346,7 +349,7 @@ try {
     throw new Error("Sobre sem a versão do serviço correspondente");
   if (await win.getByTestId("sobre-divergencia").count()) throw new Error("divergência falsa entre app e serviço");
   await win.getByTestId("sobre-atualizacao").waitFor();
-  ok(`2.3.4: resultado primeiro ("${respTarefa.trim().split("\n")[0]}"), detalhes recolhidos com a versão do turno e "Copiar log" completo sem jargão, "Ver diff · NOTA.md", arquivos um por linha; versão ${versaoPacote} na lateral e no Sobre (serviço correspondente, sem divergência)`);
+  ok(`2.3.4: resultado primeiro ("${respTarefa.trim().split("\n")[0]}"), detalhes ${deveAbrir ? "abertos sozinhos (comando falhou)" : "recolhidos"} com a versão do turno e "Copiar log" completo sem jargão, "Ver diff · NOTA.md", arquivos um por linha; versão ${versaoPacote} na lateral e no Sobre (serviço correspondente, sem divergência)`);
   await win.getByTestId(`conv-${conv1.id}`).click();
   await win.getByTestId("topo-pasta").getByText("repo-exemplo").waitFor({ timeout: 10000 });
   ok("2.3.3: escrita em pasta somente leitura explicada com o caminho e o comando exato (sem falha interna, só a chamada do plano gasta); 'Tentar de novo' continuou do passo que falhou sem repetir o comando feito");
