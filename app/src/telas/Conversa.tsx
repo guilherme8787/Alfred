@@ -56,37 +56,103 @@ export function Diretorios({ itens, salvar, comOrigem = true }: { itens: Dir[]; 
   );
 }
 
+// 2.3.4: nada de código interno na tela — fontes, situações e etapas em português.
+const FONTES: Record<string, string> = { local_subagent: "modelo local", frontier_cli: "ferramenta externa (Claude/Codex)",
+  api: "API externa", none: "nenhum modelo", setup_required: "sem modelo local pronto", sandbox: "sandbox" };
+const SITUACOES: Record<string, string> = { success: "ok", produced_unchecked: "respondeu (sem validação automática)",
+  failed: "falhou", setup_required: "sem modelo local pronto", awaiting_user_choice: "esperando sua escolha",
+  policy_blocked: "bloqueado pela política", cancelled: "cancelado", review_required: "precisa de revisão" };
+const VALIDACAO: Record<string, string> = { unchecked: "sem validação automática", validated: "validado",
+  syntax: "sintaxe conferida", functional: "testado", none: "sem validação" };
+const DESTINOS_PT: Record<string, string> = { auto: "Automático", local: "Só local", claude: "Claude", codex: "Codex" };
+function etapaPt(e: string): string {
+  if (e === "plano") return "planejamento";
+  const m = /^p(\d+)(a\d+)?(?:-v(\d+))?(?:-c\d+)?(?:-r(\d+))?(-c\d+)?$/.exec(e ?? "");
+  if (!m) return String(e ?? "");
+  const extra = [m[2] && "ajuste de arquivo", m[3] && "retomada", m[4] && `tentativa ${Number(m[4]) + 1}`,
+    (m[5] || /-c\d/.test(e)) && "correção do teste"].filter(Boolean);
+  return `passo ${m[1]}${extra.length ? ` (${extra.join(", ")})` : ""}`;
+}
+
 function linhaTrabalho(t: any): string {
   const w = t.trabalho ?? {};
   const partes = [`Trabalhou por ${fmtDur(t.dur_ms ?? w.duracao_ms ?? 0)}`];
-  const lidos = (w.arquivos_lidos ?? []).length, editados = (w.arquivos_editados ?? []).length, cmds = (w.comandos ?? []).length;
+  const lidos = (w.arquivos_lidos ?? []).length, editados = new Set(w.arquivos_editados ?? []).size, cmds = (w.comandos ?? []).length;
   const det = [lidos && `leu ${lidos} arquivo(s)`, editados && `editou ${editados}`, cmds && `rodou ${cmds} comando(s)`].filter(Boolean);
   if (det.length) partes.push(det.join(", "));
-  if (w.contexto) partes.push(`${w.contexto.itens} fonte(s) no contexto`);
   return partes.join(" · ");
+}
+
+function versaoTexto(v: any): string {
+  if (!v) return "versão não registrada";
+  return `Alfred ${v.app ?? "?"} · serviço ${v.servico ?? "?"}${v.diverge ? " (versões diferentes)" : ""}`;
+}
+
+// Log completo do turno em texto puro, para relato de defeito (botão Copiar log).
+function logTexto(t: any): string {
+  const w = t.trabalho ?? {};
+  const l: string[] = [`${versaoTexto(w.versao)}`, `Turno ${t.n} · ${t.estado} · destino ${DESTINOS_PT[t.destino] ?? t.destino} · ` +
+    `tempo ${fmtDur(t.dur_ms ?? w.duracao_ms ?? 0)} · custo ${t.custo_conhecido === false ? "desconhecido" : `US$ ${(t.custo_usd ?? 0).toFixed(4)}`}`,
+    `Pedido: ${t.pedido}`];
+  if (w.objetivo) l.push(`Objetivo do plano: ${w.objetivo}`);
+  for (const p of w.passos_log ?? []) {
+    l.push(`${p.n}. [${p.estado}] ${p.tipo}: ${p.descricao}`);
+    if (p.comando) l.push(`   $ ${p.comando}${p.exit !== undefined ? `  (código de saída ${p.exit})` : ""}`);
+    for (const k of ["explicacao", "recuperacao", "evidencia"]) if (p[k]) l.push(`   ${k === "explicacao" ? "motivo" : k === "recuperacao" ? "recuperação" : "evidência"}: ${p[k]}`);
+    if (p.arquivos) l.push(`   arquivos: ${p.arquivos.join(" | ")}`);
+  }
+  for (const x of w.terminal ?? []) l.push(`$ ${x.comando}  [código ${x.exit ?? "?"} · ${x.onde === "sandbox" ? "sandbox" : "na pasta"}]\n${x.saida ?? ""}`);
+  for (const f of w.fases ?? []) l.push(`modelo · ${etapaPt(f.etapa)}: ${SITUACOES[f.status] ?? f.status} · ${FONTES[f.fonte] ?? f.fonte}${f.modelo ? ` (${f.modelo})` : ""}${f.destino ? ` · destino ${DESTINOS_PT[f.destino] ?? f.destino}` : ""}`);
+  for (const s of w.subprocessos_ia ?? []) l.push(`outra IA · passo ${s.passo}: ${s.comando} · ${s.destino} · custo ${s.custo} · ${s.executado ? "rodou" : `não rodou (${s.motivo})`}`);
+  for (const r of w.reconhecimento ?? []) l.push(`reconhecimento · ${r.ferramenta}: ${r.item} ${r.reconhecido ? "reconhecido" : `não reconhecido (${r.motivo})`} — ${r.comando}`);
+  if (w.limpeza) l.push(`limpeza: removidos ${(w.limpeza.removidos ?? []).join(" | ") || "nada"}; ficou ${(w.limpeza.ficou ?? []).join(" | ") || "nada"}`);
+  if (w.contexto) l.push(`contexto: ${w.contexto.itens} item(ns), ${w.contexto.omitidos} omitido(s), ${w.contexto.tokens}/${w.contexto.orcamento} tokens (estimados)`);
+  if (t.erro) l.push(`detalhe técnico: ${t.erro}`);
+  return l.join("\n");
 }
 
 function Trabalho({ t }: { t: any }) {
   const w = t.trabalho ?? {};
+  const [copiado, setCopiado] = useState(false);
   if (t.tipo === "comando") return null;
+  // Falha abre sozinha: passo que falhou, comando com código diferente de zero ou turno que falhou.
+  const comFalha = t.estado === "falhou" || (w.passos_log ?? []).some((p: any) => p.falha) ||
+    (w.terminal ?? []).some((x: any) => x.exit !== null && x.exit !== undefined && x.exit !== 0);
   return (
-    <details className="trabalho" data-testid={`trabalho-${t.n}`}>
-      <summary>{t.estado === "executando" ? <><span className="girando" /> Trabalhando…</> : linhaTrabalho(t)}</summary>
+    <details className="trabalho" data-testid={`trabalho-${t.n}`} open={comFalha || undefined} data-falha={comFalha ? "1" : "0"}>
+      <summary>{t.estado === "executando" ? <><span className="girando" /> Trabalhando…</> : <>Detalhes da execução · {linhaTrabalho(t)}</>}</summary>
       <div className="evid">
-        {w.contexto && <div>Contexto: {w.contexto.itens} item(ns), {w.contexto.omitidos} omitido(s), {w.contexto.tokens}/{w.contexto.orcamento} tokens · busca {w.contexto.busca ?? "fts5"}</div>}
+        <div className="linha"><span className="nota" data-testid={`versao-turno-${t.n}`}>{versaoTexto(w.versao)}</span>
+          <button className="fantasma pequeno" data-testid={`copiar-log-${t.n}`}
+            onClick={async () => { await ponte().copiar(logTexto(t)); setCopiado(true); setTimeout(() => setCopiado(false), 1500); }}>{copiado ? "Log copiado" : "Copiar log"}</button></div>
+        <div>Destino {DESTINOS_PT[t.destino] ?? t.destino}{t.modelo ? ` · modelo ${t.modelo}` : ""} · custo {t.custo_conhecido === false ? fmtCusto(null, t.custo_usd, 1) : fmtCusto(t.custo_usd ?? 0)} · tempo {fmtDur(t.dur_ms ?? w.duracao_ms ?? 0)}</div>
+        {(w.passos_log ?? []).length > 0 && <ol className="passos-log" data-testid={`passos-${t.n}`}>
+          {(w.passos_log ?? []).map((p: any) => (
+            <li key={p.n} className={p.falha ? "passo-falha" : ""} data-testid={`passo-${t.n}-${p.n}`}>
+              <b>{p.tipo}</b> — {p.descricao} <span className="nota">· {p.estado}</span>
+              {p.comando && <div><code>$ {p.comando}</code>{p.exit !== undefined && <span className="nota"> · código {p.exit}</span>}</div>}
+              {p.explicacao && <div className="nota">{p.falha ? "O que houve: " : ""}{p.explicacao}</div>}
+              {p.recuperacao && <div className="nota">Recuperação: {p.recuperacao}</div>}
+              {p.evidencia && <div className="nota">Evidência: {p.evidencia}</div>}
+              {p.arquivos && <ul className="arquivos">{p.arquivos.map((a: string) => <li key={a}><code>{a}</code></li>)}</ul>}
+            </li>))}
+        </ol>}
         {w.pasta_listada && <div data-testid={`pasta-listada-${t.n}`}>Pasta: {w.pasta_listada.enviados} nome(s) enviados ao modelo, {w.pasta_listada.fora} fora
           {w.pasta_listada.fora > 0 && ` (${w.pasta_listada.motivos.segredo} de segredo, ${w.pasta_listada.motivos.dados_do_alfred} dados do Alfred, ${w.pasta_listada.motivos.acima_do_limite} acima de 120)`} · só nomes, nada é lido</div>}
-        {(w.arquivos_lidos ?? []).length > 0 && <div>Arquivos lidos: {(w.arquivos_lidos ?? []).map((a: string) => <span key={a} className="chip">{a}</span>)}</div>}
-        {(w.arquivos_editados ?? []).length > 0 && <div>Editados: {(w.arquivos_editados ?? []).map((a: string) => <span key={a} className="chip">{a}</span>)}</div>}
+        {w.contexto && <div>Contexto: {w.contexto.itens} item(ns), {w.contexto.omitidos} omitido(s), {w.contexto.tokens}/{w.contexto.orcamento} tokens (estimados) · busca {w.contexto.busca ?? "fts5"}</div>}
+        {(w.arquivos_lidos ?? []).length > 0 && <div>Arquivos lidos: <ul className="arquivos">{[...new Set<string>(w.arquivos_lidos)].map((a) => <li key={a}><code>{a}</code></li>)}</ul></div>}
         {(w.terminal ?? []).map((x: any, i: number) => (
-          <details key={i} className="saida-cmd"><summary><code>$ {x.comando}</code> <span className="nota">exit {x.exit ?? "?"} · {x.onde === "sandbox" ? "sandbox, sem rede" : "na pasta"}</span></summary>
+          <details key={i} className="saida-cmd" open={x.exit !== null && x.exit !== undefined && x.exit !== 0 || undefined}><summary><code>$ {x.comando}</code> <span className="nota">código {x.exit ?? "?"} · {x.onde === "sandbox" ? "sandbox, sem rede" : "na pasta"}</span></summary>
             <pre className="terminal-saida">{x.saida || "(sem saída)"}</pre></details>))}
         {!(w.terminal ?? []).length && (w.comandos ?? []).length > 0 && <div>Comandos: {(w.comandos ?? []).map((a: string, i: number) => <code key={i} className="chip">{a}</code>)}</div>}
-        {w.fonte && <div>Fonte: {w.fonte}{w.modelo ? ` · ${w.modelo}` : ""} · {w.tentativas ?? 0} tentativa(s){w.reparo ? " · reparo local" : ""} · validação {w.validacao}</div>}
-        {(w.fases ?? []).length > 0 && <div>Fases: {(w.fases ?? []).map((f: any, i: number) => <span key={i} className="chip">{f.etapa ?? f.n}: {f.resultado ?? f.status} ({f.fonte})</span>)}</div>}
+        {w.fonte && <div>Respondeu: {FONTES[w.fonte] ?? w.fonte}{w.modelo ? ` · ${w.modelo}` : ""} · {w.tentativas ?? 0} tentativa(s){w.reparo ? " · reparo local" : ""} · {VALIDACAO[w.validacao] ?? w.validacao ?? "sem validação"}</div>}
+        {(w.fases ?? []).length > 0 && <div>Chamadas de modelo: <ul className="arquivos">{(w.fases ?? []).map((f: any, i: number) =>
+          <li key={i}>{etapaPt(f.etapa ?? f.n)} · {SITUACOES[f.resultado ?? f.status] ?? (f.resultado ?? f.status)} · {FONTES[f.fonte] ?? f.fonte}{f.modelo ? ` (${f.modelo})` : ""}</li>)}</ul></div>}
+        {(w.subprocessos_ia ?? []).length > 0 && <div data-testid={`subprocessos-ia-${t.n}`}>Outra IA: <ul className="arquivos">{w.subprocessos_ia.map((s: any, i: number) =>
+          <li key={i}><code>{s.comando}</code> · {s.destino} · custo {s.custo} · {s.executado ? "rodou" : `não rodou: ${s.motivo}`}</li>)}</ul></div>}
+        {(w.reconhecimento ?? []).map((r: any, i: number) => <div key={i}>Reconhecimento: {r.ferramenta} {r.reconhecido ? "reconheceu" : "não reconheceu"} <code>{r.item}</code> · <code>{r.comando}</code></div>)}
+        {w.limpeza && <div>Limpeza: {(w.limpeza.removidos ?? []).length ? `removidos ${w.limpeza.removidos.join(" · ")}` : "nada removido"}{(w.limpeza.ficou ?? []).length ? ` · ficou ${w.limpeza.ficou.join(" · ")}` : ""}</div>}
         {w.sandbox && !Array.isArray(w.sandbox) && <div>Sandbox: {w.sandbox.estado}</div>}
-        {t.modelo && <div data-testid={`modelo-turno-${t.n}`}>Destino {t.destino} · modelo escolhido {t.modelo}</div>}
-        <div>Custo: {t.custo_conhecido === false ? fmtCusto(null, t.custo_usd, 1) : fmtCusto(t.custo_usd ?? 0)}{w.destino && w.destino !== "auto" ? ` · destino ${w.destino}` : ""}</div>
         {w.erros?.length > 0 && <div className="nota">Erros: {w.erros.join("; ")}</div>}
       </div>
     </details>
@@ -171,10 +237,12 @@ function Recusa({ cid, t, recarregar, regime }: { cid: string; t: any; recarrega
 
 function Alteracoes({ cid, t, recarregar }: { cid: string; t: any; recarregar: () => void }) {
   const { aviso } = useAlfred();
-  const [ver, setVer] = useState<any>(null);
+  const [ver, setVer] = useState<any[] | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const w = t.trabalho ?? {};
   const direto = (w.pontos ?? []).length > 0;
+  const arquivos = [...new Set<string>(w.arquivos_editados ?? [])];
+  const nomes = [...new Set(arquivos.map((a) => a.split("/").pop()))];
   const desfazer = async (forcar = false) => {
     setErro(null);
     try {
@@ -184,16 +252,21 @@ function Alteracoes({ cid, t, recarregar }: { cid: string; t: any; recarregar: (
     }
     catch (e) { setErro((e as ErroApi).message); }
   };
+  // 2.3.4: um botão só, que diz o que abre; dentro, um diff por arquivo
+  const abrirDiff = async () => setVer(await Promise.all((w.diffs ?? []).map((a: string) => api.get(`/v1/artefatos/${a}`))));
   return (
     <div className="cartao-acao alteracoes" data-testid="cartao-diff">
-      <div><b>{direto ? ((w.arquivos_editados ?? []).length ? "Alterou na pasta" : "Rodou comandos na pasta") : "Alterações na worktree"}</b> <span className="nota">{(w.arquivos_editados ?? []).join(", ")}</span></div>
+      <div><b>{direto ? (arquivos.length ? "Alterou na pasta" : "Rodou comandos na pasta") : "Alterações na worktree"}</b></div>
+      {arquivos.length > 0 && <ul className="arquivos" data-testid="arquivos-editados">{arquivos.map((a) => <li key={a}><code>{a}</code></li>)}</ul>}
       <div className="acoes">
-        {(w.diffs ?? []).map((a: string) => <button key={a} className="sec pequeno" onClick={async () => setVer(await api.get(`/v1/artefatos/${a}`))}>Ver diff</button>)}
+        {(w.diffs ?? []).length > 0 && <button className="sec pequeno" onClick={abrirDiff} data-testid="ver-diff">Ver diff · {nomes.join(", ") || `${(w.diffs ?? []).length} alteração(ões)`}</button>}
         {direto && <button className="sec pequeno" onClick={() => desfazer()} data-testid="desfazer">Desfazer</button>}
         {erro && direto && /mudaram depois/.test(erro) && <button className="perigo pequeno" onClick={() => desfazer(true)}>Desfazer mesmo assim</button>}
       </div>
+      {direto && <span className="nota" data-testid="desfazer-cobre">Desfazer volta {arquivos.length ? "estes arquivos ao que eram antes (os criados pela tarefa são apagados)" : "a pasta ao ponto de antes dos comandos"}; efeitos fora da pasta não voltam.</span>}
       <Erro erro={erro} />
-      <Modal titulo={ver?.nome ?? "diff"} aberto={!!ver} fechar={() => setVer(null)}>{ver && <pre className="diff">{linhasDiff(ver.conteudo)}</pre>}</Modal>
+      <Modal titulo={`Diff · ${nomes.join(", ")}`} aberto={!!ver} fechar={() => setVer(null)}>{ver && ver.map((a: any) =>
+        <div key={a.id}><div className="nota">{(a.meta?.arquivos ?? []).join(", ") || a.nome}</div><pre className="diff">{linhasDiff(a.conteudo)}</pre></div>)}</Modal>
     </div>
   );
 }
@@ -539,7 +612,7 @@ export default function Conversa() {
     return true;
   };
   // 2.3.3: tarefa que parou num passo continua dele (não recomeça); com outro destino, pulando ou encerrando.
-  const retomar = async (r: { plano_id: string; destino?: string; pular?: boolean; encerrar?: boolean }) => {
+  const retomar = async (r: { plano_id: string; destino?: string; pular?: boolean; encerrar?: boolean; autorizar_ia?: boolean }) => {
     setErro(null); noFim.current = true;
     try {
       await api.post(`/v1/conversas/${cid}/planos/${r.plano_id}/retomar`, { command_id: novoId("retomar"), ...r });

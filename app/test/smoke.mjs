@@ -315,6 +315,38 @@ try {
   const gitStatus = (tRetomado.trabalho.terminal ?? []).filter((x) => x.comando.startsWith("git status"));
   if (gitStatus.length !== 1) throw new Error(`o passo já feito rodou de novo (${gitStatus.length}x)`);
   await win.getByTestId(`resposta-${nTurno}`).waitFor();
+  // 2.3.4: resultado primeiro, log completo recolhido e copiável, diff rotulado e versão registrada no turno
+  const versaoPacote = JSON.parse(fs.readFileSync(path.join(APP, "package.json"), "utf8")).version;
+  const respTarefa = await esperar(async () => {
+    const x = await win.getByTestId(`resposta-${nTurno}`).innerText();
+    return /^1 arquivo/.test(x.trim()) && x;
+  }, 15000).catch(async () => win.getByTestId(`resposta-${nTurno}`).innerText());
+  if (!/^1 arquivo\(s\) criado\(s\) ou alterado\(s\)\./.test(respTarefa.trim()) || /Objetivo:|\[concluido\]/.test(respTarefa))
+    throw new Error("resposta não lidera pelo resultado: " + respTarefa);
+  const det = win.getByTestId(`trabalho-${nTurno}`);
+  if (await det.evaluate((e) => e.open)) throw new Error("detalhes abertos no caminho feliz");
+  if (!(await det.locator("summary").first().innerText()).startsWith("Detalhes da execução")) throw new Error("sem 'Detalhes da execução'");
+  await det.locator("summary").first().click();
+  const vTurno = await win.getByTestId(`versao-turno-${nTurno}`).innerText();
+  if (!vTurno.includes(`Alfred ${versaoPacote}`)) throw new Error("turno sem a versão que o executou: " + vTurno);
+  await win.getByTestId(`copiar-log-${nTurno}`).click();
+  const logCopiado = await app.evaluate(({ clipboard }) => clipboard.readText());
+  if (!logCopiado.includes(`Alfred ${versaoPacote}`) || !logCopiado.includes("$ git status --short") || /local_subagent|produced_unchecked/.test(logCopiado))
+    throw new Error("log copiado incompleto ou com jargão: " + logCopiado.slice(0, 300));
+  const botaoDiff = await win.getByTestId("ver-diff").last().innerText();
+  if (botaoDiff !== "Ver diff · NOTA.md") throw new Error("diff sem rótulo do arquivo: " + botaoDiff);
+  const editados = await win.getByTestId("arquivos-editados").last().locator("li").allInnerTexts();
+  if (editados.join("|") !== "somente-leitura/NOTA.md") throw new Error("arquivos editados: " + editados.join("|"));
+  const lateral = await win.getByTestId("versao-app").innerText();
+  if (lateral !== `Alfred ${versaoPacote}`) throw new Error(`lateral mostra '${lateral}', o pacote é ${versaoPacote}`);
+  await win.getByTestId("versao-app").click();
+  await win.getByTestId("tela-sobre").waitFor({ timeout: 10000 });
+  if ((await win.getByTestId("sobre-versao-app").innerText()) !== `Alfred ${versaoPacote}`) throw new Error("Sobre sem a versão do pacote");
+  if (!(await win.getByTestId("sobre-versao-servico").innerText()).includes(`serviço local ${Number(versaoPacote.split(".")[0]) + 1}.${versaoPacote.split(".").slice(1).join(".")}`))
+    throw new Error("Sobre sem a versão do serviço correspondente");
+  if (await win.getByTestId("sobre-divergencia").count()) throw new Error("divergência falsa entre app e serviço");
+  await win.getByTestId("sobre-atualizacao").waitFor();
+  ok(`2.3.4: resultado primeiro ("${respTarefa.trim().split("\n")[0]}"), detalhes recolhidos com a versão do turno e "Copiar log" completo sem jargão, "Ver diff · NOTA.md", arquivos um por linha; versão ${versaoPacote} na lateral e no Sobre (serviço correspondente, sem divergência)`);
   await win.getByTestId(`conv-${conv1.id}`).click();
   await win.getByTestId("topo-pasta").getByText("repo-exemplo").waitFor({ timeout: 10000 });
   ok("2.3.3: escrita em pasta somente leitura explicada com o caminho e o comando exato (sem falha interna, só a chamada do plano gasta); 'Tentar de novo' continuou do passo que falhou sem repetir o comando feito");

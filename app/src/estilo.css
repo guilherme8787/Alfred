@@ -314,3 +314,11 @@ details summary { cursor: pointer; color: var(--fraco); margin: 6px 0; }
 .excluir-conversa:hover { color: var(--texto); background: var(--borda); }
 .item-confirmar { background: var(--painel2); gap: 6px; }
 .item-confirmar .titulo { font-size: 12.5px; }
+
+/* 2.3.4: listas legíveis (um arquivo por linha), passos do log e versão no rodapé da lateral */
+ul.arquivos { list-style: none; margin: 4px 0; padding: 0; display: grid; gap: 2px; }
+ul.arquivos li { overflow-wrap: anywhere; }
+ol.passos-log { margin: 6px 0; padding-left: 20px; display: grid; gap: 6px; }
+ol.passos-log li.passo-falha { border-left: 2px solid var(--erro, currentColor); padding-left: 6px; }
+.versao-app { font-size: 11px; opacity: .6; align-self: flex-start; margin-top: 4px; }
+.versao-app:hover { opacity: 1; }

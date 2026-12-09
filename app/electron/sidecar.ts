@@ -26,7 +26,7 @@ export type Cofre = {
 
 const VARS_PROPRIAS = [
   "ALFRED_TOKEN", "ALFRED_ADDR", "ALFRED_CONFIG_DIR", "ALFRED_HARNESS_ESTADO", "ALFRED_DB",
-  "ALFRED_MEDIAS", "ALFRED_TOKEN_ARQUIVO", "ALFRED_ORIGENS", "ALFRED_MODO",
+  "ALFRED_MEDIAS", "ALFRED_TOKEN_ARQUIVO", "ALFRED_ORIGENS", "ALFRED_MODO", "ALFRED_APP_VERSAO",
 ];
 
 function portaLivre(): Promise<number> {
@@ -70,6 +70,7 @@ export class Sidecar extends EventEmitter {
     private comando: () => { exe: string; args: string[]; cwd: string },
     private cofre: Cofre,
     private envExtra: () => Record<string, string>,
+    private versaoApp: string = "",
   ) {
     super();
   }
@@ -145,6 +146,8 @@ export class Sidecar extends EventEmitter {
       PYTHONDONTWRITEBYTECODE: "1",
       PYTHONUNBUFFERED: "1",
       ALFRED_SAIR_SEM_STDIN: "1",
+      // 2.3.4: a versão do app (fonte única: package.json) chega ao serviço, que a grava em cada turno
+      ALFRED_APP_VERSAO: this.versaoApp,
     });
     const p = spawn(exe, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: false });
     this.proc = p;

@@ -1,7 +1,7 @@
 {
   "name": "alfred-app",
   "productName": "Alfred",
-  "version": "2.3.3",
+  "version": "2.3.4",
   "description": "Alfred — ambiente conversacional local: projetos, conversas, contexto, memória e agente",
   "author": "Guilherme Mendes",
   "homepage": "https://github.com/guilherme8787/Alfred",

@@ -69,7 +69,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from alfred_eventos import Barramento
 import alfred_conversas  # noqa: E402
 
-VERSAO = "3.3.3"
+from alfred_versao import VERSAO  # noqa: E402 — fonte única (2.3.4)
 
 # O corpo de uma requisição do analista é grande — o contexto do mundo somado
 # aos achados chega a dezenas de KB — mas não é ilimitado: o `max_prompt_chars`
@@ -1863,6 +1863,7 @@ class Handler(BaseHTTPRequestHandler):
             with p.lock:
                 self.responder(200, {
                     "ok": True, "servico": "alfred", "versao": VERSAO, "modo": self.cfg.modo,
+                    "versoes": __import__("alfred_versao").versoes(),
                     "claude": claude, "codex": codex, "ollama": ollama,
                     # só SE há chave — a chave em si nunca sai daqui
                     "chaves_api": {a: bool((getattr(self.cfg, "chaves", None) or {}).get(a))
