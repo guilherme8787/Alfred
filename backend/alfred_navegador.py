@@ -1850,7 +1850,8 @@ class GerenciadorPerfisNavegador:
                     return (self.consultar_modo() == 'normal' and politica.modo == 'normal'
                             and conversa['destino'] != 'local' and conversa['destino'] == politica.destino
                             and conversa['regime'] == politica.regime
-                            and conversa['permitir_web_externa'] is True and politica.permitir_web_externa)
+                            and conversa['permitir_web_externa'] is True and politica.permitir_web_externa
+                            and politica.dominios.issubset(self.estudio.dominios_navegador_autorizados(cid)))
                 controle = NavegadorLeituraExperimental(
                     processo, politica,
                     lambda: self.estudio.marcar_taint_navegador(cid, 'web', identidade),

@@ -1150,6 +1150,65 @@ class Estudio:
             return {'local': True, 'web': True}  # estado danificado nunca reduz proteção
         return dados
 
+    @staticmethod
+    def _dominios_navegador_validos(dominios):
+        import ipaddress
+        from alfred_navegador import ErroNavegador, PoliticaNavegador
+        if not isinstance(dominios, list) or len(dominios) > 100:
+            raise Erro(400, 'domínios devem ser lista com até 100 itens')
+        saida = set()
+        for item in dominios:
+            try:
+                nome = PoliticaNavegador._dominio(item)
+                if nome == 'localhost' or nome.endswith('.localhost'):
+                    raise ErroNavegador('domínio local recusado')
+                try:
+                    ip = ipaddress.ip_address(nome)
+                except ValueError:
+                    ip = None
+                if ip is not None and (not ip.is_global or ip.is_multicast):
+                    raise ErroNavegador('endereço interno recusado')
+                saida.add(nome)
+            except ErroNavegador:
+                raise Erro(400, 'domínio de navegador inválido ou local') from None
+        return sorted(saida)
+
+    def definir_dominios_navegador(self, cid, dominios):
+        """Substituição explícita da lista desta conversa, sem abrir rede."""
+        validados = self._dominios_navegador_validos(dominios)
+        with self.trava_taint_navegador, self.lock:
+            self._conversa(cid)
+            self.db.execute('INSERT OR REPLACE INTO preferencias VALUES (?,?,?)',
+                            ('dominios_navegador:' + cid, _j(validados), time.time()))
+        return validados
+
+    def definir_dominios_navegador_projeto(self, pid, dominios):
+        """Substituição explícita da lista compartilhada pelo projeto."""
+        validados = self._dominios_navegador_validos(dominios)
+        with self.trava_taint_navegador, self.lock:
+            self._projeto(pid)
+            self.db.execute('UPDATE projetos SET navegador_politica=?, atualizado=? WHERE id=?',
+                            (_j({'dominios': validados}), time.time(), pid))
+        return validados
+
+    def dominios_navegador_autorizados(self, cid):
+        with self.trava_taint_navegador, self.lock:
+            conversa = self._conversa(cid)
+            linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?',
+                                    ('dominios_navegador:' + cid,)).fetchone()
+            locais = _l(linha[0], None) if linha is not None else []
+            projeto = {}
+            if conversa['projeto_id']:
+                projeto = _l(self._projeto(conversa['projeto_id'])['navegador_politica'], None)
+            if (not isinstance(projeto, dict) or set(projeto) - {'dominios'}
+                    or not isinstance(locais, list)):
+                raise Erro(409, 'lista de domínios de navegador inválida', 'conflict')
+            try:
+                return sorted(set(self._dominios_navegador_validos(locais)) |
+                              set(self._dominios_navegador_validos(projeto.get('dominios', []))))
+            except Erro:
+                raise Erro(409, 'lista de domínios de navegador inválida', 'conflict') from None
+
     def identidade_navegador(self, cid):
         """Identifica esta existência da conversa, mesmo se o id for reutilizado."""
         with self.trava_taint_navegador, self.lock:
@@ -1503,9 +1562,9 @@ class Estudio:
                 self.db.execute("DELETE FROM conversas WHERE id=?", (cid,))
                 self.db.execute("DELETE FROM mensagens WHERE conversa_id=?", (cid,))
                 self.db.execute("DELETE FROM chamadas WHERE conversa_id=?", (cid,))
-                self.db.execute("DELETE FROM preferencias WHERE chave IN (?,?,?)",
+                self.db.execute("DELETE FROM preferencias WHERE chave IN (?,?,?,?)",
                                 ("limites_liberados:" + cid, "taint_navegador:" + cid,
-                                 "identidade_navegador:" + cid))
+                                 "identidade_navegador:" + cid, "dominios_navegador:" + cid))
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")

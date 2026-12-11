@@ -28,6 +28,7 @@ class PoliticaAtual(BaseConversas):
         _, conversa, _ = self.pedir('POST', '/v1/conversas', {})
         e = self.ponte.estudio
         e.atualizar_conversa(conversa['id'], {'permitir_web_externa': True})
+        e.definir_dominios_navegador(conversa['id'], ['exemplo.test'])
         perfis = nav.PerfisNavegador(str(self.dados))
         gerente = nav.GerenciadorPerfisNavegador(e, perfis, consultar_modo=modo)
         politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
@@ -48,6 +49,25 @@ class PoliticaAtual(BaseConversas):
             controle.processo.canal.eventos.put(evento)
             self.assertTrue(controle.processo.fechado.wait(2))
             buscar.assert_not_called()
+
+    def test_revogar_dominio_fecha_sem_iniciar_busca(self):
+        cid, e, politica, controle, evento = self.preparar()
+        e.definir_dominios_navegador(cid, [])
+        with patch.object(politica, 'obter_publico') as buscar:
+            controle.processo.canal.eventos.put(evento)
+            self.assertTrue(controle.processo.fechado.wait(2))
+            buscar.assert_not_called()
+
+    def test_dominio_nao_autorizado_nao_inicia_navegador(self):
+        self.sobe(); _, c, _ = self.pedir('POST', '/v1/conversas', {})
+        e = self.ponte.estudio
+        e.atualizar_conversa(c['id'], {'permitir_web_externa': True})
+        g = nav.GerenciadorPerfisNavegador(e, nav.PerfisNavegador(str(self.dados)), consultar_modo=lambda: 'normal')
+        politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['nao-autorizado.test'])
+        with patch.object(nav, 'ProcessoNavegadorIsolado', ProcessoMemoria):
+            with self.assertRaises(nav.ErroNavegador):
+                g._criar_sessao_experimental(c['id'], 'chrome', politica)
+        self.assertFalse(ProcessoMemoria.ultimo.iniciou)
 
     def test_destino_local_antes_da_requisicao_fecha_sem_rede(self):
         cid, e, politica, controle, evento = self.preparar()
