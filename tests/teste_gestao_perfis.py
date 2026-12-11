@@ -207,6 +207,30 @@ finally:
             self.assertEqual(f.read(), 'preservado')
         self.assertEqual(reiniciado.exclusoes_perfil_pendentes(), [])
 
+    def test_preferencia_parecida_nao_e_tratada_como_exclusao_pendente(self):
+        self.conversa()
+        self.e.definir_pref('perfilXexclusao:teste', {'dado': 'independente'})
+        self.assertEqual(self.e.exclusoes_perfil_pendentes(), [])
+
+    def test_reinicio_preserva_quarentena_com_conversa_sem_identidade(self):
+        cid = self.conversa()
+        controle = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        identidade = self.e.identidade_navegador(cid)
+        with patch.object(self.perfis, 'concluir_exclusao', side_effect=nav.ErroNavegador('falha')):
+            self.assertTrue(self.e.apagar_conversa(cid))
+        etapa = os.path.join(self.dados, 'navegador', '.' + self.perfis._nome(cid, identidade) + '.apagando')
+        self.e.criar_conversa({'id': cid})
+        memoria = alfred.Memoria(self.db)
+        self.addCleanup(memoria.fechar)
+        reiniciado = ap.Estudio(memoria)
+        with self.assertRaises(ap.Erro):
+            nav.GerenciadorPerfisNavegador(reiniciado, nav.PerfisNavegador(str(self.dados)))
+        self.assertTrue(os.path.isdir(etapa))
+        self.assertEqual(len(reiniciado.exclusoes_perfil_pendentes()), 1)
+        self.assertNotEqual(reiniciado.identidade_navegador(cid), identidade)
+        nav.GerenciadorPerfisNavegador(reiniciado, nav.PerfisNavegador(str(self.dados)))
+        self.assertFalse(os.path.exists(etapa))
+
     def test_registro_pendente_corrompido_nao_remove_arquivos(self):
         cid = self.conversa()
         controle = self.g._criar_sessao_experimental(cid, 'chrome', None)

@@ -1180,7 +1180,7 @@ class Estudio:
 
     def exclusoes_perfil_pendentes(self):
         with self.lock:
-            linhas = self.db.execute("SELECT chave, valor FROM preferencias WHERE chave LIKE 'perfil_exclusao:%'").fetchall()
+            linhas = self.db.execute("SELECT chave, valor FROM preferencias WHERE chave GLOB 'perfil_exclusao:*'").fetchall()
             saida = []
             for linha in linhas:
                 valor = _l(linha['valor'], None)
@@ -1200,7 +1200,9 @@ class Estudio:
             linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?',
                                     ('identidade_navegador:' + cid,)).fetchone()
             if linha is None:
-                return False
+                # A conversa pode ter sido recriada ou ter perdido a identidade.
+                # Sem proveniência, não é seguro apagar a quarentena.
+                raise Erro(409, 'conversa existente sem identidade de navegador', 'conflict')
             atual = _l(linha[0], None)
             if not isinstance(atual, str) or not re.fullmatch(r'[0-9a-f]{32}', atual):
                 raise Erro(409, 'identidade de navegador inválida', 'conflict')
