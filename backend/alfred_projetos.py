@@ -994,8 +994,12 @@ class Estudio:
             modelo = sv.get("modelo_juiz_local", anterior.get("modelo_juiz_local"))
             if modelo not in (None, ""):
                 modelo = self._modelos({"local": modelo})["local"]
-            mudar["supervisora"] = _j({"ligada": bool(sv.get("ligada")), "juiz": sv.get("juiz") or "auto",
-                                        "perfil": perfil, "modelo_juiz_local": modelo or None})
+            nova_sv = {"ligada": bool(sv.get("ligada")), "juiz": sv.get("juiz") or "auto"}
+            if "perfil" in sv or "perfil" in anterior:
+                nova_sv["perfil"] = perfil
+            if "modelo_juiz_local" in sv or "modelo_juiz_local" in anterior:
+                nova_sv["modelo_juiz_local"] = modelo or None
+            mudar["supervisora"] = _j(nova_sv)
         if "titulo" in doc:
             t = " ".join(str(doc["titulo"] or "").split())[:120]
             if not t:
