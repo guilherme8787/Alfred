@@ -95,6 +95,30 @@ class NavegadorControlado(unittest.TestCase):
         destino = politica.destino_publico('https://exemplo.test/', resolver=resolver)
         self.assertEqual(len(destino['ips']), 1)
 
+    def test_ipv6_global_com_prefixo_nat64_desconhecido_nao_e_conectado(self):
+        import socket
+        politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        def resolver(*args, **kwargs):
+            return [(socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2001:4860:1234::c0a8:101', 443, 0, 0))]
+        with patch('alfred_navegador.socket.socket') as criar_socket:
+            with self.assertRaises(nav.ErroNavegador):
+                politica.conectar_publico('https://exemplo.test/', resolver=resolver, fabrica=criar_socket)
+            criar_socket.assert_not_called()
+
+    def test_ipv4_publico_e_usado_quando_dns_tambem_retorna_ipv6(self):
+        import socket
+        politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        def resolver(*args, **kwargs):
+            return [(socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2001:4860:1234::c0a8:101', 443, 0, 0)),
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]
+        with patch('alfred_navegador.socket.socket') as criar_socket:
+            s = criar_socket.return_value
+            s.getpeername.return_value = ('8.8.8.8', 443)
+            conexao = politica.conectar_publico('https://exemplo.test/', resolver=resolver, fabrica=criar_socket)
+            criar_socket.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM)
+            s.connect.assert_called_once_with(('8.8.8.8', 443))
+            self.assertIs(conexao[0], s)
+
     def test_nenhuma_busca_antes_de_acao_de_navegar(self):
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         proc = ProcessoFake()

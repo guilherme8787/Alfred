@@ -1119,7 +1119,12 @@ class PoliticaNavegador:
             if restante <= 0:
                 break
             ip = ipaddress.ip_address(texto)
-            familia = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+            # Prefixos NAT64 definidos pela rede podem representar IPv4 privado
+            # mesmo quando o IPv6 parece global. Não os conectamos enquanto não
+            # houver descoberta confiável desses prefixos.
+            if ip.version != 4:
+                continue
+            familia = socket.AF_INET
             s = fabrica(familia, socket.SOCK_STREAM)
             try:
                 if cancelar is None:
