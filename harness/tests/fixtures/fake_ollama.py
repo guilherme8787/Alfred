@@ -12,6 +12,8 @@ class FakeOllama:
         self.sizes = {}     # nome → bytes (2.3.1: só aparece no /api/tags quando o teste define)
         self.fora = False   # True: responde 503 em tudo (Ollama "parado")
         self.queue: List[dict] = []
+        self.memory_queue: List[dict] = []
+        self.memory_requests: List[dict] = []
         self.requests: List[dict] = []
         self.lock = threading.Lock()
         outer = self
@@ -43,6 +45,10 @@ class FakeOllama:
                     return self._send(503, {"error": "parado"})
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 with outer.lock:
+                    if self.path == "/api/generate" and body.get("system", "").startswith("ALFRED_MEMORIA_AUTO:"):
+                        outer.memory_requests.append(body)
+                        item = outer.memory_queue.pop(0) if outer.memory_queue else {"itens": []}
+                        return self._send(200, {"response": json.dumps(item), "done": True})
                     outer.requests.append({"path": self.path, "body": body})
                     item = outer.queue.pop(0) if outer.queue else {"kind": "ok", "text": "{}"}
                 kind = item.get("kind", "ok")

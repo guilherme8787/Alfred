@@ -399,6 +399,7 @@ class Estudio:
         self.proibidos = tuple(p for p in dados_proibidos if p)
         self.backup_migracao = None
         self.perfil_global = None
+        self.ao_concluir_turno = None
         self.ao_ajuste = None  # ligado ao barramento pelo montador (evento "ajuste" só com ids)
         self._indexando = {}
         self._idx_lock = threading.Lock()
@@ -1527,6 +1528,8 @@ class Estudio:
                 raise
         if estado == "concluido":
             self.extrair_memoria(tid)
+            if self.ao_concluir_turno is not None:
+                self.ao_concluir_turno(tid)
         return self.turno(tid)
 
     def atualizar_trabalho(self, tid, **campos):
@@ -1588,6 +1591,77 @@ class Estudio:
                                   " VALUES (?,?,?,?,?,?,?)", (escopo, conversa_id, tipo, texto, _j(fonte), agora, agora))
             mid = cur.lastrowid
             self._fts_add("memoria", mid, escopo, conversa_id or "", tipo, texto)
+            return self._mem_dict(self.db.execute("SELECT * FROM memoria WHERE id=?", (mid,)).fetchone())
+
+    def gravar_memorias_inferidas(self, tid, itens):
+        """Insere propostas locais sem alterar memórias existentes, em especial decisões manuais."""
+        out = []
+        with self.lock:
+            t = self.db.execute("SELECT * FROM turnos WHERE id=? AND estado='concluido'", (tid,)).fetchone()
+            if t is None:
+                return out
+            c = self.db.execute("SELECT * FROM conversas WHERE id=?", (t["conversa_id"],)).fetchone()
+            if c is None:
+                return out
+            escopo = self.escopo_de(c)
+            for item in itens:
+                if not isinstance(item, dict) or item.get("tipo") not in ("fato", "decisao"):
+                    continue
+                texto = item.get("texto")
+                if not isinstance(texto, str) or not texto.strip():
+                    continue
+                texto, red = limpar(" ".join(texto.split())[:2000])
+                if not texto.replace("[REDACTED]", "").strip(" .,:;-"):
+                    continue
+                if self.db.execute("SELECT 1 FROM memoria WHERE escopo=? AND tipo=? AND texto=?",
+                                   (escopo, item["tipo"], texto)).fetchone():
+                    continue
+                outro = item.get("conflito_com")
+                if isinstance(outro, bool) or not isinstance(outro, int):
+                    outro = None
+                if outro is not None:
+                    referencia = self.db.execute("SELECT id FROM memoria WHERE id=? AND escopo=? AND estado='ativo'"
+                                                 " AND (conversa_id IS NULL OR conversa_id=?)",
+                                                 (outro, escopo, c["id"])).fetchone()
+                    if referencia is None:
+                        outro = None
+                fonte = {"turno_id": tid, "turno": t["n"], "conversa_id": c["id"], "extracao_local": True}
+                if red:
+                    fonte["redacoes"] = red
+                agora = time.time()
+                conv = None if c["projeto_id"] else c["id"]
+                cur = self.db.execute("INSERT INTO memoria (escopo, conversa_id, tipo, texto, fonte, criado, atualizado,"
+                                      " estado, conflito_com, confianca) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                      (escopo, conv, item["tipo"], texto, _j(fonte), agora, agora,
+                                       "conflito" if outro else "ativo", outro, "inferido"))
+                self._fts_add("memoria", cur.lastrowid, escopo, conv or "", item["tipo"], texto)
+                out.append(self._mem_dict(self.db.execute("SELECT * FROM memoria WHERE id=?", (cur.lastrowid,)).fetchone()))
+        return out
+
+    def resolver_memoria(self, mid, acao):
+        if acao not in ("manter_existente", "aceitar_novo"):
+            raise Erro(400, "ação deve ser manter_existente ou aceitar_novo")
+        with self.lock:
+            atual = self.db.execute("SELECT * FROM memoria WHERE id=?", (mid,)).fetchone()
+            if atual is None:
+                raise Erro(404, "memória não existe", "not_found")
+            if atual["estado"] != "conflito" or atual["conflito_com"] is None:
+                raise Erro(409, "memória não tem conflito pendente", "conflict")
+            antigo = self.db.execute("SELECT * FROM memoria WHERE id=? AND escopo=?",
+                                     (atual["conflito_com"], atual["escopo"])).fetchone()
+            if antigo is None:
+                raise Erro(409, "memória anterior não está disponível", "conflict")
+            self.db.execute("BEGIN")
+            try:
+                if acao == "aceitar_novo":
+                    self.db.execute("UPDATE memoria SET estado='substituido', atualizado=? WHERE id=?", (time.time(), antigo["id"]))
+                    self.db.execute("UPDATE memoria SET estado='ativo', confianca='confirmado', atualizado=? WHERE id=?", (time.time(), mid))
+                else:
+                    self.db.execute("UPDATE memoria SET estado='substituido', atualizado=? WHERE id=?", (time.time(), mid))
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
             return self._mem_dict(self.db.execute("SELECT * FROM memoria WHERE id=?", (mid,)).fetchone())
 
     def editar_memoria(self, mid, doc):
@@ -1865,6 +1939,8 @@ class Estudio:
                 por(it["tipo"], it["ref"], it["titulo"], it["texto"], it["fonte"], 1)
         # 1. Memória do escopo (decisões antes de fatos): sempre primeiro, com fonte.
         for m in self.memorias(escopo=escopo, conversa_id=cid, tipos=("decisao", "fato")):
+            if m["estado"] != "ativo":
+                continue
             rot = "decisão" if m["tipo"] == "decisao" else "fato"
             onde = m["fonte"].get("turno")
             por("memoria", m["id"], f"{rot} #{m['id']}",
@@ -2020,7 +2096,7 @@ class Estudio:
     def handoff(self, cid):
         """G32: checkpoint/handoff como projeção do estado (nada novo é gravado)."""
         c = self.conversa(cid)
-        mem = self.memorias(escopo=c["escopo"], conversa_id=cid)
+        mem = [m for m in self.memorias(escopo=c["escopo"], conversa_id=cid) if m["estado"] == "ativo"]
         pend = [t for t in c["turnos"] if t["estado"] in ("executando", "aguardando_decisao", "aguardando_aprovacao")]
         linhas = [f"# Handoff — {c['titulo']}", "", f"Modo: {c['modo']} · Permissão: {c['permissao']} · "
                   f"Destino: {c['destino']}", "", "## Diretórios alvo"]

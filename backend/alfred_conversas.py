@@ -694,6 +694,9 @@ def montar(ponte, log):
             ponte.fundo = getattr(ponte, "fundo", None) or Fundo()
             ponte.estudio = ap.Estudio(ponte.memoria, proibidos)
             ponte.estudio.perfil_global = lambda: ponte.harness_http().local.perfil_global()
+            from alfred_memoria_auto import ExtratorLocal
+            ponte.memoria_automatica = ExtratorLocal(ponte, ponte.estudio)
+            ponte.estudio.ao_concluir_turno = ponte.memoria_automatica.agendar
             ponte.executor = Executor(ponte, ponte.estudio, log)
             ponte.estudio.ao_ajuste = lambda d: ponte.executor.publicar("ajuste", d)
             if ponte.estudio.backup_migracao:
@@ -990,6 +993,13 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                 conv = doc.get("conversa_id") if escopo.startswith("avulsa:") else None
                 return 201, e.lembrar(escopo=escopo, tipo=doc.get("tipo") or "fato", texto=doc.get("texto"),
                                       fonte={"papel": "usuario", "manual": True}, conversa_id=conv)
+        if len(p) == 3 and p[2] == "resolver" and metodo == "POST":
+            if not RE_MEM.match(p[1]):
+                raise Erro(400, "id de memória inválido")
+            doc = _corpo(h)
+            if not isinstance(doc, dict):
+                raise Erro(400, "corpo deve ser objeto")
+            return e.resolver_memoria(int(p[1]), doc.get("acao"))
         if len(p) == 2:
             if not RE_MEM.match(p[1]):
                 raise Erro(400, "id de memória inválido")

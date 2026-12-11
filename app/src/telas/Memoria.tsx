@@ -8,6 +8,7 @@ import { useAlfred } from "../contexto";
 function fonteTexto(f: any): string {
   if (!f) return "";
   if (f.manual) return "registrada pelo usuário";
+  if (f.extracao_local) return `sugerida por modelo local (turno ${f.turno})`;
   if (f.importacao) return `importação (${f.arquivo})`;
   const p = [f.turno ? `turno ${f.turno}` : "", f.papel ? `(${f.papel === "usuario" ? "usuário" : "Alfred"}${f.linha ? `, linha ${f.linha}` : ""})` : "",
     f.comando ? f.comando : "", f.choice_id ? "decisão após recusa" : "", f.editado ? "· editado" : "", f.redacoes ? `· ${f.redacoes} segredo(s) redigido(s)` : ""];
@@ -38,6 +39,11 @@ export default function Memoria() {
       setNovo(""); aviso("Memória gravada"); carregar();
     } catch (e) { setErro((e as ErroApi).message); }
   };
+  const resolver = async (id: number, acao: string) => {
+    setErro(null);
+    try { await api.post(`/v1/memoria/${id}/resolver`, { acao }); aviso("Conflito resolvido"); carregar(); }
+    catch (e) { setErro((e as ErroApi).message); }
+  };
   return (
     <Pagina titulo="Contexto e memória" sub="Fatos e decisões com fonte. Entram no contexto das conversas do mesmo projeto; apagar tira do contexto na hora.">
       <Cartao>
@@ -64,9 +70,10 @@ export default function Memoria() {
               <td>{editando?.id === m.id
                 ? <div className="acoes"><input style={{ flex: 1 }} value={editando?.texto ?? ""} onChange={(e) => setEditando({ id: m.id, texto: e.target.value })} />
                   <button className="pequeno" onClick={async () => { try { await api.put(`/v1/memoria/${m.id}`, { texto: editando?.texto ?? "" }); setEditando(null); carregar(); } catch (e) { setErro((e as ErroApi).message); } }}>Salvar</button></div>
-                : <>{m.texto}<div className="nota">fonte: {fonteTexto(m.fonte)} · {fmtData(m.atualizado)}
+                : <>{m.texto}{m.estado === "conflito" && <div className="nota">Possível conflito com memória #{m.conflito_com}; não entra no contexto até resolução.</div>}{m.estado === "substituido" && <div className="nota">Substituída; não entra no contexto.</div>}<div className="nota">fonte: {fonteTexto(m.fonte)} · {fmtData(m.atualizado)}
                   {m.fonte?.conversa_id && <> · <button className="link" onClick={() => irPara("conversa", { id: m.fonte.conversa_id })}>abrir conversa</button></>}</div></>}</td>
               <td style={{ width: 150 }} className="acoes">
+                {m.estado === "conflito" && <><button className="sec pequeno" onClick={() => resolver(m.id, "manter_existente")}>Manter anterior</button><button className="sec pequeno" onClick={() => resolver(m.id, "aceitar_novo")}>Aceitar novo</button></>}
                 <button className="sec pequeno" onClick={() => setEditando({ id: m.id, texto: m.texto })}>Editar</button>
                 <button className="sec pequeno" onClick={async () => { await api.del(`/v1/memoria/${m.id}`); aviso("Memória apagada; não entra mais no contexto"); carregar(); }} data-testid={`mem-apagar-${m.id}`}>Apagar</button>
               </td>

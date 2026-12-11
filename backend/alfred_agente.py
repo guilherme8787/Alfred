@@ -996,7 +996,7 @@ class Agente:
         linhas += comandos or ["- Nenhum registrado."]
         linhas += ["", "## Decisões registradas"]
         memorias = self.e.memorias(escopo=conv["escopo"], conversa_id=conv["id"])
-        linhas += [f"- {m['texto']}" for m in memorias if m.get("tipo") == "decisao"] or ["- Nenhuma registrada."]
+        linhas += [f"- {m['texto']}" for m in memorias if m.get("tipo") == "decisao" and m.get("estado", "ativo") == "ativo"] or ["- Nenhuma registrada."]
         linhas += ["", "## Próximo passo", pendentes[0]["descricao"] if pendentes else "Nenhum passo pendente.",
                    "", "## Retomada", "Na mesma conversa, ajuste o limite e retome o plano a partir do passo pendente.",
                    "", "## Limites e destino", f"Destino: {t['destino']}."]
