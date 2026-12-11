@@ -66,6 +66,8 @@ try {
   if (perfil.status !== 200) throw new Error("não foi possível gravar perfil pelo proxy: " + perfil.status);
   const perfilLido = await ponte("pedir", "GET", "/v1/perfil");
   if (perfilLido.status !== 200 || perfilLido.corpo?.texto !== "Preferência de teste.") throw new Error("perfil não foi lido pelo proxy");
+  const resolucaoInexistente = await ponte("pedir", "POST", "/v1/memoria/999999999999/resolver", { acao: "manter_existente" });
+  if (resolucaoInexistente.status !== 404) throw new Error("resolução de memória não chegou ao backend");
   const run = await ponte("pedir", "POST", "/run", {});
   if (run.status !== 403) throw new Error("/run passou pela allowlist");
   const dica = await ponte("pedir", "POST", "/v1/dicas/orcamento_liberado", { acao: "dispensar" });
