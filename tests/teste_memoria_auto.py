@@ -56,3 +56,7 @@ class MemoriaAutomatica(BaseConversas):
         corpo = self.pedir('POST', f"/v1/conversas/{conv['id']}/contexto", {'texto': 'oi'})[1]['texto']
         self.assertNotIn('Usar banco A', corpo)
         self.assertIn('Usar banco B', corpo)
+        st, editada, _ = self.pedir('PUT', f"/v1/memoria/{novo['id']}", {'texto': 'Usar banco C'})
+        self.assertEqual(st, 200)
+        self.assertEqual(editada['confianca'], 'manual')
+        self.assertTrue(editada['fonte']['manual'])

@@ -1681,8 +1681,11 @@ class Estudio:
             tipo = doc.get("tipo", l["tipo"])
             if tipo not in TIPOS_MEMORIA:
                 raise Erro(400, f"tipo deve ser um de {TIPOS_MEMORIA}")
-            self.db.execute("UPDATE memoria SET texto=?, tipo=?, fonte=?, atualizado=? WHERE id=?",
-                            (texto, tipo, _j(fonte), time.time(), mid))
+            if "texto" in doc or "tipo" in doc:
+                fonte = {**fonte, "manual": True}
+            self.db.execute("UPDATE memoria SET texto=?, tipo=?, fonte=?, atualizado=?, confianca=? WHERE id=?",
+                            (texto, tipo, _j(fonte), time.time(),
+                             "manual" if "texto" in doc or "tipo" in doc else l["confianca"], mid))
             self._fts_del("memoria", mid)
             self._fts_add("memoria", mid, l["escopo"], l["conversa_id"] or "", tipo, texto)
             return self._mem_dict(self.db.execute("SELECT * FROM memoria WHERE id=?", (mid,)).fetchone())
