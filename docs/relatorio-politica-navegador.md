@@ -1,0 +1,5 @@
+# Política de navegador — trabalho parcial
+
+A política local preparada diferencia ações L0–L4, bloqueia web em privado/offline/Só local, exige domínios exatos autorizados e rejeita respostas DNS com qualquer endereço interno ou especial. O taint gate preparado exige aprovação para comandos após conteúdo web e bloqueia envio após leitura local; login, CAPTCHA e pagamento ficam para handoff humano. Upload só aceita arquivo regular dentro da raiz e sem segredo detectado, retornando bytes para staging privado.
+
+Essas verificações ainda não são uma proteção de rede completa e não estão ligadas a uma rota de navegação. O Chromium pode refazer DNS, seguir redirecionamentos e carregar sub-recursos; conferir o DNS antes de `Page.navigate` não garante que a conexão use o endereço validado. Falta impor a política na conexão real de todas as requisições e testar rebinding, redirecionamentos e desvios antes de expor navegação. A orientação da [OWASP sobre prevenção de SSRF](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html) também exige vincular a conexão ao endereço validado.

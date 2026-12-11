@@ -365,3 +365,132 @@ def extrair_axtree_compacta(nos, descrever=None, limite=400):
         saida.append({'id': ident if isinstance(ident, int) else None, 'papel': seguro(role)[:80],
                       'nome': seguro(nome)[:500], 'valor': seguro(valor)[:1000]})
     return saida
+
+
+class PoliticaNavegador:
+    """Política conservadora. Conectar por IP validado exige um transporte de saída que a imponha.
+
+    Pré-validar URL não autoriza usar Page.navigate diretamente: o navegador poderia
+    resolver novamente, seguir redirects ou buscar subrecursos sem passar por aqui.
+    """
+    NIVEIS = {'observar': 'L0', 'navegar': 'L1', 'ler': 'L1', 'clicar': 'L2', 'digitar': 'L2',
+              'enviar': 'L3', 'upload': 'L3', 'login': 'L4', 'captcha': 'L4', 'pagamento': 'L4'}
+
+    def __init__(self, *, modo='normal', destino='auto', regime='livre', permitir_web_externa=False,
+                 dominios=()):
+        if modo not in ('normal', 'privado', 'offline') or destino not in ('auto', 'local', 'claude', 'codex') or regime not in ('livre', 'equilibrado', 'protegido'):
+            raise ErroNavegador('modo, destino ou regime inválido')
+        self.modo, self.destino, self.regime = modo, destino, regime
+        self.permitir_web_externa = permitir_web_externa is True
+        if not isinstance(dominios, (list, tuple, set, frozenset)) or len(dominios) > 100:
+            raise ErroNavegador('lista de domínios inválida')
+        self.dominios = frozenset(self._dominio(d) for d in dominios)
+        self.leu_arquivo_sensivel_ou_local = False
+        self.leu_conteudo_web_externo = False
+
+    @staticmethod
+    def _dominio(host):
+        if not isinstance(host, str) or not host or len(host) > 253 or any(c in host for c in '/@?#:%'):
+            raise ErroNavegador('domínio inválido')
+        try:
+            nome = host.rstrip('.').encode('idna').decode('ascii').lower()
+        except UnicodeError:
+            raise ErroNavegador('domínio inválido') from None
+        if not nome or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', p) for p in nome.split('.')):
+            raise ErroNavegador('domínio inválido')
+        return nome
+
+    def destino_publico(self, url, resolver=socket.getaddrinfo):
+        import ipaddress
+        if self.modo != 'normal' or self.destino == 'local' or not self.permitir_web_externa:
+            raise ErroNavegador('navegador bloqueado pelo modo ou sem consentimento de web externa')
+        try:
+            u = urlsplit(url)
+            if (u.scheme not in ('http', 'https') or not u.hostname or u.username is not None or
+                    u.password is not None or u.port not in (None, 80, 443)):
+                raise ErroNavegador('URL ou porta não permitida')
+            host = u.hostname
+            try:
+                literal = ipaddress.ip_address(host)
+                nome = literal.compressed
+            except ValueError:
+                literal = None
+                nome = self._dominio(host)
+            if nome not in self.dominios:
+                raise ErroNavegador('domínio não autorizado')
+            porta = u.port or (443 if u.scheme == 'https' else 80)
+            enderecos = {literal} if literal else {ipaddress.ip_address(r[4][0]) for r in
+                                                    resolver(nome, porta, type=socket.SOCK_STREAM)}
+            if not enderecos:
+                raise ErroNavegador('domínio sem endereço')
+            for ip in enderecos:
+                v4 = getattr(ip, 'ipv4_mapped', None)
+                if not ip.is_global or (v4 is not None and not v4.is_global) or ip.is_multicast:
+                    raise ErroNavegador('endereço interno ou especial bloqueado')
+            return {'dominio': nome, 'porta': porta, 'ips': tuple(sorted(str(ip) for ip in enderecos))}
+        except (ValueError, OSError, TypeError):
+            raise ErroNavegador('URL ou resolução de domínio inválida') from None
+
+    def avaliar_acao(self, acao, *, aprovado=False):
+        if acao not in self.NIVEIS:
+            return 'negar'
+        nivel = self.NIVEIS[acao]
+        if nivel == 'L0':
+            return 'permitir'
+        if self.modo != 'normal' or self.destino == 'local' or not self.permitir_web_externa:
+            return 'negar'
+        if nivel == 'L4':
+            return 'handoff_humano'
+        if self.leu_arquivo_sensivel_ou_local and nivel == 'L3':
+            return 'negar'
+        if nivel == 'L3' or (nivel == 'L2' and self.regime != 'livre'):
+            return 'permitir' if aprovado is True else 'aprovar'
+        return 'permitir'
+
+    def avaliar_comando(self, *, aprovado=False):
+        if self.leu_conteudo_web_externo:
+            return 'permitir' if aprovado is True else 'aprovar'
+        return 'permitir'
+
+    @staticmethod
+    def conteudo_nao_confiavel(texto):
+        from alfred_projetos import limpar
+        if not isinstance(texto, str):
+            raise ErroNavegador('conteúdo web inválido')
+        texto = limpar(texto[:64000])[0]
+        texto = texto.replace('[CONTEUDO_WEB_NAO_CONFIAVEL]', '[MARCADOR_WEB_REMOVIDO]')
+        texto = texto.replace('[/CONTEUDO_WEB_NAO_CONFIAVEL]', '[MARCADOR_WEB_REMOVIDO]')
+        return '[CONTEUDO_WEB_NAO_CONFIAVEL]\n' + texto + '\n[/CONTEUDO_WEB_NAO_CONFIAVEL]'
+
+    @staticmethod
+    def validar_upload(caminho, raizes, limite=10 * 1024 * 1024):
+        import stat
+        import alfred_fontes as fontes
+        from alfred_projetos import limpar
+        if not isinstance(caminho, str) or not os.path.isabs(caminho) or os.path.islink(caminho):
+            raise ErroNavegador('upload exige arquivo local regular autorizado')
+        real = os.path.realpath(caminho)
+        raiz = next((os.path.realpath(r) for r in raizes if fontes.dentro(os.path.realpath(r), real)), None)
+        if not raiz or fontes.eh_segredo(os.path.relpath(real, raiz)):
+            raise ErroNavegador('arquivo sensível ou fora das pastas autorizadas')
+        try:
+            fd = os.open(caminho, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > limite:
+                    raise ErroNavegador('arquivo não é regular ou excede o limite')
+                aberto = os.path.realpath(f'/proc/self/fd/{fd}')
+                if not fontes.dentro(raiz, aberto) or fontes.eh_segredo(os.path.relpath(aberto, raiz)):
+                    raise ErroNavegador('arquivo aberto fora das pastas ou sensível')
+                with os.fdopen(fd, 'rb') as f:
+                    fd = -1
+                    dados = f.read(limite + 1)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        except OSError:
+            raise ErroNavegador('arquivo indisponível para upload') from None
+        if len(dados) > limite or limpar(dados.decode('utf-8', 'ignore'))[1]:
+            raise ErroNavegador('arquivo excede o limite ou contém segredo detectado')
+        # Retorna bytes para staging privado; não devolve o caminho sujeito a troca após a verificação.
+        return dados
