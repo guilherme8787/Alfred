@@ -1,6 +1,6 @@
-# Erros e orçamento — relatório em andamento
+# Erros e orçamento — preparação da release 2.3.5
 
-Este relatório ainda não é o fechamento da release. A consolidação das provas na árvore final, a publicação e o auto-update permanecem pendentes.
+A versão 2.3.5 está preparada para publicação; a publicação depende do CI da revisão de release. As lacunas dos outros épicos permanecem registradas abaixo.
 
 ## Causa identificada
 
@@ -15,9 +15,9 @@ Ao registrar uma falha, o executor prefixava qualquer erro com a informação de
 - Na árvore integrada com a migração, `python3 -m unittest discover -s tests -p 'teste_*.py'` passou em 499 testes; no diretório `harness`, `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_*.py'` passou em 381 testes, com 8 pulados.
 - O build e o typecheck passaram com Node 22; o teste de Markdown registrou 38 verificações.
 - O T10 com provedores falsos passou com 20 passos na árvore integrada, incluindo comparação literal da mensagem de limite nos quatro destinos, turno não enviado, gravação dos três limites, continuação inline e apresentação de handoff.
-- O T11 passou com 17 passos em cada pacote (AppImage e `.deb`) gerado offline em uma cópia temporária, com `PATH` vazio no aplicativo. A última cópia inclui a separação de tempo e custo por tentativa, mas é uma versão intermediária 2.3.4 anterior aos últimos ajustes de classificação e aviso de saúde; o teste precisa ser repetido no pacote final.
+- O T11 passou com 20 passos em cada pacote 2.3.5 preparado offline (AppImage e `.deb`), com `PATH` vazio no aplicativo e sem Python do sistema. Os pacotes incluem LICENSE, NOTICE e THIRD_PARTY_LICENSES.txt.
 - A pausa foi verificada com controlador falso e com o controlador real em repositório temporário. Um agente com modelo falso iniciou a esteira real, avançou até a margem de orçamento, gerou handoff e checkpoint vinculados e retomou até concluir sem repetir o passo de esteira; nenhuma chamada externa foi usada.
-- Prova provisória de auto-update, offline e com servidor loopback: o AppImage 2.3.4 recusou o pacote 2.3.5 adulterado pelo SHA-512 sem alterar o anterior; com o pacote íntegro, baixou e aplicou o 2.3.5 de teste ao sair. A montagem era temporária, anterior à árvore final, e foi removida; a prova será repetida com os artefatos definitivos.
+- Auto-update testado offline com servidor loopback e os artefatos preparados para 2.3.5: o AppImage 2.3.4, conferido pelo SHA-256 publicado, recusou o pacote adulterado pelo SHA-512 sem alterar o anterior; com o pacote íntegro, baixou e aplicou a 2.3.5 ao sair.
 - Smoke real isolado: uma chamada em Só local ao Ollama `ministral-3:bench-32k`, para verificar a primeira resposta do backend; respondeu `4.` em 5,0 s, custo US$ 0. Banco e configuração temporários, CLIs externos substituídos por `/bin/false`; nenhuma chamada externa foi feita.
 
 ## Exemplo de handoff gerado no teste
@@ -69,11 +69,11 @@ Chamadas: 4 / 5; tempo observado: 0.006 s; tempo debitado: 0.005696531989087816 
 - Indicador de progresso e tempo decorrido durante geração local longa: fora desta rodada.
 - A origem de valores antigos não era registrada: deixar o padrão `5` e escolher `5` produziam o mesmo arquivo. Por decisão expressa do operador, a migração libera uma vez valores sem origem comprovada e preserva os marcados explicitamente; configurações fornecidas por `--harness-config` não são alteradas. Uma intenção persistida permite retomar após interrupção e uma dica informa o que mudou.
 - A contabilidade diária separa tentativas observadas de chamadas debitadas para falhas identificadas antes da geração. Novos resultados registram custo por tentativa para separar resultados mistos; registros anteriores sem essa informação mantêm tratamento conservador.
-- Concluir as seis provas na árvore final, T10/T11, CI, release e auto-update.
+- Concluir o CI da revisão de release e a publicação.
 - Concluir os demais épicos do plano mestre.
 - TASK-03: a auditoria encontrou resultados e extras do harness nomeados por hash de `request_id`, sem índice reverso por conversa; chamadas diretas podem usar `conversation_id` com `request_id` arbitrário, que não fica ligado a um turno no SQLite. Sem esse vínculo, apagar por prefixo de turno não prova eliminação completa e pode deixar resíduos. A exclusão completa requer um índice de associação e tratamento dos dados antigos antes de ser declarada concluída.
 - TASK-05: o harness só decide recusa, política e validação depois de receber o artefato; publicar deltas antes dessa decisão poderia expor conteúdo de um resultado que o contrato não permite entregar. O redator também reconhece padrões que atravessam fragmentos, incluindo chaves privadas multilinha. É necessário um contrato de streaming que preserve essas garantias antes de emitir texto ao renderer.
 
-A escolha de liberar valores ambíguos resolve a migração operacional sem inventar uma origem histórica. Os testes específicos cobrem preservação explícita, execução única, concorrência cooperativa, interrupção antes e depois da gravação, arquivo externo e aviso em caso de falha; a validação local integrada passou; CI, pacote final e release ainda precisam ser concluídos. Alterações simultâneas feitas por versões antigas ou editores externos que ignorem a trava não são serializadas; a atualização deve ocorrer com as instâncias antigas encerradas.
+A escolha de liberar valores ambíguos resolve a migração operacional sem inventar uma origem histórica. Os testes específicos cobrem preservação explícita, execução única, concorrência cooperativa, interrupção antes e depois da gravação, arquivo externo e aviso em caso de falha; a validação local integrada e a prova de atualização passaram; CI da revisão de release e publicação ainda precisam ser concluídos. Alterações simultâneas feitas por versões antigas ou editores externos que ignorem a trava não são serializadas; a atualização deve ocorrer com as instâncias antigas encerradas.
 
 A exclusão também remove os registros de `ajustes` associados à conversa dentro da transação, com teste de isolamento entre conversas. As cópias de pontos de retorno e a associação dos arquivos legados do harness continuam pendentes; a exclusão completa ainda não foi declarada.

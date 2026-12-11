@@ -1,15 +1,15 @@
-# alfred_versao.py — fonte única da versão do serviço local (2.3.4).
+# alfred_versao.py — fonte única da versão do serviço local (2.3.5).
 #
 # A versão do app vem do empacotamento (package.json → app.getVersion() no Electron), que a passa ao serviço
 # pelo ambiente (ALFRED_APP_VERSAO). O serviço tem a própria versão: o mesmo "menor.correção" do app com o
-# primeiro número + 1 (app 2.3.4 ↔ serviço 3.3.4) — tests/teste_acabamento.py confere contra app/package.json.
+# primeiro número + 1 (app 2.3.5 ↔ serviço 3.3.5) — tests/teste_acabamento.py confere contra app/package.json.
 import os
 
-VERSAO = "3.3.4"
+VERSAO = "3.3.5"
 
 
 def app_correspondente(servico=VERSAO):
-    """Versão do app que acompanha este serviço (3.3.4 → 2.3.4)."""
+    """Versão do app que acompanha este serviço (3.3.5 → 2.3.5)."""
     maior, _, resto = servico.partition(".")
     return f"{int(maior) - 1}.{resto}" if maior.isdigit() and resto else None
 
