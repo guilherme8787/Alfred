@@ -140,6 +140,36 @@ finally:
         os.close(fd)
         self.assertTrue(self.e.apagar_conversa(cid))
 
+    def test_falha_no_banco_restaura_o_perfil_antes_de_permitir_tentativa(self):
+        cid = self.conversa()
+        controle = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        arquivo = os.path.join(controle.processo.perfil, 'cookie-teste')
+        with open(arquivo, 'w') as f:
+            f.write('dados preservados')
+        with patch.object(self.e, '_apagar_conversa', side_effect=RuntimeError('falha de banco')):
+            with self.assertRaises(RuntimeError):
+                self.e.apagar_conversa(cid)
+        with open(arquivo) as f:
+            self.assertEqual(f.read(), 'dados preservados')
+        self.assertIsNotNone(self.e.identidade_navegador_existente(cid))
+        self.assertTrue(self.e.apagar_conversa(cid))
+        self.assertFalse(os.path.exists(arquivo))
+
+    def test_reabertura_restaura_quarentena_apos_interrupcao(self):
+        cid = self.conversa()
+        controle = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        identidade = self.e.identidade_navegador(cid)
+        arquivo = os.path.join(controle.processo.perfil, 'dado-teste')
+        with open(arquivo, 'w') as f:
+            f.write('dado')
+        self.assertTrue(self.g._fechar_sessao_experimental(cid))
+        self.assertTrue(self.perfis.preparar_exclusao(cid, identidade))
+        self.assertFalse(os.path.exists(arquivo))
+        self.g._criar_sessao_experimental(cid, 'chrome', None)
+        with open(arquivo) as f:
+            self.assertEqual(f.read(), 'dado')
+        self.assertTrue(self.e.apagar_conversa(cid))
+
     def test_exclusao_de_projeto_remove_perfis_das_conversas(self):
         _, projeto, _ = self.pedir('POST', '/v1/projetos', {'nome': 'Projeto'})
         _, conversa, _ = self.pedir('POST', '/v1/conversas', {'projeto_id': projeto['id']})

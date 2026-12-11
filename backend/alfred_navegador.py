@@ -1575,6 +1575,66 @@ class PerfisNavegador:
                 os.close(pasta)
             os.close(base)
 
+    def _renomear_etapa(self, cid, identidade, restaurar):
+        """Move perfil para quarentena ou restaura após falha, sem seguir links."""
+        nome = self._nome(cid, identidade)
+        etapa = '.' + nome + '.apagando'
+        origem, destino = (etapa, nome) if restaurar else (nome, etapa)
+        base = self._abrir_base(False)
+        if base is None:
+            return False
+        try:
+            try:
+                os.stat(origem, dir_fd=base, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            try:
+                os.stat(destino, dir_fd=base, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise ErroNavegador('perfil e quarentena coexistem; preservados')
+            os.rename(origem, destino, src_dir_fd=base, dst_dir_fd=base)
+            return True
+        except ErroNavegador:
+            raise
+        except OSError:
+            raise ErroNavegador('não foi possível mover perfil para exclusão') from None
+        finally:
+            os.close(base)
+
+    def restaurar_pendente(self, cid, identidade):
+        return self._renomear_etapa(cid, identidade, True)
+
+    def preparar_exclusao(self, cid, identidade):
+        return self._renomear_etapa(cid, identidade, False)
+
+    def concluir_exclusao(self, cid, identidade):
+        """Remove quarentena após commit; diretórios não seguem links."""
+        import stat
+        etapa = '.' + self._nome(cid, identidade) + '.apagando'
+        base = self._abrir_base(False)
+        if base is None:
+            return False
+        try:
+            try:
+                st = os.stat(etapa, dir_fd=base, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            if stat.S_ISDIR(st.st_mode):
+                if not shutil.rmtree.avoids_symlink_attacks:
+                    raise ErroNavegador('remoção segura de perfis não está disponível')
+                shutil.rmtree(etapa, dir_fd=base)
+            else:
+                os.unlink(etapa, dir_fd=base)
+            return True
+        except ErroNavegador:
+            raise
+        except (OSError, TypeError):
+            raise ErroNavegador('não foi possível concluir exclusão do perfil') from None
+        finally:
+            os.close(base)
+
     def excluir(self, cid, identidade):
         """Remove somente o perfil identificado; não segue links simbólicos."""
         import stat
@@ -1610,7 +1670,7 @@ class GerenciadorPerfisNavegador:
             raise ErroNavegador('gestão de perfis indisponível')
         self.estudio, self.perfis = estudio, perfis
         self._lock = threading.RLock()
-        self._sessoes, self._travas, self._excluindo = {}, {}, set()
+        self._sessoes, self._travas, self._excluindo, self._etapas = {}, {}, set(), set()
         estudio.ao_apagar_conversa = self._preparar_exclusao
         estudio.ao_finalizar_apagar_conversa = self._finalizar_exclusao
 
@@ -1629,6 +1689,7 @@ class GerenciadorPerfisNavegador:
             try:
                 if self.estudio.identidade_navegador_existente(cid) != identidade:
                     raise ErroNavegador('conversa alterada durante a reserva')
+                self.perfis.restaurar_pendente(cid, identidade)
                 caminho = self.perfis.criar(cid, identidade)
                 processo = ProcessoNavegadorIsolado(executavel, caminho)
                 controle = NavegadorLeituraExperimental(
@@ -1689,7 +1750,9 @@ class GerenciadorPerfisNavegador:
                 if controle.processo.processo is not None:
                     raise ErroNavegador('processo ainda ativo')
                 del self._sessoes[chave]
-            self.perfis.excluir(cid, identidade)
+            self.perfis.restaurar_pendente(cid, identidade)
+            if self.perfis.preparar_exclusao(cid, identidade):
+                self._etapas.add(chave)
 
     def _finalizar_exclusao(self, cid, apagada):
         # Mantém a reserva se o processo não foi comprovadamente encerrado.
@@ -1697,10 +1760,16 @@ class GerenciadorPerfisNavegador:
             for chave in tuple(self._travas):
                 if chave[0] == cid and chave not in self._sessoes:
                     try:
+                        if chave in self._etapas:
+                            if apagada:
+                                self.perfis.concluir_exclusao(*chave)
+                            else:
+                                self.perfis.restaurar_pendente(*chave)
+                            self._etapas.discard(chave)
                         if apagada:
                             self.perfis.remover_trava(*chave, self._travas[chave])
                     except ErroNavegador:
-                        pass  # se falhar, resta somente a trava vazia
+                        pass  # quarentena é preservada para recuperação
                     finally:
                         try:
                             self._soltar(chave)
