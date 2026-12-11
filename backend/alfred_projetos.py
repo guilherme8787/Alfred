@@ -32,7 +32,7 @@ def redact(texto):
     from harness.execution.minimize import redact as _r
     return _r(texto)
 
-VERSAO_ESQUEMA = 6
+VERSAO_ESQUEMA = 7
 MODOS_CONVERSA = ("local", "worktree")
 PERMISSOES_CONVERSA = ("auto", "perguntar", "agente", "conversar")
 DESTINOS = ("auto", "local", "claude", "codex")
@@ -412,8 +412,8 @@ class Estudio:
                                         ).fetchone()[0]
         if versao >= VERSAO_ESQUEMA:
             return
-        if tem_dados:
-            # Banco com histórico: cópia consistente antes de alterar o esquema (restaurável pelo app).
+        if versao > 0 or tem_dados:
+            # Preserva também bancos com projetos ou preferências, mesmo sem conversas.
             self.backup_migracao = self.m.backup(prefixo=f"antes-migracao-v{VERSAO_ESQUEMA}")
         if versao < 3:
             self._migrar_v3()
@@ -431,6 +431,33 @@ class Estudio:
         if versao < 5:
             self._migrar_v5(tem_dados)
         self._migrar_v6()
+        self._migrar_v7()
+
+    def _migrar_v7(self):
+        with self.lock:
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 7:
+                return
+            self.db.execute("BEGIN")
+            try:
+                for tabela, colunas in {
+                    "conversas": (("usar_global", "INTEGER NOT NULL DEFAULT 1"),
+                                  ("permitir_web_externa", "INTEGER NOT NULL DEFAULT 0")),
+                    "projetos": (("navegador_politica", "TEXT NOT NULL DEFAULT '{}'"),),
+                    "memoria": (("estado", "TEXT NOT NULL DEFAULT 'ativo'"),
+                                ("conflito_com", "INTEGER"),
+                                ("confianca", "TEXT NOT NULL DEFAULT 'manual'")),
+                }.items():
+                    existentes = {r[1] for r in self.db.execute(f"PRAGMA table_info({tabela})")}
+                    for nome, definicao in colunas:
+                        if nome not in existentes:
+                            self.db.execute(f"ALTER TABLE {tabela} ADD COLUMN {nome} {definicao}")
+                # A coluna tem o padrão do esquema; conversas existentes ainda não consentiram.
+                self.db.execute("UPDATE conversas SET usar_global=0")
+                self.db.execute("PRAGMA user_version=7")
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
 
     def _migrar_v6(self):
         """2.3.0: modelo escolhido por provedor na conversa e o modelo registrado em cada turno."""
@@ -791,6 +818,8 @@ class Estudio:
         d["regime"] = d.get("regime") or REGIME_PADRAO
         d["sandbox"] = bool(d.get("sandbox")) or d["regime"] == "protegido"
         d["sandbox_escolhido"] = bool(d.get("sandbox"))
+        d["usar_global"] = bool(d.get("usar_global", 1))
+        d["permitir_web_externa"] = bool(d.get("permitir_web_externa", 0))
         d["skills_ligadas"] = bool(d.get("skills_ligadas", 1))
         d["supervisora"] = {"ligada": False, "juiz": "auto", **_l(d.get("supervisora"), {})}
         d["modelos"] = {k: v for k, v in _l(d.get("modelos"), {}).items() if v}
@@ -858,10 +887,10 @@ class Estudio:
                 titulo = " ".join(str(doc.get("titulo") or "Nova conversa").split())[:120]
                 self.db.execute(
                     "INSERT INTO conversas (id, titulo, criada, atualizada, projeto_id, modo, estado, preset, destino,"
-                    " permissao, regime, pasta, sandbox, teto_usd, modelos) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " permissao, regime, pasta, sandbox, teto_usd, modelos, usar_global) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (cid, titulo, agora, agora, pid, modo, "ociosa", doc.get("preset") or None, destino, permissao,
                      regime, pasta, int(bool(doc.get("sandbox"))), self._teto(doc.get("teto_usd")),
-                     _j(self._modelos(doc["modelos"]) if "modelos" in doc else self._modelos_padrao())))
+                     _j(self._modelos(doc["modelos"]) if "modelos" in doc else self._modelos_padrao()), 0))
                 if pid:
                     self._herdar_dirs(cid, pid)
                 for d in dirs:
@@ -941,6 +970,10 @@ class Estudio:
             mudar["sandbox"] = int(bool(doc["sandbox"]))
         if "teto_usd" in doc:
             mudar["teto_usd"] = self._teto(doc["teto_usd"])
+        if "usar_global" in doc:
+            if not isinstance(doc["usar_global"], bool):
+                raise Erro(400, "usar_global deve ser booleano")
+            mudar["usar_global"] = int(doc["usar_global"])
         if "skills_ligadas" in doc:
             mudar["skills_ligadas"] = int(bool(doc["skills_ligadas"]))
         if "modelos" in doc:
@@ -1824,6 +1857,18 @@ class Estudio:
             por("memoria", m["id"], f"{rot} #{m['id']}",
                 f"[{rot}] {m['texto']}" + (f" (fonte: turno {onde})" if onde else " (fonte: registrada pelo usuário)"),
                 m["fonte"], 1)
+        # Memória global é explícita e limitada; nunca lê memórias de outros projetos.
+        if c["usar_global"]:
+            cota_global = 600
+            for m in self.memorias(escopo="global", tipos=("decisao", "fato")):
+                if m["estado"] != "ativo":
+                    continue
+                corpo = f"[{m['tipo']} global] {m['texto']}"
+                custo = fontes.tokens(limpar(corpo)[0])
+                if custo > cota_global:
+                    continue
+                if por("memoria_global", m["id"], f"memória global #{m['id']}", corpo, m["fonte"], 1):
+                    cota_global -= custo
         # 1b. Instruções do projeto e skills selecionadas (G42), já adaptadas ao destino, com proveniência.
         for it in extras or ():
             por(it["tipo"], it["ref"], it["titulo"], it["texto"], it["fonte"], 1)
@@ -1909,6 +1954,8 @@ class Estudio:
                           "\n\n".join(i["texto"] for i in blocos["instrucoes"] + blocos["skill"]))
         if blocos.get("pasta"):  # Fase S: conversa sem diretório alvo — só os nomes do primeiro nível
             partes.append("## Pasta de trabalho\n" + "\n\n".join(i["texto"] for i in blocos["pasta"]))
+        if blocos.get("memoria_global"):
+            partes.append("## Memória global (compartilhada por escolha)\n" + "\n".join("- " + i["texto"] for i in blocos["memoria_global"]))
         if blocos["memoria"]:
             partes.append("## Memória do projeto (fatos e decisões, com fonte)\n" +
                           "\n".join("- " + i["texto"] for i in blocos["memoria"]))

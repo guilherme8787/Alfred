@@ -1,0 +1,3 @@
+# Camada global — decisões de implementação
+
+A migração v7 preserva os dados e cria backup consistente antes da alteração, inclusive em bancos com projetos e sem chamadas ou conversas. A coluna `conversas.usar_global` mantém o padrão `1` previsto no esquema, mas conversas já existentes e as criadas pelas APIs começam com `0`: compartilhar memória entre projetos requer habilitação explícita por conversa. Esse comportamento concilia o esquema especificado com o requisito de opt-in e impede envio inesperado de fatos globais. Apenas entradas gravadas explicitamente no escopo `global` são compartilhadas; memórias de outros projetos continuam isoladas. A memória global tem cota de 600 tokens por contexto e pode ser desligada por conversa.

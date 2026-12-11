@@ -543,8 +543,10 @@ class Memoria:
                 if cid and r.ok:
                     novas = [(p, t) for p, t in reg.get("novas") or [] if t.strip()]
                     titulo = next((t for p, t in novas if p == "user"), "")[:80]
+                    usa_global = "usar_global" in {col[1] for col in self.db.execute("PRAGMA table_info(conversas)")}
                     self.db.execute(
-                        "INSERT INTO conversas (id, titulo, criada, atualizada) VALUES (?,?,?,?)"
+                        ("INSERT INTO conversas (id, titulo, criada, atualizada, usar_global) VALUES (?,?,?,?,0)"
+                         if usa_global else "INSERT INTO conversas (id, titulo, criada, atualizada) VALUES (?,?,?,?)") +
                         " ON CONFLICT(id) DO UPDATE SET atualizada=excluded.atualizada,"
                         " titulo=CASE WHEN conversas.titulo='' THEN excluded.titulo ELSE conversas.titulo END",
                         (cid, " ".join(titulo.split()), agora, agora))

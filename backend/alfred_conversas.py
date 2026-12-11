@@ -208,6 +208,8 @@ class Executor:
             pass
         elif nome in ("/lembrar", "/fato", "/decisao", "/decisão"):
             tipo = "fato" if nome in ("/lembrar", "/fato") else "decisao"
+            if nome == "/lembrar" and resto.lower().startswith("global "):
+                escopo, conv, resto = "global", None, resto[7:].strip()
             m = self.e.lembrar(escopo=escopo, tipo=tipo, texto=resto, fonte=fonte, conversa_id=conv)
             resp = f"Anotado como {'decisão' if tipo == 'decisao' else 'fato'} #{m['id']}: {m['texto']}"
         elif nome == "/esquecer":
@@ -967,7 +969,7 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                                                              tipos=tipos)}
             if metodo == "POST":
                 doc = _corpo(h)
-                escopo = _escopo(e, {k: [v] for k, v in (("projeto", doc.get("projeto_id")),
+                escopo = "global" if doc.get("escopo") == "global" else _escopo(e, {k: [v] for k, v in (("projeto", doc.get("projeto_id")),
                                                           ("conversa", doc.get("conversa_id"))) if v})
                 if not escopo:
                     raise Erro(400, "informe projeto_id ou conversa_id")
@@ -1033,6 +1035,8 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
 
 
 def _escopo(e, consulta):
+    if _q(consulta, "escopo") == "global":
+        return "global"
     pid = _q(consulta, "projeto")
     cid = _q(consulta, "conversa")
     if pid:

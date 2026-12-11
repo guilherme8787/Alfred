@@ -23,7 +23,7 @@ export default function Memoria() {
   const [editando, setEditando] = useState<{ id: number; texto: string } | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [indice, setIndice] = useState<any>(null);
-  const consulta = alvo.startsWith("p:") ? `projeto=${alvo.slice(2)}` : alvo.startsWith("c:") ? `conversa=${alvo.slice(2)}` : "";
+  const consulta = alvo === "global" ? "escopo=global" : alvo.startsWith("p:") ? `projeto=${alvo.slice(2)}` : alvo.startsWith("c:") ? `conversa=${alvo.slice(2)}` : "";
   const carregar = async () => {
     if (!consulta) { setItens([]); return; }
     try { setItens((await api.get(`/v1/memoria?${consulta}`)).data); } catch (e) { setErro((e as ErroApi).message); }
@@ -34,7 +34,7 @@ export default function Memoria() {
   const criar = async () => {
     setErro(null);
     try {
-      await api.post("/v1/memoria", { ...(alvo.startsWith("p:") ? { projeto_id: alvo.slice(2) } : { conversa_id: alvo.slice(2) }), tipo, texto: novo });
+      await api.post("/v1/memoria", { ...(alvo === "global" ? { escopo: "global" } : alvo.startsWith("p:") ? { projeto_id: alvo.slice(2) } : { conversa_id: alvo.slice(2) }), tipo, texto: novo });
       setNovo(""); aviso("Memória gravada"); carregar();
     } catch (e) { setErro((e as ErroApi).message); }
   };
@@ -44,6 +44,7 @@ export default function Memoria() {
         <label>Escopo
           <select value={alvo} onChange={(e) => setAlvo(e.target.value)} data-testid="mem-escopo">
             <option value="">— escolha —</option>
+            <option value="global">Global: compartilhada entre conversas habilitadas</option>
             {projetos.map((p) => <option key={p.id} value={`p:${p.id}`}>Projeto: {p.nome}</option>)}
             {avulsas.map((c) => <option key={c.id} value={`c:${c.id}`}>Avulsa: {c.titulo || c.id}</option>)}
           </select>

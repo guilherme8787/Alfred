@@ -227,6 +227,10 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
             {limitesPendentes && <div className="nota">Limites gravados. Reinicie o serviço local em Configurações para aplicá-los.</div>}
           </Secao>
           {conv && <>
+            <Secao titulo="Memória global" id="op-memoria-global">
+              <Interruptor ligado={!!conv.usar_global} mudar={(v) => conversa({ usar_global: v })} rotulo="Usar memória global nesta conversa" testid="op-memoria-global" />
+              <div className="nota">Somente fatos registrados no escopo global são compartilhados.</div>
+            </Secao>
             <Secao titulo="Skills e agentes" id="op-skills">
               <Interruptor ligado={conv.skills_ligadas !== false} mudar={(v) => conversa({ skills_ligadas: v })} rotulo="Usar skills nesta conversa" testid="op-skills-ligadas" />
               <Catalogo projeto={conv.projeto_id ?? undefined} conversa={conv.projeto_id ? undefined : conv.id} />
