@@ -578,7 +578,8 @@ class ProcessoNavegadorIsolado:
     Depende de bubblewrap e navegador já instalados. Não há fallback sem
     isolamento; handoff visual e transporte de web exigem integração posterior.
     """
-    def __init__(self, executavel, perfil):
+    def __init__(self, executavel, perfil, reserva_fd=None):
+        self.reserva_fd = reserva_fd
         self.executavel = _executavel_de_sistema(executavel)
         if (not (self.executavel.startswith('/usr/') or self.executavel.startswith('/opt/'))
                 or self.executavel.startswith('/usr/local/')):
@@ -594,7 +595,7 @@ class ProcessoNavegadorIsolado:
         self.processo, self.canal = None, None
         self._lock = threading.RLock()
 
-    def _argumentos(self, perfil_fd):
+    def _argumentos(self, perfil_fd, reserva_fd=None):
         if _caminho_de_sistema('/usr') != '/usr':
             raise ErroNavegador('layout de runtime não suportado')
         args = [self.bwrap, '--unshare-net', '--unshare-pid', '--die-with-parent', '--cap-drop', 'ALL',
@@ -626,6 +627,8 @@ class ProcessoNavegadorIsolado:
                 if not real.startswith('/etc/'):
                     raise ErroNavegador('recurso de runtime fora de /etc')
                 args += ['--ro-bind', real, arquivo]
+        if reserva_fd is not None:
+            args += ['--sync-fd', str(reserva_fd)]
         args += ['--proc', '/proc', '--dev', '/dev', '--dir', '/tmp', '--dir', '/tmp/perfil',
                  '--bind', '/proc/self/fd/' + str(perfil_fd), '/tmp/perfil', '--setenv', 'HOME', '/tmp/perfil',
                  '--setenv', 'XDG_CONFIG_HOME', '/tmp/perfil', '--setenv', 'XDG_CACHE_HOME', '/tmp/perfil',
@@ -650,7 +653,7 @@ class ProcessoNavegadorIsolado:
             except OSError:
                 os.close(ler); os.close(enviar)
                 raise
-            perfil_fd = None
+            perfil_fd = reserva_fd = None
             try:
                 perfil_original = os.open(self.perfil, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                 try:
@@ -659,12 +662,16 @@ class ProcessoNavegadorIsolado:
                     os.close(perfil_original)
                 if os.path.realpath('/proc/self/fd/' + str(perfil_fd)) != self.perfil:
                     raise OSError('perfil mudou durante abertura')
-                args = self._argumentos(perfil_fd)
+                if self.reserva_fd is not None:
+                    reserva_fd = _duplicar_fd_alto(self.reserva_fd)
+                args = self._argumentos(perfil_fd, reserva_fd)
             except Exception:
                 for fd in (ler, enviar, receber, escrever):
                     os.close(fd)
                 if perfil_fd is not None:
                     os.close(perfil_fd)
+                if reserva_fd is not None:
+                    os.close(reserva_fd)
                 raise
         except OSError:
             raise ErroNavegador('não foi possível abrir o perfil isolado') from None
@@ -672,16 +679,20 @@ class ProcessoNavegadorIsolado:
         # argumentos posicionais. close_fds impede herdar outros descritores.
         shell = 'exec 3<&"$1" 4>&"$2"; shift 2; exec "$@"'
         try:
+            herdados = (ler, escrever, perfil_fd) + ((reserva_fd,) if reserva_fd is not None else ())
             self.processo = subprocess.Popen([self.shell, '-c', shell, 'alfred', str(ler), str(escrever), *args],
-                                             pass_fds=(ler, escrever, perfil_fd), close_fds=True, start_new_session=True,
+                                             pass_fds=herdados, close_fds=True, start_new_session=True,
                                              env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                              stderr=subprocess.DEVNULL)
         except (OSError, ValueError):
-            for fd in (ler, enviar, receber, escrever, perfil_fd):
-                os.close(fd)
+            for fd in (ler, enviar, receber, escrever, perfil_fd, reserva_fd):
+                if fd is not None:
+                    os.close(fd)
             raise ErroNavegador('não foi possível iniciar o navegador isolado') from None
         os.close(ler); os.close(escrever); os.close(perfil_fd)
+        if reserva_fd is not None:
+            os.close(reserva_fd)
         transporte = None
         try:
             transporte = _PipeCDP(receber, enviar, timeout=timeout)
@@ -1706,7 +1717,7 @@ class GerenciadorPerfisNavegador:
                     raise ErroNavegador('conversa alterada durante a reserva')
                 self.perfis.restaurar_pendente(cid, identidade)
                 caminho = self.perfis.criar(cid, identidade)
-                processo = ProcessoNavegadorIsolado(executavel, caminho)
+                processo = ProcessoNavegadorIsolado(executavel, caminho, reserva_fd=self._travas[chave])
                 controle = NavegadorLeituraExperimental(
                     processo, politica,
                     lambda: self.estudio.marcar_taint_navegador(cid, 'web', identidade),
@@ -1720,7 +1731,8 @@ class GerenciadorPerfisNavegador:
                         controle.fechar()
                         if processo.processo is not None:
                             raise ErroNavegador('processo ainda ativo')
-                        self.perfis.excluir(cid, identidade)
+                        # Não apagar o perfil aqui: o supervisor ainda pode
+                        # deter a reserva após o processo principal terminar.
                         del self._sessoes[chave]
                         self._excluindo.discard(chave)
                     except Exception:
@@ -1765,6 +1777,10 @@ class GerenciadorPerfisNavegador:
                 if controle.processo.processo is not None:
                     raise ErroNavegador('processo ainda ativo')
                 del self._sessoes[chave]
+                # Fecha a referência local e tenta readquirir. Se o supervisor
+                # ainda detém o mesmo flock, preservar o perfil e falhar fechado.
+                self._soltar(chave)
+                self._travas[chave] = self.perfis.travar(cid, identidade)
             self.estudio.registrar_exclusao_perfil(cid, identidade)
             self._etapas.add(chave)
             self.perfis.restaurar_pendente(cid, identidade)

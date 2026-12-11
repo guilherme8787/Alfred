@@ -716,6 +716,26 @@ class NavegadorOffline(unittest.TestCase):
             self.assertEqual(len(os.listdir('/proc/self/fd')), antes)
             self.assertIsNone(p.processo)
 
+    def test_reserva_herdada_e_liberada_se_preparacao_falha(self):
+        if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
+            self.skipTest('bubblewrap não está instalado')
+        with tempfile.TemporaryDirectory() as tmp:
+            reserva = os.open(str(Path(tmp) / 'reserva'), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                p = nav.ProcessoNavegadorIsolado('/bin/true', str(Path(tmp) / 'perfil'), reserva_fd=reserva)
+                antes = len(os.listdir('/proc/self/fd'))
+                def falhar(perfil_fd, reserva_fd):
+                    self.assertGreaterEqual(reserva_fd, 10)
+                    self.assertEqual(os.fstat(reserva_fd).st_ino, os.fstat(reserva).st_ino)
+                    raise nav.ErroNavegador('falha simulada')
+                with patch.object(p, '_argumentos', side_effect=falhar):
+                    with self.assertRaises(nav.ErroNavegador):
+                        p.iniciar(timeout=1)
+                self.assertEqual(len(os.listdir('/proc/self/fd')), antes)
+                self.assertIsNone(p.processo)
+            finally:
+                os.close(reserva)
+
     def test_isolamento_falha_fechado_quando_browser_nao_responde(self):
         if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
             self.skipTest('bubblewrap não está instalado')

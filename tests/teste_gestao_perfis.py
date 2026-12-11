@@ -12,7 +12,7 @@ import alfred_projetos as ap
 
 
 class ProcessoFake:
-    def __init__(self, executavel, perfil):
+    def __init__(self, executavel, perfil, reserva_fd=None):
         self.processo = None
         self.perfil = perfil
 
@@ -219,6 +219,34 @@ finally:
         with self.assertRaises(ap.Erro):
             nav.GerenciadorPerfisNavegador(reiniciado, nav.PerfisNavegador(str(self.dados)))
         self.assertTrue(os.path.isdir(controle.processo.perfil))
+
+    def test_exclusao_aguarda_fim_do_supervisor_que_herdou_reserva(self):
+        cid = self.conversa()
+        controle = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        identidade = self.e.identidade_navegador(cid)
+        herdada = os.dup(self.g._travas[(cid, identidade)])
+        try:
+            with self.assertRaises(ap.Erro) as erro:
+                self.e.apagar_conversa(cid)
+            self.assertEqual(erro.exception.codigo, 409)
+            self.assertTrue(controle.fechou)
+            self.assertTrue(os.path.isdir(controle.processo.perfil))
+        finally:
+            os.close(herdada)
+        self.assertTrue(self.e.apagar_conversa(cid))
+        self.assertFalse(os.path.exists(controle.processo.perfil))
+
+    def test_falha_de_inicializacao_preserva_perfil_e_libera_reserva(self):
+        cid = self.conversa()
+        with patch.object(ControleFake, 'iniciar', side_effect=RuntimeError('falha simulada')):
+            with self.assertRaises(RuntimeError):
+                self.g._criar_sessao_experimental(cid, 'chrome', None)
+        identidade = self.e.identidade_navegador(cid)
+        caminho = os.path.join(self.dados, 'navegador', self.perfis._nome(cid, identidade))
+        self.assertTrue(os.path.isdir(caminho))
+        fd = self.perfis.travar(cid, identidade)
+        os.close(fd)
+        self.assertTrue(self.e.apagar_conversa(cid))
 
     def test_exclusao_de_projeto_remove_perfis_das_conversas(self):
         _, projeto, _ = self.pedir('POST', '/v1/projetos', {'nome': 'Projeto'})
