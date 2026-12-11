@@ -1042,8 +1042,9 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
             return None
         sub = p[2]
         if sub == "navegador" and len(p) == 3 and metodo == "GET":
-            return {"conversa_id": cid, "estado": "indisponivel",
-                    "dominios_autorizados": e.dominios_navegador_autorizados(cid)}
+            dominios = e.dominios_navegador_por_escopo(cid)
+            return {"conversa_id": cid, "estado": "indisponivel", "dominios": dominios,
+                    "dominios_autorizados": sorted(set(dominios["conversa"]) | set(dominios["projeto"]))}
         if sub == "navegador" and len(p) == 4 and p[3] == "dominio" and metodo == "POST":
             doc = _corpo(h)
             if not isinstance(doc, dict) or set(doc) != {"dominios"}:

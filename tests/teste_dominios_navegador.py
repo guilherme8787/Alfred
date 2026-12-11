@@ -81,7 +81,23 @@ class DominiosNavegador(BaseConversas):
         status, corpo, _ = self.pedir('GET', f"/v1/conversas/{c['id']}/navegador")
         self.assertEqual(status, 200)
         self.assertEqual(corpo, {'conversa_id': c['id'], 'estado': 'indisponivel',
+                                 'dominios': {'conversa': ['exemplo.test'], 'projeto': []},
                                  'dominios_autorizados': ['exemplo.test']})
         self.assertIsNone(e.ao_apagar_conversa)
         status, _, _ = self.pedir('GET', '/v1/conversas/inexistente/navegador')
         self.assertEqual(status, 404)
+
+    def test_estado_separa_dominios_herdados_para_revogacao(self):
+        self.sobe()
+        _, p, _ = self.pedir('POST', '/v1/projetos', {'nome': 'Projeto'})
+        _, c, _ = self.pedir('POST', '/v1/conversas', {'projeto_id': p['id']})
+        e = self.ponte.estudio
+        e.definir_dominios_navegador_projeto(p['id'], ['projeto.test'])
+        e.definir_dominios_navegador(c['id'], ['conversa.test'])
+        status, corpo, _ = self.pedir('GET', f"/v1/conversas/{c['id']}/navegador")
+        self.assertEqual(status, 200)
+        self.assertEqual(corpo['dominios'], {'conversa': ['conversa.test'], 'projeto': ['projeto.test']})
+        self.assertEqual(corpo['dominios_autorizados'], ['conversa.test', 'projeto.test'])
+        e.definir_dominios_navegador(c['id'], corpo['dominios']['conversa'])
+        e.definir_dominios_navegador_projeto(p['id'], [])
+        self.assertEqual(e.dominios_navegador_autorizados(c['id']), ['conversa.test'])

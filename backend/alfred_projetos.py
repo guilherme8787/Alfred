@@ -1191,7 +1191,8 @@ class Estudio:
                             (_j({'dominios': validados}), time.time(), pid))
         return validados
 
-    def dominios_navegador_autorizados(self, cid):
+    def dominios_navegador_por_escopo(self, cid):
+        """Listas distintas para editar cada concessão sem copiar a herdada."""
         with self.trava_taint_navegador, self.lock:
             conversa = self._conversa(cid)
             linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?',
@@ -1204,10 +1205,14 @@ class Estudio:
                     or not isinstance(locais, list)):
                 raise Erro(409, 'lista de domínios de navegador inválida', 'conflict')
             try:
-                return sorted(set(self._dominios_navegador_validos(locais)) |
-                              set(self._dominios_navegador_validos(projeto.get('dominios', []))))
+                return {'conversa': self._dominios_navegador_validos(locais),
+                        'projeto': self._dominios_navegador_validos(projeto.get('dominios', []))}
             except Erro:
                 raise Erro(409, 'lista de domínios de navegador inválida', 'conflict') from None
+
+    def dominios_navegador_autorizados(self, cid):
+        listas = self.dominios_navegador_por_escopo(cid)
+        return sorted(set(listas['conversa']) | set(listas['projeto']))
 
     def identidade_navegador(self, cid):
         """Identifica esta existência da conversa, mesmo se o id for reutilizado."""
