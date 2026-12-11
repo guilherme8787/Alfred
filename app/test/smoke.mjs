@@ -62,6 +62,10 @@ try {
   if (fora.status !== 403) throw new Error("rota fora da allowlist passou");
   const global = await ponte("pedir", "GET", "/v1/memoria?escopo=global");
   if (global.status !== 200) throw new Error("memória global bloqueada no proxy: " + global.status);
+  const perfil = await ponte("pedir", "PUT", "/v1/perfil", { texto: "Preferência de teste." });
+  if (perfil.status !== 200) throw new Error("não foi possível gravar perfil pelo proxy: " + perfil.status);
+  const perfilLido = await ponte("pedir", "GET", "/v1/perfil");
+  if (perfilLido.status !== 200 || perfilLido.corpo?.texto !== "Preferência de teste.") throw new Error("perfil não foi lido pelo proxy");
   const run = await ponte("pedir", "POST", "/run", {});
   if (run.status !== 403) throw new Error("/run passou pela allowlist");
   const dica = await ponte("pedir", "POST", "/v1/dicas/orcamento_liberado", { acao: "dispensar" });
