@@ -60,6 +60,8 @@ try {
   if (/[a-f0-9]{64}/.test(temToken)) throw new Error("token visível no renderer");
   const fora = await ponte("pedir", "GET", "/v1/eventos");
   if (fora.status !== 403) throw new Error("rota fora da allowlist passou");
+  const global = await ponte("pedir", "GET", "/v1/memoria?escopo=global");
+  if (global.status !== 200) throw new Error("memória global bloqueada no proxy: " + global.status);
   const run = await ponte("pedir", "POST", "/run", {});
   if (run.status !== 403) throw new Error("/run passou pela allowlist");
   const dica = await ponte("pedir", "POST", "/v1/dicas/orcamento_liberado", { acao: "dispensar" });

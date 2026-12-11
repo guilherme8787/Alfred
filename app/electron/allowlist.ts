@@ -75,7 +75,7 @@ export const REGRAS: Regra[] = [
   r("GET", "/v1/turnos", ["estado", "projeto", "limite"]),
   r("GET", `/v1/contexto/${SNAP}`),
   r("GET", `/v1/artefatos/${ART}`),
-  r("GET", "/v1/memoria", ["projeto", "conversa", "tipo"]),
+  r("GET", "/v1/memoria", ["projeto", "conversa", "tipo", "escopo"]),
   r("POST", "/v1/memoria"),
   r("PUT", "/v1/memoria/[0-9]{1,12}"),
   r("DELETE", "/v1/memoria/[0-9]{1,12}"),
