@@ -113,3 +113,5 @@ Se a gravação do consentimento falhar ou retornar resposta sem estado booleano
 O processo principal prepara notificação e indicador de bandeja para a transição validada a `aguardando_handoff`, sem URL nem conteúdo, e ignora repetições. A contagem atual existe apenas em memória e é limpa no reinício; precisa ser reconstituída do estado persistido antes de considerar o handoff concluído. Não há sessão real emitindo esses eventos nesta etapa.
 
 A saída explícita pela bandeja ou pela interface considera a contagem de handoffs conhecida pelo processo principal e pede confirmação quando há navegador aguardando. Como essa contagem ainda não é reidratada após reinício e sessões reais ainda não emitem o evento, o aviso não encerra a implementação de handoff.
+
+Enquanto as opções estão abertas, o controle de consentimento consulta periodicamente o backend e também após gravar uma mudança; consultas anteriores são descartadas e o controle permanece desabilitado até confirmar o estado. O smoke altera a permissão no banco temporário sem emitir evento, simulando outra instância.

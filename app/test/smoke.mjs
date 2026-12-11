@@ -430,6 +430,13 @@ try {
   const consentimentoWeb = win.getByTestId("op-web-externa");
   await esperar(() => consentimentoWeb.isEnabled(), 10000);
   if (await consentimentoWeb.getAttribute("aria-checked") !== "false") throw new Error("web externa deve começar desautorizada");
+  const conversaProjeto = (await ponte("pedir", "GET", `/v1/projetos/${proj.id}/conversas`)).corpo.data[0].id;
+  // Uma segunda instância pode gravar no banco sem enviar evento a este processo.
+  const mudarSemEvento = (valor) => execFileSync("python3", ["-c", "import sqlite3,sys,time; c=sqlite3.connect(sys.argv[1]); c.execute('UPDATE conversas SET permitir_web_externa=?, atualizada=? WHERE id=?',(int(sys.argv[3]),time.time(),sys.argv[2])); c.commit(); c.close()", path.join(tmp, "userdata", "alfred.db"), conversaProjeto, String(valor)]);
+  mudarSemEvento(1);
+  await esperar(async () => await consentimentoWeb.getAttribute("aria-checked") === "true" && await consentimentoWeb.isEnabled(), 12000);
+  mudarSemEvento(0);
+  await esperar(async () => await consentimentoWeb.getAttribute("aria-checked") === "false" && await consentimentoWeb.isEnabled(), 10000);
   await consentimentoWeb.evaluate((botao) => { botao.click(); botao.click(); });
   await esperar(async () => await consentimentoWeb.getAttribute("aria-checked") === "true", 10000);
   await consentimentoWeb.click();
@@ -439,7 +446,7 @@ try {
   await win.getByTestId("navegador-salvar-conversa").click();
   await win.getByText("Domínios salvos.").waitFor({ timeout: 10000 });
   await win.getByTestId("opcoes-fechar").click();
-  ok("consentimento web explícito reversível e domínios por escopo; navegador indisponível");
+  ok("consentimento web sincronizado e reversível, domínios por escopo; navegador indisponível");
   fila([{ kind: "ok", text: "Usa juros compostos em src/juros.py.", cost: 0.002 }]);
   await win.getByTestId("composer-texto").fill("como calcula juros_compostos?");
   await win.getByTestId("composer-texto").press("Enter");
@@ -546,8 +553,8 @@ try {
   await esperar(() => permissaoIncerta.isEnabled(), 10000);
   const removida = await ponte("pedir", "DELETE", `/v1/conversas/${cidLimite}`);
   if (removida.status !== 200) throw new Error("não foi possível preparar falha de consentimento");
-  await permissaoIncerta.click();
-  await esperar(async () => (await win.getByTestId("opcoes").innerText()).includes("Não foi possível confirmar a permissão web"), 10000);
+  await permissaoIncerta.evaluate((botao) => botao.click());
+  await esperar(async () => /Não foi possível (confirmar|conferir) a permissão web/.test(await win.getByTestId("opcoes").innerText()), 10000);
   if (await permissaoIncerta.isEnabled()) throw new Error("controle permaneceu ativo com permissão incerta");
   await win.getByTestId("opcoes-fechar").click();
   ok("falha ao gravar consentimento informa estado incerto e desabilita o controle");

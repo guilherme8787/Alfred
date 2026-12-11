@@ -73,20 +73,30 @@ function ConsentimentoWeb({ conv, mudou, falha }: { conv: any; mudou?: () => voi
   const [carregado, setCarregado] = useState(false);
   const [incerto, setIncerto] = useState(false);
   const emCurso = useRef(false);
+  const geracaoConsulta = useRef(0);
   useEffect(() => {
+    if (pendente || incerto) return;
     let ativo = true;
-    api.get(`/v1/conversas/${conv.id}`).then((atual) => {
-      if (!ativo) return;
-      if (typeof atual.permitir_web_externa !== "boolean") throw new Error("resposta incompleta");
-      setPermitido(atual.permitir_web_externa); setCarregado(true);
-    }).catch(() => {
-      if (ativo) { setIncerto(true); falha("Não foi possível conferir a permissão web. Feche e reabra as opções."); }
-    });
-    return () => { ativo = false; };
-  }, [conv.id]);
+    setCarregado(false);
+    const consultar = () => {
+      const numero = ++geracaoConsulta.current;
+      api.get(`/v1/conversas/${conv.id}`).then((atual) => {
+        if (!ativo || numero !== geracaoConsulta.current || emCurso.current) return;
+        if (typeof atual.permitir_web_externa !== "boolean") throw new Error("resposta incompleta");
+        setPermitido(atual.permitir_web_externa); setCarregado(true);
+      }).catch(() => {
+        if (ativo && numero === geracaoConsulta.current && !emCurso.current) {
+          setIncerto(true); falha("Não foi possível conferir a permissão web. Feche e reabra as opções.");
+        }
+      });
+    };
+    consultar();
+    const timer = setInterval(consultar, 3000);
+    return () => { ativo = false; geracaoConsulta.current++; clearInterval(timer); };
+  }, [conv.id, conv.permitir_web_externa, pendente, incerto]);
   const alterar = async (valor: boolean) => {
     if (emCurso.current) return;
-    emCurso.current = true; setPendente(true); falha(null);
+    emCurso.current = true; geracaoConsulta.current++; setCarregado(false); setPendente(true); falha(null);
     try {
       const atual = await api.put(`/v1/conversas/${conv.id}`, { permitir_web_externa: valor });
       if (typeof atual.permitir_web_externa !== "boolean") throw new Error("resposta incompleta");
