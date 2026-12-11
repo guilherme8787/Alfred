@@ -727,6 +727,19 @@ class NavegadorOffline(unittest.TestCase):
             self.assertIsNone(p.canal)
             p.fechar()  # fechamento idempotente
 
+    def test_fechamento_so_descarta_referencia_apos_confirmar_termino(self):
+        p = nav.ProcessoNavegadorIsolado.__new__(nav.ProcessoNavegadorIsolado)
+        p._lock, p.canal = threading.RLock(), None
+        processo = unittest.mock.Mock()
+        processo.poll.return_value = 0
+        processo.wait.side_effect = [OSError('falha temporária'), None]
+        p.processo = processo
+        with self.assertRaises(OSError):
+            p.fechar()
+        self.assertIs(p.processo, processo)
+        p.fechar()
+        self.assertIsNone(p.processo)
+
     def test_descoberta_nao_instala_ou_baixa(self):
         with patch('alfred_navegador.shutil.which', return_value=None):
             self.assertIsNone(nav.DescobertaNavegador.descobrir())

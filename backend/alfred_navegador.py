@@ -716,6 +716,7 @@ class ProcessoNavegadorIsolado:
             except ProcessLookupError:
                 pass
             p.wait()
+        self.processo = None
 
 
 class ClienteCDP:
