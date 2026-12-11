@@ -720,6 +720,8 @@ export default function Conversa() {
                     <Trabalho t={t} />
                     {t.estado === "executando" && !t.resposta && <span className="nota">…</span>}
                     {t.resposta && <Markdown texto={t.resposta} testid={`resposta-${t.n}`} />}
+                    {t.trabalho?.investigacao?.fontes?.length > 0 && <div className="nota">Fontes verificadas: {t.trabalho.investigacao.fontes.join(" · ")}</div>}
+                    {(t.trabalho?.investigacao?.avisos ?? []).map((a: string) => <div key={a} className="nota">{a}</div>)}
                     {t.resposta && t.trabalho?.aviso_saude && <span className="nota" data-testid={`aviso-saude-${t.n}`}>{t.trabalho.aviso_saude}</span>}
                     {t.resposta && t.estado !== "executando" && <CopiarResposta texto={t.resposta} n={t.n} />}
                     {t.tipo === "julgamento" && t.trabalho?.julgamento?.autoavaliacao && <Selo tipo="aviso">Mesmo modelo da resposta original</Selo>}

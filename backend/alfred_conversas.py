@@ -152,6 +152,8 @@ class Executor:
                 self.ponte.supervisora.rodar_turno(turno)
             elif turno["tipo"] == "julgamento":
                 self._julgamento(turno)
+            elif turno["tipo"] == "consulta_investigativa":
+                self._consulta_investigativa(turno, anexos)
             else:
                 self._consulta(turno, anexos)
         except Erro as e:
@@ -351,7 +353,7 @@ class Executor:
         return None
 
     # ------------------------------------------------------------ consulta
-    def contexto_do_turno(self, t, anexos):
+    def contexto_do_turno(self, t, anexos, extras_adicionais=()):
         extras = ()
         cat = getattr(self.ponte, "catalogo", None)
         if cat is not None:
@@ -363,6 +365,7 @@ class Executor:
             if extras:
                 self.e.atualizar_trabalho(t["id"], skills=[{"id": i["ref"], "titulo": i["titulo"],
                                                             "sha256": i["fonte"]["sha256"][:12]} for i in extras])
+        extras = [*extras, *extras_adicionais]
         conv = self.e.conversa(t["conversa_id"])
         listagem = listagem_da_pasta(conv, self.e.proibidos)
         if listagem:
@@ -492,6 +495,34 @@ class Executor:
                 mesmo = bool(digests.get(modelo_real) and digests.get(modelo_real) == digests.get(modelo_original))
             trabalho = {**trabalho, "modelo_real": modelo_real, "autoavaliacao": mesmo}
             self.e.atualizar_trabalho(t["id"], julgamento=trabalho)
+
+    def _consulta_investigativa(self, t, anexos):
+        import alfred_harness as ah
+        import alfred_investigacao as investigacao
+        conv = self.e.conversa(t["conversa_id"])
+        h = self.ponte.harness_http()
+        plano = investigacao.coletar(self.e, conv, t["pedido"], h, recuperar=self.recuperador())
+        extras = [{"tipo": "arquivo", "ref": e["referencia"], "titulo": e["referencia"],
+                   "texto": "Evidência verificada:\n" + e["texto"],
+                   "fonte": {"investigacao": True, "referencia": e["referencia"]}}
+                  for e in plano["evidencias"]]
+        snap = self.contexto_do_turno(t, anexos, extras_adicionais=extras) if extras else None
+        incluidos = [i["fonte"]["referencia"] for i in (snap or {}).get("pacote", {}).get("itens", [])
+                     if i.get("fonte", {}).get("investigacao")]
+        self.e.atualizar_trabalho(t["id"], investigacao={"passos": plano["passos"], "fontes": incluidos,
+                                                          "avisos": plano["avisos"]})
+        if not incluidos:
+            self.e.atualizar_trabalho(t["id"], tentou_executar=False)
+            self.e.concluir_turno(t["id"], estado="concluido", custo=0, custo_conhecido=True, dur_ms=None,
+                                  resposta="Não encontrei evidências locais suficientes para responder. Indique arquivos ou autorize a indexação do projeto.")
+            return
+        tarefa = (t["pedido"] + "\n\nResponda com base apenas nas evidências. Cite os arquivos e linhas recebidos; "
+                  "se não bastarem, diga o que falta. Não invente execução ou conteúdo.")
+        doc = {"request_id": t["request_id"], "subtask": tarefa, "clean_context": snap["texto"],
+               "conversation_id": t["conversa_id"], "destino": t["destino"], "modelos": conv["modelos"]}
+        if t.get("preset"):
+            doc["preset"] = t["preset"]
+        self.executar_harness(t, doc)
 
     def _consulta(self, t, anexos):
         snap = self.contexto_do_turno(t, anexos)

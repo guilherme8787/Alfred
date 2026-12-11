@@ -1396,6 +1396,8 @@ class Estudio:
                 (cid,)).fetchone() is not None
             if texto.lstrip().startswith("/") or atalho:
                 tipo = "comando"
+            elif alfred_atalhos.e_investigativa(texto):
+                tipo = "consulta_investigativa"
             elif alfred_atalhos.e_pergunta(texto):
                 tipo = "consulta"  # 2.3.1: pergunta/conversa comum é respondida direto, em qualquer permissão
             elif permissao == "agente" or (permissao == "auto" and tem_pasta and alfred_atalhos.parece_acao(texto)):

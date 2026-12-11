@@ -122,6 +122,15 @@ _DELEGAVEL = re.compile(
     r"write|draft|produce|generate|prepare|review|analy[sz]e|translate|summari[sz]e|plan|document)\b", _I)
 
 
+def e_investigativa(texto):
+    """Pergunta analítica explicitamente sobre fontes locais; conversa comum segue direta."""
+    if not isinstance(texto, str):
+        return False
+    t = texto.strip()
+    return bool(re.match(r"^(?:investigue|investigar|analise|analisa|analisar|explique como funciona|como funciona|por que|por quê|quais)\b", t, re.I)
+                and re.search(r"\b(?:c[oó]digo|reposit[oó]rio|projeto|arquivos?|c[oó]digo-fonte)\b", t, re.I))
+
+
 def e_pergunta(texto):
     """True se é pergunta ou conversa comum ("Por que o céu é azul?", "me conta uma piada", "oi"): resposta
     direta, nunca tarefa delegada. Pedido de ação em forma de pergunta ("pode criar X?") não conta."""
