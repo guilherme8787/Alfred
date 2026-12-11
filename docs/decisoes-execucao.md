@@ -357,3 +357,4 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 244 | 15 | A preparação do navegador valida o modo sob a mesma trava usada pelas requisições, antes de lançar o processo | impedir mudança concorrente de privacidade durante a inicialização |
 | 245 | 15 | Inicialização cancelada fecha o processo mesmo quando o encerramento coincide com sua criação | não deixar navegador ativo depois de um fechamento concorrente |
 | 246 | 17 | Eventos SSE de navegador aceitam somente IDs validados e estado enumerado, copiando o payload e recusando campos extras | impedir vazamento acidental de URL ou conteúdo pelo canal de eventos |
+| 247 | 18 | A alteração de consentimento web fica bloqueada enquanto a gravação está pendente e só atualiza o estado exibido após confirmação | impedir cliques rápidos de produzirem uma autorização diferente da mostrada |

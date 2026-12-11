@@ -428,8 +428,9 @@ try {
   await win.getByTestId("topo-opcoes").click();
   await esperar(() => win.getByTestId("navegador-dominios-conversa").isEnabled(), 10000);
   const consentimentoWeb = win.getByTestId("op-web-externa");
+  await esperar(() => consentimentoWeb.isEnabled(), 10000);
   if (await consentimentoWeb.getAttribute("aria-checked") !== "false") throw new Error("web externa deve começar desautorizada");
-  await consentimentoWeb.click();
+  await consentimentoWeb.evaluate((botao) => { botao.click(); botao.click(); });
   await esperar(async () => await consentimentoWeb.getAttribute("aria-checked") === "true", 10000);
   await consentimentoWeb.click();
   await esperar(async () => await consentimentoWeb.getAttribute("aria-checked") === "false", 10000);
@@ -538,6 +539,18 @@ try {
   await win.getByTestId("saida-continuar_limite-2").click();
   await esperar(async () => (await win.getByTestId("conversa").innerText()).includes("Continuação no mesmo fio."), 20000);
   ok("limite de conversa explicado e removido inline; continuação respondeu no mesmo fio");
+
+  // Falha após o controle carregar: não afirmar que a permissão foi alterada.
+  await win.getByTestId("topo-opcoes").click();
+  const permissaoIncerta = win.getByTestId("op-web-externa");
+  await esperar(() => permissaoIncerta.isEnabled(), 10000);
+  const removida = await ponte("pedir", "DELETE", `/v1/conversas/${cidLimite}`);
+  if (removida.status !== 200) throw new Error("não foi possível preparar falha de consentimento");
+  await permissaoIncerta.click();
+  await esperar(async () => (await win.getByTestId("opcoes").innerText()).includes("Não foi possível confirmar a permissão web"), 10000);
+  if (await permissaoIncerta.isEnabled()) throw new Error("controle permaneceu ativo com permissão incerta");
+  await win.getByTestId("opcoes-fechar").click();
+  ok("falha ao gravar consentimento informa estado incerto e desabilita o controle");
 
   // 9. fechar minimiza mantendo o sidecar
   const fechou = await ponte("esconder");

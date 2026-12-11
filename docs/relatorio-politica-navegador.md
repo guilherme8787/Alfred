@@ -105,3 +105,7 @@ A preparação também confere cancelamento após iniciar o processo e ao conclu
 O cancelamento durante a criação também foi reproduzido com Chrome real: o fechamento concorrente terminou, a abertura retornou erro e nenhum processo ou canal permaneceu ativo no controlador.
 
 O barramento aceita o evento `navegador` apenas com identificadores validados e estado conhecido; campos extras, URLs e conteúdo são recusados antes da publicação. A preparação do formato ainda não emite eventos de sessão nem implementa o handoff.
+
+O controle de consentimento serializa cliques e aguarda a gravação antes de atualizar o estado exibido. O smoke exercita dois cliques rápidos seguidos de revogação.
+
+Se a gravação do consentimento falhar ou retornar resposta sem estado booleano, o controle fica desabilitado e pede para reabrir as opções, pois uma falha de comunicação não prova que a gravação deixou de ocorrer.

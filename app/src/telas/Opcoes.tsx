@@ -2,7 +2,7 @@ import { DominiosNavegador } from "./DominiosNavegador";
 // Opções (Fase S, A2): toda a suíte num menu, já nos padrões liberados, com controles de verdade.
 // Cada mudança vale na hora e fica registrada na conversa (o backend grava o ajuste com origem "opcoes").
 // As telas completas de antes continuam aqui, em "Pastas e projetos" — nada foi removido.
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { api, ErroApi, fmtCusto, novoId, ponte } from "../api";
 import { Erro, Faixa, Selo } from "../componentes";
 import { estadoLocal, useAlfred } from "../contexto";
@@ -65,6 +65,41 @@ export function Interruptor({ ligado, mudar, rotulo, desabilitado, testid }: { l
       <span>{rotulo}</span>
     </div>
   );
+}
+
+function ConsentimentoWeb({ conv, mudou, falha }: { conv: any; mudou?: () => void; falha: (msg: string | null) => void }) {
+  const [permitido, setPermitido] = useState(!!conv.permitir_web_externa);
+  const [pendente, setPendente] = useState(false);
+  const [carregado, setCarregado] = useState(false);
+  const [incerto, setIncerto] = useState(false);
+  const emCurso = useRef(false);
+  useEffect(() => {
+    let ativo = true;
+    api.get(`/v1/conversas/${conv.id}`).then((atual) => {
+      if (!ativo) return;
+      if (typeof atual.permitir_web_externa !== "boolean") throw new Error("resposta incompleta");
+      setPermitido(atual.permitir_web_externa); setCarregado(true);
+    }).catch(() => {
+      if (ativo) { setIncerto(true); falha("Não foi possível conferir a permissão web. Feche e reabra as opções."); }
+    });
+    return () => { ativo = false; };
+  }, [conv.id]);
+  const alterar = async (valor: boolean) => {
+    if (emCurso.current) return;
+    emCurso.current = true; setPendente(true); falha(null);
+    try {
+      const atual = await api.put(`/v1/conversas/${conv.id}`, { permitir_web_externa: valor });
+      if (typeof atual.permitir_web_externa !== "boolean") throw new Error("resposta incompleta");
+      setPermitido(atual.permitir_web_externa);
+      mudou?.();
+    } catch {
+      setIncerto(true);
+      falha("Não foi possível confirmar a permissão web. Feche e reabra as opções para conferir.");
+    }
+    finally { emCurso.current = false; setPendente(false); }
+  };
+  return <Interruptor ligado={permitido} mudar={alterar} desabilitado={!carregado || pendente || incerto}
+    rotulo="Permitir acesso à web externa nesta conversa" testid="op-web-externa" />;
 }
 
 export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; aberto: boolean; fechar: () => void; mudou?: (o?: string) => void }) {
@@ -203,8 +238,7 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
               {conv.regime === "protegido" && <div className="nota">Obrigatório no modo Protegido.</div>}
             </Secao>
             <Secao titulo="Navegador" id="op-navegador">
-              <Interruptor ligado={!!conv.permitir_web_externa} mudar={(v) => conversa({ permitir_web_externa: v })}
-                rotulo="Permitir acesso à web externa nesta conversa" testid="op-web-externa" />
+              <ConsentimentoWeb key={conv.id} conv={conv} mudou={() => mudou?.()} falha={setErro} />
               <p className="nota">O acesso depende do modo de privacidade e dos domínios permitidos.</p>
               <DominiosNavegador key={conv.id} escopo="conversa" id={conv.id} />
             </Secao>
