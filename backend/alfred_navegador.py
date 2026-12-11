@@ -511,7 +511,13 @@ class PoliticaNavegador:
                     os.close(fd)
         except OSError:
             raise ErroNavegador('arquivo indisponível para upload') from None
-        if len(dados) > limite or limpar(dados.decode('utf-8', 'ignore'))[1]:
-            raise ErroNavegador('arquivo excede o limite ou contém segredo detectado')
+        # Sem inspeção confiável de formatos binários, não os liberar por engano.
+        try:
+            texto = dados.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ErroNavegador('upload binário não pode ser inspecionado com segurança') from None
+        if (len(dados) > limite or any(ord(c) < 32 and c not in '\n\r\t' for c in texto)
+                or limpar(texto)[1]):
+            raise ErroNavegador('arquivo excede o limite, não é texto inspecionável ou contém segredo detectado')
         # Retorna bytes para staging privado; não devolve o caminho sujeito a troca após a verificação.
         return dados

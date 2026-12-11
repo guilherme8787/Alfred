@@ -248,7 +248,9 @@ class NavegadorOffline(unittest.TestCase):
             segredo = raiz / 'nota.txt'; segredo.write_text('API_KEY=sk-canaryAAAA1111BBBB2222CCCC')
             ok = raiz / 'arquivo.txt'; ok.write_text('dados comuns')
             estranho = Path(fora) / 'externo.txt'; estranho.write_text('fora')
-            for arq in (env, segredo, estranho):
+            binario = raiz / 'binario.dat'; binario.write_bytes(b'\xff\xfe\x00conteudo')
+            texto_com_nul = raiz / 'oculto.txt'; texto_com_nul.write_bytes(b'normal\x00oculto')
+            for arq in (env, segredo, estranho, binario, texto_com_nul):
                 with self.subTest(arq=arq.name), self.assertRaises(nav.ErroNavegador):
                     nav.PoliticaNavegador.validar_upload(str(arq), [str(raiz)])
             self.assertEqual(nav.PoliticaNavegador.validar_upload(str(ok), [str(raiz)]), b'dados comuns')
