@@ -103,3 +103,5 @@ A inicialização experimental também segura a trava cooperativa de taint e mod
 A preparação também confere cancelamento após iniciar o processo e ao concluir sua configuração. Um teste sincronizado fecha o controlador durante a criação e verifica que a inicialização falha e o processo é fechado, evitando deixar uma sessão ativa por corrida.
 
 O cancelamento durante a criação também foi reproduzido com Chrome real: o fechamento concorrente terminou, a abertura retornou erro e nenhum processo ou canal permaneceu ativo no controlador.
+
+O barramento aceita o evento `navegador` apenas com identificadores validados e estado conhecido; campos extras, URLs e conteúdo são recusados antes da publicação. A preparação do formato ainda não emite eventos de sessão nem implementa o handoff.

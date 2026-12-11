@@ -356,3 +356,4 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 243 | 18 | O consentimento para web externa é um controle explícito e reversível da conversa, desligado por padrão e sujeito ao modo de privacidade | permitir à pessoa autorizar ou revogar acesso sem iniciar navegação |
 | 244 | 15 | A preparação do navegador valida o modo sob a mesma trava usada pelas requisições, antes de lançar o processo | impedir mudança concorrente de privacidade durante a inicialização |
 | 245 | 15 | Inicialização cancelada fecha o processo mesmo quando o encerramento coincide com sua criação | não deixar navegador ativo depois de um fechamento concorrente |
+| 246 | 17 | Eventos SSE de navegador aceitam somente IDs validados e estado enumerado, copiando o payload e recusando campos extras | impedir vazamento acidental de URL ou conteúdo pelo canal de eventos |
