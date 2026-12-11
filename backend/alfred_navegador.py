@@ -531,6 +531,7 @@ class PoliticaNavegador:
         self.dominios = frozenset(self._dominio(d) for d in dominios)
         self.leu_arquivo_sensivel_ou_local = False
         self.leu_conteudo_web_externo = False
+        self._dns_slots = threading.BoundedSemaphore(4)
 
     @staticmethod
     def _dominio(host):
@@ -578,14 +579,18 @@ class PoliticaNavegador:
     def conectar_publico(self, url, *, resolver=socket.getaddrinfo, fabrica=socket.socket, timeout=5):
         """Conecta ao próprio IP validado, sem uma segunda resolução DNS."""
         import ipaddress
+        fim = time.monotonic() + timeout
         destino = self.destino_publico(url, resolver=resolver)
         ultimo = None
         for texto in destino['ips']:
+            restante = fim - time.monotonic()
+            if restante <= 0:
+                break
             ip = ipaddress.ip_address(texto)
             familia = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
             s = fabrica(familia, socket.SOCK_STREAM)
             try:
-                s.settimeout(timeout)
+                s.settimeout(restante)
                 s.connect((texto, destino['porta']))
                 par = ipaddress.ip_address(s.getpeername()[0])
                 if par != ip:
@@ -595,6 +600,125 @@ class PoliticaNavegador:
                 ultimo = exc
                 s.close()
         raise ErroNavegador('nenhum endereço público validado respondeu') from ultimo
+
+    def obter_publico(self, url, *, limite=2 * 1024 * 1024, timeout=10):
+        """GET limitado por IP validado; não envia credenciais nem segue redirects.
+
+        Preparação para navegação somente leitura. O retorno é dado externo não
+        confiável e só pode ser usado pelo controlador após delimitação e taint.
+        """
+        import http.client
+        import ssl
+        if (isinstance(limite, bool) or not isinstance(limite, int) or not 1 <= limite <= 2 * 1024 * 1024
+                or isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 30):
+            raise ErroNavegador('limite ou prazo de busca inválido')
+        fim = time.monotonic() + timeout
+        sock = None
+        conn = None
+        resposta = None
+        vigia = None
+
+        def resolver_limitado(*args, **kwargs):
+            if not self._dns_slots.acquire(blocking=False):
+                raise ErroNavegador('resolução de domínios ocupada')
+            fila = queue.Queue(1)
+            def resolver():
+                try:
+                    fila.put((True, socket.getaddrinfo(*args, **kwargs)))
+                except Exception:  # noqa: BLE001 — resolução não deve vazar detalhes
+                    fila.put((False, None))
+                finally:
+                    self._dns_slots.release()
+            try:
+                threading.Thread(target=resolver, daemon=True).start()
+            except RuntimeError:
+                self._dns_slots.release()
+                raise ErroNavegador('não foi possível iniciar resolução de domínio') from None
+            try:
+                ok, resultado = fila.get(timeout=max(0, fim - time.monotonic()))
+            except queue.Empty:
+                raise ErroNavegador('resolução de domínio excedeu o prazo') from None
+            if not ok:
+                raise ErroNavegador('resolução de domínio falhou')
+            return resultado
+
+        def interromper():
+            try:
+                if sock is not None:
+                    sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        try:
+            # Não há outra resolução depois desta conexão; inclusive o TLS usa
+            # o domínio original para SNI e verificação do certificado.
+            sock, destino = self.conectar_publico(url, resolver=resolver_limitado, timeout=timeout)
+            restante = fim - time.monotonic()
+            if restante <= 0:
+                raise ErroNavegador('busca externa excedeu o prazo')
+            vigia = threading.Timer(restante, interromper)
+            vigia.daemon = True
+            vigia.start()
+            u = urlsplit(url)
+            host, porta = destino['dominio'], destino['porta']
+            if u.scheme == 'https':
+                sock.settimeout(max(.001, fim - time.monotonic()))
+                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host,
+                                                                 do_handshake_on_connect=False)
+                sock.do_handshake()
+            conn = http.client.HTTPConnection(host, porta, timeout=timeout)
+            conn.sock = sock
+            caminho = (u.path or '/') + (('?' + u.query) if u.query else '')
+            cab_host = host + ((':' + str(porta)) if porta != (443 if u.scheme == 'https' else 80) else '')
+            conn.request('GET', caminho, headers={'Host': cab_host, 'Accept-Encoding': 'identity',
+                                                  'User-Agent': 'Alfred-Navegador'})
+            restante = fim - time.monotonic()
+            if restante <= 0:
+                raise ErroNavegador('busca externa excedeu o prazo')
+            sock.settimeout(restante)
+            # Uma única resposta: manter o socket sob nosso controle também
+            # quando o servidor sinaliza Connection: close.
+            resposta = http.client.HTTPResponse(sock, method='GET')
+            resposta.begin()
+            codificacao = (resposta.getheader('Content-Encoding') or 'identity').strip().lower()
+            if codificacao != 'identity':
+                raise ErroNavegador('resposta comprimida não aceita nesta busca')
+            partes, tamanho = [], 0
+            while True:
+                restante = fim - time.monotonic()
+                if restante <= 0:
+                    raise ErroNavegador('busca externa excedeu o prazo')
+                sock.settimeout(restante)
+                bloco = resposta.read1(min(65536, limite + 1 - tamanho))
+                if not bloco:
+                    break
+                partes.append(bloco)
+                tamanho += len(bloco)
+                if tamanho > limite:
+                    raise ErroNavegador('resposta externa excede o limite')
+            # Não devolver cabeçalhos de autenticação/cookies, nem framing que
+            # já foi consumido pelo cliente; Location é dado não confiável.
+            permitidos = {'content-type', 'location', 'cache-control', 'content-language'}
+            cabecalhos = [(k, v) for k, v in resposta.getheaders() if k.lower() in permitidos]
+            if (sum(len(k) + len(v) for k, v in cabecalhos) > 8192 or
+                    any(any(ord(c) < 32 or ord(c) == 127 for c in k + v) for k, v in cabecalhos)):
+                raise ErroNavegador('cabeçalhos da resposta externa inválidos')
+            if time.monotonic() >= fim:
+                raise ErroNavegador('busca externa excedeu o prazo')
+            return {'status': resposta.status, 'cabecalhos': cabecalhos, 'corpo': b''.join(partes)}
+        except ErroNavegador:
+            raise
+        except (OSError, ValueError, UnicodeError, http.client.HTTPException):
+            raise ErroNavegador('busca externa falhou') from None
+        finally:
+            if vigia is not None:
+                vigia.cancel()
+            if resposta is not None:
+                resposta.close()
+            if conn is not None:
+                conn.close()
+            elif sock is not None:
+                sock.close()
 
     def avaliar_acao(self, acao, *, aprovado=False):
         if acao not in self.NIVEIS:

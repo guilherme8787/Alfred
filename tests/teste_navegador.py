@@ -364,6 +364,97 @@ class NavegadorOffline(unittest.TestCase):
         self.assertEqual(conexao.destino, ('93.184.216.34', 443))
         self.assertEqual(dados['dominio'], 'exemplo.test')
 
+    def test_busca_get_fixada_limita_resposta_e_nao_segue_redirect(self):
+        visitas = []
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                visitas.append((self.path, dict(self.headers)))
+                corpo = b'abcde' if self.path == '/grande' else b'ok'
+                self.send_response(302 if self.path == '/inicio' else 200)
+                if self.path == '/inicio':
+                    self.send_header('Location', 'http://127.0.0.1/nao-seguir')
+                    self.send_header('Set-Cookie', 'privado=teste')
+                if self.path == '/compactado':
+                    self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Content-Length', str(len(corpo)))
+                self.end_headers()
+                self.wfile.write(corpo)
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+            def conexao(url, timeout, resolver):
+                porta = 443 if url.startswith('https:') else 80
+                return socket.create_connection(srv.server_address, timeout=timeout), {'dominio': 'exemplo.test', 'porta': porta}
+            with patch.object(p, 'conectar_publico', side_effect=conexao):
+                r = p.obter_publico('http://exemplo.test/inicio')
+                self.assertEqual(r['status'], 302)
+                self.assertEqual(r['corpo'], b'ok')
+                self.assertIn(('Location', 'http://127.0.0.1/nao-seguir'), r['cabecalhos'])
+                self.assertFalse(any(k.lower() == 'set-cookie' for k, _ in r['cabecalhos']))
+                self.assertEqual([caminho for caminho, _ in visitas], ['/inicio'])
+                self.assertNotIn('Cookie', visitas[0][1])
+                self.assertNotIn('Authorization', visitas[0][1])
+                with self.assertRaises(nav.ErroNavegador):
+                    p.obter_publico('http://exemplo.test/grande', limite=4)
+                with self.assertRaises(nav.ErroNavegador):
+                    p.obter_publico('http://exemplo.test/compactado')
+                tls = []
+                class SocketTLSFake:
+                    def __init__(self, sock): self.sock = sock
+                    def __getattr__(self, nome): return getattr(self.sock, nome)
+                    def do_handshake(self): tls.append('handshake')
+                class ContextoTLSFake:
+                    def wrap_socket(self, sock, server_hostname, do_handshake_on_connect):
+                        tls.append((server_hostname, do_handshake_on_connect))
+                        return SocketTLSFake(sock)
+                with patch('ssl.create_default_context', return_value=ContextoTLSFake()):
+                    self.assertEqual(p.obter_publico('https://exemplo.test/seguro')['corpo'], b'ok')
+                self.assertEqual(tls, [('exemplo.test', False), 'handshake'])
+            p = nav.PoliticaNavegador(modo='privado', permitir_web_externa=True, dominios=['exemplo.test'])
+            with self.assertRaises(nav.ErroNavegador):
+                p.obter_publico('http://exemplo.test/')
+        finally:
+            srv.shutdown(); srv.server_close(); th.join(2)
+
+    def test_busca_interrompe_dns_lento_e_resposta_lenta(self):
+        p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        def dns_lento(*args, **kwargs):
+            time.sleep(.6)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 80))]
+        inicio = time.monotonic()
+        with patch('alfred_navegador.socket.getaddrinfo', side_effect=dns_lento):
+            with self.assertRaises(nav.ErroNavegador):
+                p.obter_publico('http://exemplo.test/', timeout=.08)
+        self.assertLess(time.monotonic() - inicio, .5)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                try:
+                    self.connection.sendall(b'HTTP/1.1 200 OK\r\nX-Lento: ')
+                    for _ in range(20):
+                        time.sleep(.05)
+                        self.connection.sendall(b'x')
+                    self.connection.sendall(b'\r\nContent-Length: 0\r\n\r\n')
+                except OSError:
+                    pass
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()
+        try:
+            def conexao(url, timeout, resolver):
+                return socket.create_connection(srv.server_address, timeout=timeout), {'dominio': 'exemplo.test', 'porta': 80}
+            inicio = time.monotonic()
+            with patch.object(p, 'conectar_publico', side_effect=conexao), self.assertRaises(nav.ErroNavegador):
+                p.obter_publico('http://exemplo.test/', timeout=.2)
+            self.assertLess(time.monotonic() - inicio, .8)
+        finally:
+            srv.shutdown(); srv.server_close(); th.join(2)
+
     def test_taint_e_conteudo_web_injetado(self):
         p = nav.PoliticaNavegador(regime='equilibrado', permitir_web_externa=True)
         self.assertEqual(p.avaliar_acao('clicar'), 'aprovar')
