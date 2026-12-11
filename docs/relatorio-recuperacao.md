@@ -1,0 +1,3 @@
+# Recuperação limitada — escopo implementado
+
+O micro-replanejamento é limitado a duas tentativas por passo e três por turno. Nesta etapa ele só trata falhas de formato antes da escrita e falhas temporárias estruturadas de análise, sem trocar destino, ferramentas, arquivos ou permissões. Passos já resolvidos não são executados novamente. Qualquer recusa, bloqueio de política, orçamento ou erro sem classificação segura mantém a interrupção existente; um passo de escrita já aprovado não é replanejado automaticamente. O destino efetivo da geração é preservado, inclusive em Só local. Falhas de comandos ou de operações com efeitos continuam exigindo retomada explícita até existir prova de idempotência para a operação concreta.

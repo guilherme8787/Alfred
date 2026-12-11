@@ -35,6 +35,8 @@ from alfred_projetos import DESTINOS, NUNCA_AUTO, PERMISSOES_PADRAO, REGIME_PADR
 TIPOS_PASSO = ("ler", "analisar", "comando", "sandbox", "escrever", "esteira", "externo")
 # 2.3.3: passo resolvido não roda de novo na retomada ("Tentar de novo" continua do passo que falhou).
 RESOLVIDOS = ("concluido", "recusado", "pulado", "nao_verificado", "cancelado", "com_erro")
+MAX_RECUPERACAO = 2
+MAX_RECUPERACAO_TURNO = 3
 TENTATIVAS_ESCRITA = 3   # 1 + 2 novas tentativas com o problema como feedback ao modelo
 SO_CONSULTA = {"--version", "-v", "-V", "version", "--help", "-h", "help", "--list-langs"}
 REGRAS_PLANO = (
@@ -560,8 +562,8 @@ class Agente:
         if res.status is ah.HarnessStatus.AWAITING_USER_CHOICE:
             raise Erro(409, "o provedor recusou um passo do agente; decida na conversa", "awaiting_user_choice")
         if not (res.valid or res.status.value in ("success", "produced_unchecked")):
-            raise Erro(502, "; ".join(f"{e.code.value}: {e.message_sanitized}" for e in res.errors) or res.status.value,
-                       "server_error")
+            raise _erro(502, "; ".join(f"{e.code.value}: {e.message_sanitized}" for e in res.errors) or res.status.value,
+                        "server_error", codigos=[e.code.value for e in res.errors], status=res.status.value)
         return res.output or ""
 
     def rodar_turno(self, t, anexos):
@@ -776,6 +778,51 @@ class Agente:
         p["args"] = args
         self.e.atualizar_conversa(cid, {"destino": destino}, origem="sistema", turno_id=tid)
 
+    def _recuperar_passo(self, conv, t, p, falha, extra):
+        """Micro-replano restrito a geração de formato ou análise sem efeitos laterais."""
+        codigos = set(extra.get("codigos") or ())
+        proibidos = {"policy_blocked", "policy_ambiguous", "provider_refusal", "refusal_uncertain",
+                     "budget_exhausted", "cancelled", "privacy_mode", "ia_externa", "fora_da_pasta",
+                     "login_necessario", "captcha_detectado"}
+        if codigos & proibidos or extra.get("status") in ("policy_blocked", "awaiting_user_choice"):
+            return None
+        formato_seguro = falha == "formato" and p["tipo"] == "escrever" and p["estado"] != "aprovado"
+        temporario = (falha == "modelo" and p["tipo"] == "analisar" and codigos and
+                      codigos <= {"timeout", "unavailable", "rate_limit", "invalid_artifact"})
+        if not (formato_seguro or temporario) or self._margem_encerramento(conv["id"], t.get("preset")):
+            return None
+        trabalho = self.e.turno(t["id"])["trabalho"]
+        registro = trabalho.get("recuperacoes") or {"total": 0, "passos": {}}
+        passos = dict(registro.get("passos") or {})
+        numero = int(passos.get(str(p["n"]), 0))
+        total = int(registro.get("total") or 0)
+        if numero >= MAX_RECUPERACAO or total >= MAX_RECUPERACAO_TURNO:
+            return None
+        numero += 1
+        passos[str(p["n"])] = numero
+        self.e.atualizar_trabalho(t["id"], recuperacoes={"total": total + 1, "passos": passos})
+        pedido = ("Replaneje somente a instrução deste passo, sem trocar tipo, arquivos, destino ou permissões. "
+                  "Responda JSON com o campo instrucao, curto e específico. "
+                  f"Passo: {p['descricao']}. Problema: {falha}.")
+        try:
+            bruto = self.chamar_modelo(t, f"recuperacao-p{p['n']}-{numero}", pedido,
+                                       self._pacote_compacto(conv, t, p), "planejador", json_estrito=True,
+                                       destino=self.destino_efetivo(t, p["papel"], p["args"].get("_destino")))
+        except Erro:
+            return None
+        doc = _json_do_modelo(bruto)
+        instrucao = doc.get("instrucao") if isinstance(doc, dict) else None
+        if not isinstance(instrucao, str) or not instrucao.strip() or len(instrucao) > 1000:
+            return None
+        args = dict(p["args"])
+        campo = "instrucao" if p["tipo"] == "escrever" else "pergunta"
+        original = str(args.get(campo) or p["descricao"])
+        args[campo] = original + "\nAjuste para esta tentativa: " + instrucao.strip()
+        args["_rodada"] = int(args.get("_rodada") or 0) + 1
+        with self.e.lock:
+            self.e.db.execute("UPDATE passos SET args=?, atualizado=? WHERE id=?", (_j(args), time.time(), p["id"]))
+        return {**p, "args": args}
+
     def _rodar_passo_com_teto(self, conv, t, p, reg, dono, pid):
         """(encerrar_agora, valor): roda um passo; falha vira interrupção retomável, nunca abandona o plano."""
         try:
@@ -807,6 +854,9 @@ class Agente:
                 # Com o tempo da conversa no fim, o harness ainda tenta listar os modelos com prazo ~0 e devolve
                 # "nenhum runtime/modelo local" — a causa real é o limite, e é ele que a conversa explica.
                 falha = "orcamento"
+            recuperado = self._recuperar_passo(conv, t, p, falha, extra)
+            if recuperado is not None:
+                return self._rodar_passo_com_teto(conv, t, recuperado, reg, dono, pid)
             return True, self._interromper(pid, p, e.msg, explicacao=extra.get("explicacao"), falha=falha,
                                            tentativas=extra.get("tentativas"))
         except OSError as e:  # 2.3.3: erro do sistema vira explicação com saída, nunca "falha interna"

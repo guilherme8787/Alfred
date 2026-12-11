@@ -402,7 +402,8 @@ class CA3SaidaInvalida(BaseTA):
                    {"command_id": "ca3d-r1", **tentar["retomar"]})
         t2 = self.esperar_turno(self.cid, t["id"])
         self.assertEqual(t2["estado"], "falhou", t2)
-        corpo = json.dumps(self.ollama.chat_calls()[-3]["body"], ensure_ascii=False)
+        escritas = [c for c in self.ollama.chat_calls() if "[executor]" in json.dumps(c["body"], ensure_ascii=False)]
+        corpo = json.dumps(escritas[-3]["body"], ensure_ascii=False)
         self.assertNotIn("Sua resposta anterior", corpo)   # rodada nova: a 1ª tentativa da retomada é limpa
         encerrar = next(s for s in t2["aviso"]["saidas"] if s["id"] == "encerrar")
         st, r, _ = self.pedir("POST", f"/v1/conversas/{self.cid}/planos/{encerrar['retomar']['plano_id']}/retomar",
