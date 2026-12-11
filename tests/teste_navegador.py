@@ -736,6 +736,21 @@ class NavegadorOffline(unittest.TestCase):
             finally:
                 os.close(reserva)
 
+    def test_supervisor_sem_resposta_fecha_descritores_e_falha_fechado(self):
+        if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
+            self.skipTest('bubblewrap não está instalado')
+        with tempfile.TemporaryDirectory() as tmp:
+            reserva = os.open(str(Path(tmp) / 'reserva'), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                p = nav.ProcessoNavegadorIsolado('/bin/true', str(Path(tmp) / 'perfil'), reserva_fd=reserva)
+                antes = len(os.listdir('/proc/self/fd'))
+                with self.assertRaises(nav.ErroNavegador):
+                    p.iniciar(timeout=2)
+                self.assertIsNone(p.processo)
+                self.assertEqual(len(os.listdir('/proc/self/fd')), antes)
+            finally:
+                os.close(reserva)
+
     def test_isolamento_falha_fechado_quando_browser_nao_responde(self):
         if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
             self.skipTest('bubblewrap não está instalado')
@@ -776,6 +791,20 @@ class NavegadorOffline(unittest.TestCase):
             self.assertEqual(sinal.call_count, 2)
             p.fechar()
         self.assertIsNone(p.processo)
+
+    def test_nao_mata_supervisor_que_ainda_deteve_reserva(self):
+        import subprocess
+        p = nav.ProcessoNavegadorIsolado.__new__(nav.ProcessoNavegadorIsolado)
+        p._lock, p.canal, p.reserva_fd = threading.RLock(), None, 42
+        processo = unittest.mock.Mock(pid=12345)
+        processo.poll.return_value = None
+        processo.wait.side_effect = subprocess.TimeoutExpired('supervisor', 3)
+        p.processo = processo
+        with patch('alfred_navegador.os.killpg') as sinal:
+            with self.assertRaises(nav.ErroNavegador):
+                p.fechar()
+            sinal.assert_called_once_with(processo.pid, nav.signal.SIGTERM)
+        self.assertIs(p.processo, processo)
 
     def test_descoberta_nao_instala_ou_baixa(self):
         with patch('alfred_navegador.shutil.which', return_value=None):

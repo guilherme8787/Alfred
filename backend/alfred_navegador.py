@@ -580,6 +580,8 @@ class ProcessoNavegadorIsolado:
     """
     def __init__(self, executavel, perfil, reserva_fd=None):
         self.reserva_fd = reserva_fd
+        if reserva_fd is not None and _executavel_de_sistema('/usr/bin/sleep') != '/usr/bin/sleep':
+            raise ErroNavegador('supervisor não dispõe de temporizador confiável')
         self.executavel = _executavel_de_sistema(executavel)
         if (not (self.executavel.startswith('/usr/') or self.executavel.startswith('/opt/'))
                 or self.executavel.startswith('/usr/local/')):
@@ -633,6 +635,7 @@ class ProcessoNavegadorIsolado:
                  '--bind', '/proc/self/fd/' + str(perfil_fd), '/tmp/perfil', '--setenv', 'HOME', '/tmp/perfil',
                  '--setenv', 'XDG_CONFIG_HOME', '/tmp/perfil', '--setenv', 'XDG_CACHE_HOME', '/tmp/perfil',
                  self.executavel, '--headless=new', '--disable-extensions', '--disable-background-networking',
+                 '--disable-breakpad', '--disable-crash-reporter', '--disable-crashpad-for-testing',
                  '--disable-component-update', '--disable-sync', '--no-first-run', '--no-default-browser-check',
                  '--user-data-dir=/tmp/perfil', '--remote-debugging-pipe', 'about:blank']
         return args
@@ -653,7 +656,7 @@ class ProcessoNavegadorIsolado:
             except OSError:
                 os.close(ler); os.close(enviar)
                 raise
-            perfil_fd = reserva_fd = None
+            perfil_fd = reserva_fd = pronto_ler = pronto_escrever = None
             try:
                 perfil_original = os.open(self.perfil, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                 try:
@@ -664,6 +667,7 @@ class ProcessoNavegadorIsolado:
                     raise OSError('perfil mudou durante abertura')
                 if self.reserva_fd is not None:
                     reserva_fd = _duplicar_fd_alto(self.reserva_fd)
+                    pronto_ler, pronto_escrever = _pipe_alto()
                 args = self._argumentos(perfil_fd, reserva_fd)
             except Exception:
                 for fd in (ler, enviar, receber, escrever):
@@ -672,27 +676,146 @@ class ProcessoNavegadorIsolado:
                     os.close(perfil_fd)
                 if reserva_fd is not None:
                     os.close(reserva_fd)
+                if pronto_ler is not None:
+                    os.close(pronto_ler)
+                if pronto_escrever is not None:
+                    os.close(pronto_escrever)
                 raise
         except OSError:
             raise ErroNavegador('não foi possível abrir o perfil isolado') from None
         # O texto do shell é fixo; caminhos e descritores entram somente como
         # argumentos posicionais. close_fds impede herdar outros descritores.
         shell = 'exec 3<&"$1" 4>&"$2"; shift 2; exec "$@"'
+        prefixo = [str(ler), str(escrever)]
+        if reserva_fd is not None:
+            # O supervisor mantém a reserva até todos os processos do grupo
+            # terminarem, inclusive se o processo Alfred morrer abruptamente.
+            shell = r"""
+exec 3<&"$1" 4>&"$2"
+dono="$3"; inicio_dono="$4"; pronto="$5"; shift 5
+parar=0
+trap 'parar=1' TERM INT HUP
+"$@" & filho=$!
+# O dono pode morrer antes de receber a confirmação; não abandonar a reserva.
+trap '' PIPE
+exec 3<&- 4>&-
+dono_vivo() {
+  local linha cauda
+  local -a campos
+  IFS= read -r linha < "/proc/$dono/stat" || return 1
+  cauda="${linha##*) }"
+  IFS=' ' read -r -a campos <<< "$cauda"
+  [[ "${campos[0]}" != Z && "${campos[19]}" == "$inicio_dono" ]]
+}
+grupo_vivo() {
+  local arquivo linha cauda pid
+  local -a campos
+  for arquivo in /proc/[0-9]*/stat; do
+    IFS= read -r linha < "$arquivo" 2>/dev/null || continue
+    pid="${arquivo#/proc/}"; pid="${pid%/stat}"
+    [[ "$pid" == "$$" ]] && continue
+    cauda="${linha##*) }"
+    IFS=' ' read -r -a campos <<< "$cauda"
+    [[ "${campos[2]}" == "$$" && "${campos[0]}" != Z ]] && return 0
+  done
+  return 1
+}
+filho_inicio=''
+if IFS= read -r linha_filho < "/proc/$filho/stat" 2>/dev/null; then
+  cauda_filho="${linha_filho##*) }"
+  IFS=' ' read -r -a campos_filho <<< "$cauda_filho"
+  filho_inicio="${campos_filho[19]}"
+fi
+filho_vivo() {
+  local linha cauda
+  local -a campos
+  [[ -n "$filho_inicio" ]] || return 1
+  IFS= read -r linha < "/proc/$filho/stat" 2>/dev/null || return 1
+  cauda="${linha##*) }"
+  IFS=' ' read -r -a campos <<< "$cauda"
+  [[ "${campos[0]}" != Z && "${campos[1]}" == "$$" && "${campos[19]}" == "$filho_inicio" ]]
+}
+init_pid=''; init_inicio=''
+descobrir_init() {
+  local candidatos candidato linha cauda estado nome resto
+  local -a campos nspids
+  IFS= read -r candidatos < "/proc/$filho/task/$filho/children" 2>/dev/null || [[ -n "$candidatos" ]] || return 1
+  for candidato in $candidatos; do
+    IFS= read -r linha < "/proc/$candidato/stat" 2>/dev/null || continue
+    cauda="${linha##*) }"; IFS=' ' read -r -a campos <<< "$cauda"
+    [[ "${campos[1]}" == "$filho" && "${campos[0]}" != Z ]] || continue
+    while IFS= read -r linha; do
+      [[ "$linha" == NSpid:* ]] || continue
+      IFS=$' \t' read -r -a nspids <<< "$linha"
+      if (( ${#nspids[@]} >= 3 )) && [[ "${nspids[-1]}" == 1 ]]; then
+        init_pid="$candidato"; init_inicio="${campos[19]}"
+        return 0
+      fi
+    done < "/proc/$candidato/status" 2>/dev/null
+  done
+  return 1
+}
+init_vivo() {
+  local linha cauda
+  local -a campos
+  [[ -n "$init_pid" ]] || return 1
+  IFS= read -r linha < "/proc/$init_pid/stat" 2>/dev/null || return 1
+  cauda="${linha##*) }"; IFS=' ' read -r -a campos <<< "$cauda"
+  [[ "${campos[0]}" != Z && "${campos[19]}" == "$init_inicio" ]]
+}
+sinalizado=0; anunciado=0
+while filho_vivo; do
+  if (( ! anunciado )) && descobrir_init; then
+    anunciado=1
+    printf 1 >&"$pronto" || :
+    exec {pronto}>&-
+  fi
+  dono_vivo || parar=1
+  if (( parar && ! sinalizado )); then
+    sinalizado=1
+    # O supervisor é líder de uma sessão própria; o trap mantém a reserva.
+    kill -TERM -- "-$$" 2>/dev/null || :
+  fi
+  /usr/bin/sleep 0.05
+done
+wait "$filho" 2>/dev/null || :
+while init_vivo || grupo_vivo; do /usr/bin/sleep 0.05; done
+"""
+            try:
+                with open('/proc/self/stat', encoding='ascii') as arquivo:
+                    dono_inicio = arquivo.read().rsplit(') ', 1)[1].split()[19]
+            except (OSError, IndexError):
+                for fd in (ler, enviar, receber, escrever, perfil_fd, reserva_fd, pronto_ler, pronto_escrever):
+                    os.close(fd)
+                raise ErroNavegador('não foi possível preparar supervisor do sandbox') from None
+            prefixo += [str(os.getpid()), dono_inicio, str(pronto_escrever)]
         try:
-            herdados = (ler, escrever, perfil_fd) + ((reserva_fd,) if reserva_fd is not None else ())
-            self.processo = subprocess.Popen([self.shell, '-c', shell, 'alfred', str(ler), str(escrever), *args],
+            herdados = (ler, escrever, perfil_fd) + ((reserva_fd, pronto_escrever) if reserva_fd is not None else ())
+            self.processo = subprocess.Popen([self.shell, '-c', shell, 'alfred', *prefixo, *args],
                                              pass_fds=herdados, close_fds=True, start_new_session=True,
                                              env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                              stderr=subprocess.DEVNULL)
         except (OSError, ValueError):
-            for fd in (ler, enviar, receber, escrever, perfil_fd, reserva_fd):
+            for fd in (ler, enviar, receber, escrever, perfil_fd, reserva_fd, pronto_ler, pronto_escrever):
                 if fd is not None:
                     os.close(fd)
             raise ErroNavegador('não foi possível iniciar o navegador isolado') from None
         os.close(ler); os.close(escrever); os.close(perfil_fd)
         if reserva_fd is not None:
             os.close(reserva_fd)
+            os.close(pronto_escrever)
+            try:
+                legivel, _, _ = select.select([pronto_ler], [], [], timeout)
+                if not legivel or os.read(pronto_ler, 1) != b'1':
+                    raise ErroNavegador('supervisor não identificou namespace isolado')
+            except Exception:
+                os.close(receber)
+                os.close(enviar)
+                self.fechar()
+                raise ErroNavegador('supervisor do navegador indisponível') from None
+            finally:
+                os.close(pronto_ler)
         transporte = None
         try:
             transporte = _PipeCDP(receber, enviar, timeout=timeout)
@@ -724,12 +847,13 @@ class ProcessoNavegadorIsolado:
         try:
             p.wait(timeout=3)
         except subprocess.TimeoutExpired:
+            if getattr(self, 'reserva_fd', None) is not None:
+                # Não matar o supervisor: ele retém a reserva até o grupo parar.
+                raise ErroNavegador('sandbox ainda está encerrando') from None
             try:
                 os.killpg(p.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            # Mesmo após SIGKILL o processo pode ficar preso no kernel; não
-            # bloquear indefinidamente nem afirmar que o perfil está livre.
             p.wait(timeout=3)
         self.processo = None
 
