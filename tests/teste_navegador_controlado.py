@@ -68,6 +68,33 @@ class NavegadorControlado(unittest.TestCase):
             with self.assertRaises(nav.ErroNavegador):
                 p.validar_url('https://exemplo.test/?api_key=sk-canaryAAAA1111BBBB2222CCCC')
 
+    def test_dns_nat64_com_ipv4_interno_e_bloqueado_antes_da_conexao(self):
+        import socket
+        politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        def resolver(*args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443)),
+                    (socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('64:ff9b::192.168.1.1', 443, 0, 0))]
+        with patch('alfred_navegador.socket.socket') as criar_socket:
+            with self.assertRaises(nav.ErroNavegador):
+                politica.conectar_publico('https://exemplo.test/', resolver=resolver, fabrica=criar_socket)
+            criar_socket.assert_not_called()
+
+    def test_prefixo_nat64_de_uso_local_e_bloqueado(self):
+        import socket
+        politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        def resolver(*args, **kwargs):
+            return [(socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('64:ff9b:1::8.8.8.8', 443, 0, 0))]
+        with self.assertRaises(nav.ErroNavegador):
+            politica.destino_publico('https://exemplo.test/', resolver=resolver)
+
+    def test_dns_nat64_com_ipv4_global_continua_disponivel(self):
+        import socket
+        politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        def resolver(*args, **kwargs):
+            return [(socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('64:ff9b::8.8.8.8', 443, 0, 0))]
+        destino = politica.destino_publico('https://exemplo.test/', resolver=resolver)
+        self.assertEqual(len(destino['ips']), 1)
+
     def test_nenhuma_busca_antes_de_acao_de_navegar(self):
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         proc = ProcessoFake()

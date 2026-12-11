@@ -994,6 +994,26 @@ class PoliticaNavegador:
             raise ErroNavegador('domínio inválido')
         return nome
 
+    @staticmethod
+    def _ip_publico(ip):
+        """Bloqueia também IPv4 não global embutido em endereços IPv6."""
+        import ipaddress
+        if not ip.is_global or ip.is_multicast:
+            return False
+        if isinstance(ip, ipaddress.IPv6Address):
+            # RFC 8215: prefixo de tradução reservado a uso local.
+            if ip in ipaddress.IPv6Network('64:ff9b:1::/48'):
+                return False
+            embutidos = [ip.ipv4_mapped, ip.sixtofour]
+            if ip.teredo is not None:
+                embutidos.extend(ip.teredo)
+            # RFC 6052: prefixo NAT64 conhecido, com IPv4 nos últimos 32 bits.
+            if ip in ipaddress.IPv6Network('64:ff9b::/96'):
+                embutidos.append(ipaddress.IPv4Address(ip.packed[-4:]))
+            if any(v is not None and (not v.is_global or v.is_multicast) for v in embutidos):
+                return False
+        return True
+
     def validar_url(self, url):
         """Valida privacidade, esquema e domínio sem iniciar rede ou resolução DNS."""
         import ipaddress
@@ -1016,8 +1036,7 @@ class PoliticaNavegador:
             if nome not in self.dominios:
                 raise ErroNavegador('domínio não autorizado')
             if literal is not None:
-                v4 = getattr(literal, 'ipv4_mapped', None)
-                if not literal.is_global or (v4 is not None and not v4.is_global) or literal.is_multicast:
+                if not self._ip_publico(literal):
                     raise ErroNavegador('endereço interno ou especial bloqueado')
             return {'dominio': nome, 'porta': u.port or (443 if u.scheme == 'https' else 80), 'literal': literal}
         except (ValueError, TypeError):
@@ -1033,8 +1052,7 @@ class PoliticaNavegador:
             if not enderecos:
                 raise ErroNavegador('domínio sem endereço')
             for ip in enderecos:
-                v4 = getattr(ip, 'ipv4_mapped', None)
-                if not ip.is_global or (v4 is not None and not v4.is_global) or ip.is_multicast:
+                if not self._ip_publico(ip):
                     raise ErroNavegador('endereço interno ou especial bloqueado')
             return {'dominio': nome, 'porta': porta, 'ips': tuple(sorted(str(ip) for ip in enderecos))}
         except (ValueError, OSError, TypeError):
