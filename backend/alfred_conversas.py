@@ -1357,7 +1357,7 @@ def dicas(ponte, e, conv):
         out.append({"id": "aviso_regime", "texto": DICAS["aviso_regime"], "aviso": True})
     if _estado_dica(e, "orcamento_liberado") == "pendente":
         out.append({"id": "orcamento_liberado", "texto": DICAS["orcamento_liberado"], "aviso": True})
-    if _estado_dica(e, "orcamento_origem_desconhecida") == "pendente":
+    if not vitoria and _estado_dica(e, "orcamento_origem_desconhecida") == "pendente":
         out.append({"id": "orcamento_origem_desconhecida", "texto": DICAS["orcamento_origem_desconhecida"], "aviso": True})
     turnos = conv.get("turnos") or []
     if turnos and not conv.get("sandbox") and any(any(x.get("onde") == "pasta" for x in
