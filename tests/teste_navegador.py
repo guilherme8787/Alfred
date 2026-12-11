@@ -455,6 +455,23 @@ class NavegadorOffline(unittest.TestCase):
         finally:
             srv.shutdown(); srv.server_close(); th.join(2)
 
+    def test_dns_lento_tem_teto_compartilhado_entre_conversas(self):
+        liberar = threading.Event()
+        def dns_preso(*args, **kwargs):
+            liberar.wait(2)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 80))]
+        try:
+            with patch.object(nav, '_DNS_SLOTS', threading.BoundedSemaphore(4)), \
+                 patch('alfred_navegador.socket.getaddrinfo', side_effect=dns_preso):
+                politicas = [nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test']) for _ in range(5)]
+                for p in politicas[:4]:
+                    with self.assertRaises(nav.ErroNavegador):
+                        p.obter_publico('http://exemplo.test/', timeout=.05)
+                with self.assertRaisesRegex(nav.ErroNavegador, 'ocupada'):
+                    politicas[4].obter_publico('http://exemplo.test/', timeout=.05)
+        finally:
+            liberar.set()
+
     def test_taint_e_conteudo_web_injetado(self):
         p = nav.PoliticaNavegador(regime='equilibrado', permitir_web_externa=True)
         self.assertEqual(p.avaliar_acao('clicar'), 'aprovar')

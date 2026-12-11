@@ -140,6 +140,8 @@ class ProcessoNavegador:
 
 
 _LIBC = ctypes.CDLL(None, use_errno=True)
+# Resoluções bloqueadas não podem acumular threads ilimitadas entre conversas.
+_DNS_SLOTS = threading.BoundedSemaphore(4)
 
 
 class _SemRedirecionar(urllib.request.HTTPRedirectHandler):
@@ -531,7 +533,7 @@ class PoliticaNavegador:
         self.dominios = frozenset(self._dominio(d) for d in dominios)
         self.leu_arquivo_sensivel_ou_local = False
         self.leu_conteudo_web_externo = False
-        self._dns_slots = threading.BoundedSemaphore(4)
+        self._dns_slots = _DNS_SLOTS
 
     @staticmethod
     def _dominio(host):
