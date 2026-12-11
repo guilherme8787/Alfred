@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 import urllib.request
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 
 class ErroNavegador(Exception):
@@ -852,7 +852,8 @@ class PoliticaNavegador:
             raise ErroNavegador('domínio inválido')
         return nome
 
-    def destino_publico(self, url, resolver=socket.getaddrinfo):
+    def validar_url(self, url):
+        """Valida privacidade, esquema e domínio sem iniciar rede ou resolução DNS."""
         import ipaddress
         if self.modo != 'normal' or self.destino == 'local' or not self.permitir_web_externa:
             raise ErroNavegador('navegador bloqueado pelo modo ou sem consentimento de web externa')
@@ -861,16 +862,27 @@ class PoliticaNavegador:
             if (u.scheme not in ('http', 'https') or not u.hostname or u.username is not None or
                     u.password is not None or u.port not in (None, 80, 443)):
                 raise ErroNavegador('URL ou porta não permitida')
-            host = u.hostname
             try:
-                literal = ipaddress.ip_address(host)
+                literal = ipaddress.ip_address(u.hostname)
                 nome = literal.compressed
             except ValueError:
                 literal = None
-                nome = self._dominio(host)
+                nome = self._dominio(u.hostname)
             if nome not in self.dominios:
                 raise ErroNavegador('domínio não autorizado')
-            porta = u.port or (443 if u.scheme == 'https' else 80)
+            if literal is not None:
+                v4 = getattr(literal, 'ipv4_mapped', None)
+                if not literal.is_global or (v4 is not None and not v4.is_global) or literal.is_multicast:
+                    raise ErroNavegador('endereço interno ou especial bloqueado')
+            return {'dominio': nome, 'porta': u.port or (443 if u.scheme == 'https' else 80), 'literal': literal}
+        except (ValueError, TypeError):
+            raise ErroNavegador('URL inválida') from None
+
+    def destino_publico(self, url, resolver=socket.getaddrinfo):
+        import ipaddress
+        alvo = self.validar_url(url)
+        nome, porta, literal = alvo['dominio'], alvo['porta'], alvo['literal']
+        try:
             enderecos = {literal} if literal else {ipaddress.ip_address(r[4][0]) for r in
                                                     resolver(nome, porta, type=socket.SOCK_STREAM)}
             if not enderecos:
@@ -881,15 +893,20 @@ class PoliticaNavegador:
                     raise ErroNavegador('endereço interno ou especial bloqueado')
             return {'dominio': nome, 'porta': porta, 'ips': tuple(sorted(str(ip) for ip in enderecos))}
         except (ValueError, OSError, TypeError):
-            raise ErroNavegador('URL ou resolução de domínio inválida') from None
+            raise ErroNavegador('resolução de domínio inválida') from None
 
-    def conectar_publico(self, url, *, resolver=socket.getaddrinfo, fabrica=socket.socket, timeout=5):
+    def conectar_publico(self, url, *, resolver=socket.getaddrinfo, fabrica=socket.socket, timeout=5, cancelar=None):
         """Conecta ao próprio IP validado, sem uma segunda resolução DNS."""
+        import errno
         import ipaddress
         fim = time.monotonic() + timeout
+        if cancelar is not None and cancelar.is_set():
+            raise ErroNavegador('busca cancelada')
         destino = self.destino_publico(url, resolver=resolver)
         ultimo = None
         for texto in destino['ips']:
+            if cancelar is not None and cancelar.is_set():
+                raise ErroNavegador('busca cancelada')
             restante = fim - time.monotonic()
             if restante <= 0:
                 break
@@ -897,8 +914,30 @@ class PoliticaNavegador:
             familia = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
             s = fabrica(familia, socket.SOCK_STREAM)
             try:
-                s.settimeout(restante)
-                s.connect((texto, destino['porta']))
+                if cancelar is None:
+                    s.settimeout(restante)
+                    s.connect((texto, destino['porta']))
+                else:
+                    s.setblocking(False)
+                    codigo = s.connect_ex((texto, destino['porta']))
+                    if codigo not in (0, errno.EISCONN):
+                        if codigo not in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY, errno.EINTR):
+                            raise OSError(codigo, 'conexão falhou')
+                        while True:
+                            if cancelar.is_set():
+                                raise ErroNavegador('busca cancelada')
+                            restante = fim - time.monotonic()
+                            if restante <= 0:
+                                raise TimeoutError()
+                            _, escritos, erros = select.select([], [s], [s], min(.1, restante))
+                            if escritos or erros:
+                                codigo = s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                                if codigo:
+                                    raise OSError(codigo, 'conexão falhou')
+                                break
+                    s.settimeout(max(.001, fim - time.monotonic()))
+                if cancelar is not None and cancelar.is_set():
+                    raise ErroNavegador('busca cancelada')
                 par = ipaddress.ip_address(s.getpeername()[0])
                 if par != ip:
                     raise ErroNavegador('conexão não corresponde ao endereço validado')
@@ -906,9 +945,11 @@ class PoliticaNavegador:
             except (OSError, ValueError, ErroNavegador) as exc:
                 ultimo = exc
                 s.close()
+                if cancelar is not None and cancelar.is_set():
+                    raise ErroNavegador('busca cancelada') from None
         raise ErroNavegador('nenhum endereço público validado respondeu') from ultimo
 
-    def obter_publico(self, url, *, limite=2 * 1024 * 1024, timeout=10):
+    def obter_publico(self, url, *, limite=2 * 1024 * 1024, timeout=10, cancelar=None):
         """GET limitado por IP validado; não envia credenciais nem segue redirects.
 
         Preparação para navegação somente leitura. O retorno é dado externo não
@@ -917,13 +958,18 @@ class PoliticaNavegador:
         import http.client
         import ssl
         if (isinstance(limite, bool) or not isinstance(limite, int) or not 1 <= limite <= 2 * 1024 * 1024
-                or isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 30):
-            raise ErroNavegador('limite ou prazo de busca inválido')
+                or isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 30
+                or (cancelar is not None and not isinstance(cancelar, threading.Event))):
+            raise ErroNavegador('limite, prazo ou cancelamento de busca inválido')
+        if cancelar is not None and cancelar.is_set():
+            raise ErroNavegador('busca cancelada')
         fim = time.monotonic() + timeout
         sock = None
         conn = None
         resposta = None
         vigia = None
+        vigia_cancelamento = None
+        terminou = threading.Event()
 
         def resolver_limitado(*args, **kwargs):
             if not self._dns_slots.acquire(blocking=False):
@@ -941,10 +987,19 @@ class PoliticaNavegador:
             except RuntimeError:
                 self._dns_slots.release()
                 raise ErroNavegador('não foi possível iniciar resolução de domínio') from None
-            try:
-                ok, resultado = fila.get(timeout=max(0, fim - time.monotonic()))
-            except queue.Empty:
-                raise ErroNavegador('resolução de domínio excedeu o prazo') from None
+            while True:
+                if cancelar is not None and cancelar.is_set():
+                    raise ErroNavegador('busca cancelada')
+                restante = fim - time.monotonic()
+                if restante <= 0:
+                    raise ErroNavegador('resolução de domínio excedeu o prazo')
+                try:
+                    ok, resultado = fila.get(timeout=min(.1, restante))
+                    break
+                except queue.Empty:
+                    continue
+            if cancelar is not None and cancelar.is_set():
+                raise ErroNavegador('busca cancelada')
             if not ok:
                 raise ErroNavegador('resolução de domínio falhou')
             return resultado
@@ -959,13 +1014,23 @@ class PoliticaNavegador:
         try:
             # Não há outra resolução depois desta conexão; inclusive o TLS usa
             # o domínio original para SNI e verificação do certificado.
-            sock, destino = self.conectar_publico(url, resolver=resolver_limitado, timeout=timeout)
+            sock, destino = self.conectar_publico(url, resolver=resolver_limitado, timeout=timeout, cancelar=cancelar)
             restante = fim - time.monotonic()
             if restante <= 0:
                 raise ErroNavegador('busca externa excedeu o prazo')
             vigia = threading.Timer(restante, interromper)
             vigia.daemon = True
             vigia.start()
+            if cancelar is not None:
+                def vigiar_cancelamento():
+                    while not terminou.wait(.05):
+                        if cancelar.is_set():
+                            interromper()
+                            return
+                vigia_cancelamento = threading.Thread(target=vigiar_cancelamento, daemon=True)
+                vigia_cancelamento.start()
+            if cancelar is not None and cancelar.is_set():
+                raise ErroNavegador('busca cancelada')
             u = urlsplit(url)
             host, porta = destino['dominio'], destino['porta']
             if u.scheme == 'https':
@@ -1009,6 +1074,8 @@ class PoliticaNavegador:
             if (sum(len(k) + len(v) for k, v in cabecalhos) > 8192 or
                     any(any(ord(c) < 32 or ord(c) == 127 for c in k + v) for k, v in cabecalhos)):
                 raise ErroNavegador('cabeçalhos da resposta externa inválidos')
+            if cancelar is not None and cancelar.is_set():
+                raise ErroNavegador('busca cancelada')
             if time.monotonic() >= fim:
                 raise ErroNavegador('busca externa excedeu o prazo')
             return {'status': resposta.status, 'cabecalhos': cabecalhos, 'corpo': b''.join(partes)}
@@ -1017,8 +1084,11 @@ class PoliticaNavegador:
         except (OSError, ValueError, UnicodeError, http.client.HTTPException):
             raise ErroNavegador('busca externa falhou') from None
         finally:
+            terminou.set()
             if vigia is not None:
                 vigia.cancel()
+            if vigia_cancelamento is not None:
+                vigia_cancelamento.join(timeout=.2)
             if resposta is not None:
                 resposta.close()
             if conn is not None:
@@ -1095,3 +1165,214 @@ class PoliticaNavegador:
             raise ErroNavegador('arquivo excede o limite, não é texto inspecionável ou contém segredo detectado')
         # Retorna bytes para staging privado; não devolve o caminho sujeito a troca após a verificação.
         return dados
+
+
+class NavegadorLeituraExperimental:
+    """Controlador headless somente de leitura, ainda sem rotas nem handoff.
+
+    O processo precisa ser o isolado acima. A web é buscada pelo backend com
+    IP fixado; o navegador recebe somente texto inerte, sem cookies ou scripts.
+    O callback de taint deve persistir a marca antes de liberar qualquer resposta.
+    """
+    MAX_REQUISICOES = 64
+
+    def __init__(self, processo, politica, registrar_taint):
+        if not isinstance(processo, ProcessoNavegadorIsolado) or not isinstance(politica, PoliticaNavegador):
+            raise ErroNavegador('processo isolado e política são obrigatórios')
+        if not callable(registrar_taint):
+            raise ErroNavegador('registro persistente de taint é obrigatório')
+        self.processo, self.politica, self.registrar_taint = processo, politica, registrar_taint
+        self.canal, self.sessao, self._thread = None, None, None
+        self._parar = threading.Event()
+        self._lock = threading.RLock()
+        self._navegacao_lock = threading.Lock()
+        self._requisicoes = 0
+        self._geracao = 0
+        self._geracao_falhou = None
+        self._navegacao_iniciada = False
+        self._pagina_confiavel = False
+        self._pagina_url = None
+        self.erro = None
+
+    def iniciar(self):
+        with self._lock:
+            if self.canal is not None or self._parar.is_set():
+                raise ErroNavegador('controlador já iniciado ou encerrado')
+            try:
+                c = self.processo.iniciar(timeout=20)
+                self.canal = c
+                alvos = c.chamar('Target.getTargets').get('targetInfos', [])
+                paginas = [a for a in alvos if a.get('type') == 'page']
+                if (len(paginas) != 1 or any(a.get('type') in ('worker', 'shared_worker', 'service_worker')
+                                             for a in alvos)):
+                    raise ErroNavegador('alvos existentes não são suportados')
+                sessao = c.chamar('Target.attachToTarget', {'targetId': paginas[0]['targetId'],
+                                                            'flatten': True})['sessionId']
+                self.sessao = sessao
+                c.chamar('Network.enable', sessao=sessao)
+                c.chamar('Network.setCacheDisabled', {'cacheDisabled': True}, sessao=sessao)
+                c.chamar('Network.setBypassServiceWorker', {'bypass': True}, sessao=sessao)
+                c.chamar('Fetch.enable', sessao=sessao)
+                c.chamar('Target.setAutoAttach', {'autoAttach': True, 'waitForDebuggerOnStart': True,
+                                                 'flatten': True}, sessao=sessao)
+                self._thread = threading.Thread(target=self._eventos, daemon=True)
+                self._thread.start()
+            except Exception:
+                self._parar.set()
+                self.canal = None
+                self.processo.fechar()
+                raise ErroNavegador('não foi possível preparar navegador de leitura seguro') from None
+        return self
+
+    def _bloquear(self, request_id):
+        self.canal.chamar('Fetch.failRequest', {'requestId': request_id, 'errorReason': 'BlockedByClient'},
+                          sessao=self.sessao)
+
+    def _atender(self, evento):
+        params = evento.get('params')
+        if (evento.get('sessionId') != self.sessao or not isinstance(params, dict)
+                or not isinstance(params.get('requestId'), str) or not isinstance(params.get('request'), dict)):
+            raise ErroNavegador('evento de requisição inválido')
+        request_id, req = params['requestId'], params['request']
+        with self._lock:
+            self._requisicoes += 1
+            numero, geracao = self._requisicoes, self._geracao
+            iniciada = self._navegacao_iniciada
+        if not iniciada:
+            self._bloquear(request_id)
+            return
+        if numero > self.MAX_REQUISICOES:
+            raise ErroNavegador('limite de requisições excedido')
+        if req.get('method') != 'GET':
+            self._bloquear(request_id)
+            return
+        try:
+            url = req.get('url')
+            self.politica.validar_url(url)
+            if self.politica.leu_arquivo_sensivel_ou_local:
+                raise ErroNavegador('envio após leitura local bloqueado')
+            resposta = self.politica.obter_publico(url, timeout=8, cancelar=self._parar)
+            # A privacidade pode ter mudado enquanto a busca estava em curso.
+            self.politica.validar_url(url)
+            if self.politica.leu_arquivo_sensivel_ou_local or self._parar.is_set():
+                raise ErroNavegador('envio após leitura local bloqueado')
+            corpo = resposta['corpo']
+            if not isinstance(corpo, bytes):
+                raise ErroNavegador('corpo externo inválido')
+            corpo.decode('utf-8')  # conteúdo binário e texto não inspecionável são recusados
+            codigo = resposta['status']
+            destinos = [valor for nome, valor in resposta['cabecalhos'] if nome.lower() == 'location']
+            if len(destinos) > 1:
+                raise ErroNavegador('redirecionamento ambíguo')
+            if destinos and 300 <= codigo < 400:
+                # Antes de o browser poder seguir, validar esquema e domínio;
+                # a conexão seguinte ainda resolve e verifica todos os IPs.
+                self.politica.validar_url(urljoin(url, destinos[0]))
+            if self.registrar_taint() is not True:
+                raise ErroNavegador('não foi possível registrar taint')
+            self.politica.leu_conteudo_web_externo = True
+            headers = [{'name': 'Content-Type', 'value': 'text/plain; charset=utf-8'},
+                       {'name': 'Content-Length', 'value': str(len(corpo))}]
+            if destinos and 300 <= codigo < 400:
+                headers.append({'name': 'Location', 'value': destinos[0]})
+            self.canal.chamar('Fetch.fulfillRequest', {'requestId': request_id,
+                                                       'responseCode': codigo,
+                                                       'responseHeaders': headers,
+                                                       'body': base64.b64encode(corpo).decode('ascii')},
+                              sessao=self.sessao)
+            if params.get('resourceType') == 'Document' and not (300 <= codigo < 400):
+                with self._lock:
+                    if geracao == self._geracao and self._geracao_falhou != geracao:
+                        self._pagina_confiavel = True
+                        self._pagina_url = url
+        except (ErroNavegador, UnicodeError, KeyError, TypeError, ValueError):
+            self._bloquear(request_id)
+
+    def _eventos(self):
+        try:
+            while not self._parar.is_set():
+                evento = self.canal.proximo_evento(timeout=.2)
+                if not evento:
+                    continue
+                metodo = evento.get('method')
+                if metodo == 'Fetch.requestPaused':
+                    self._atender(evento)
+                elif metodo == 'Target.attachedToTarget':
+                    params = evento.get('params') or {}
+                    # Outros alvos ficam pausados; encerrar evita worker, popup ou
+                    # iframe não interceptado enquanto não houver suporte completo.
+                    if params.get('sessionId') != self.sessao:
+                        raise ErroNavegador('alvo adicional não suportado')
+        except Exception:  # noqa: BLE001 — qualquer falha de controle fecha o navegador
+            with self._lock:
+                self.erro = 'O controle seguro do navegador foi interrompido.'
+            self._parar.set()
+            self.processo.fechar()
+
+    def navegar(self, url):
+        self.politica.validar_url(url)
+        if not self._navegacao_lock.acquire(blocking=False):
+            raise ErroNavegador('navegador ocupado')
+        try:
+            with self._lock:
+                if self.canal is None or self._parar.is_set():
+                    raise ErroNavegador('navegador de leitura indisponível')
+                if self.politica.leu_arquivo_sensivel_ou_local:
+                    raise ErroNavegador('navegação externa após leitura local bloqueada')
+                self._requisicoes = 0
+                self._geracao += 1
+                geracao = self._geracao
+                self._navegacao_iniciada = True
+                self._pagina_confiavel = False
+                self._pagina_url = None
+                canal, sessao = self.canal, self.sessao
+            try:
+                resultado = canal.chamar('Page.navigate', {'url': url}, sessao=sessao)
+                if resultado.get('errorText'):
+                    with self._lock:
+                        self._geracao_falhou = geracao
+                        self._navegacao_iniciada = False
+                        self._pagina_confiavel = False
+                return resultado
+            except Exception:
+                with self._lock:
+                    self._geracao_falhou = geracao
+                    self._navegacao_iniciada = False
+                    self._pagina_confiavel = False
+                raise
+        finally:
+            self._navegacao_lock.release()
+
+    def observar(self):
+        with self._lock:
+            if (self.canal is None or self._parar.is_set() or self._navegacao_lock.locked()
+                    or not self._pagina_confiavel or not self.politica.leu_conteudo_web_externo):
+                raise ErroNavegador('nenhuma página externa validada está disponível')
+            canal, sessao, geracao, url = self.canal, self.sessao, self._geracao, self._pagina_url
+            self.politica.validar_url(url)
+            if self.politica.leu_arquivo_sensivel_ou_local:
+                raise ErroNavegador('conteúdo externo bloqueado após leitura local')
+        nos = canal.chamar('Accessibility.getFullAXTree', sessao=sessao).get('nodes', [])
+        def descrever(ident):
+            return canal.chamar('DOM.describeNode', {'backendNodeId': ident}, sessao=sessao).get('node', {})
+        itens = extrair_axtree_compacta(nos, descrever)
+        with self._lock:
+            if (self._parar.is_set() or self._navegacao_lock.locked() or self._geracao != geracao
+                    or not self._pagina_confiavel or self._pagina_url != url):
+                raise ErroNavegador('página mudou durante a observação')
+            self.politica.validar_url(url)
+            if self.politica.leu_arquivo_sensivel_ou_local:
+                raise ErroNavegador('conteúdo externo bloqueado após leitura local')
+        return self.politica.conteudo_nao_confiavel(json.dumps(itens, ensure_ascii=False))
+
+    def fechar(self):
+        self._parar.set()
+        self.processo.fechar()
+        th = self._thread
+        if th is not None and threading.current_thread() is not th:
+            th.join(timeout=1)
+        with self._lock:
+            self.canal, self.sessao = None, None
+            self._navegacao_iniciada = False
+            self._pagina_confiavel = False
+            self._pagina_url = None

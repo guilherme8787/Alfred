@@ -446,7 +446,7 @@ class NavegadorOffline(unittest.TestCase):
         th.start()
         try:
             p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
-            def conexao(url, timeout, resolver):
+            def conexao(url, timeout, resolver, cancelar=None):
                 porta = 443 if url.startswith('https:') else 80
                 return socket.create_connection(srv.server_address, timeout=timeout), {'dominio': 'exemplo.test', 'porta': porta}
             with patch.object(p, 'conectar_publico', side_effect=conexao):
@@ -506,7 +506,7 @@ class NavegadorOffline(unittest.TestCase):
         srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()
         try:
-            def conexao(url, timeout, resolver):
+            def conexao(url, timeout, resolver, cancelar=None):
                 return socket.create_connection(srv.server_address, timeout=timeout), {'dominio': 'exemplo.test', 'porta': 80}
             inicio = time.monotonic()
             with patch.object(p, 'conectar_publico', side_effect=conexao), self.assertRaises(nav.ErroNavegador):
@@ -514,6 +514,82 @@ class NavegadorOffline(unittest.TestCase):
             self.assertLess(time.monotonic() - inicio, .8)
         finally:
             srv.shutdown(); srv.server_close(); th.join(2)
+
+    def test_busca_cancelada_nao_inicia_dns_e_interrompe_dns_em_curso(self):
+        p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        cancelar = threading.Event(); cancelar.set()
+        with patch('alfred_navegador.socket.getaddrinfo') as resolver, self.assertRaises(nav.ErroNavegador):
+            p.obter_publico('http://exemplo.test/', cancelar=cancelar)
+        resolver.assert_not_called()
+        cancelar.clear()
+        entrou, liberar, resultado = threading.Event(), threading.Event(), []
+        def dns(*args, **kwargs):
+            entrou.set(); liberar.wait(2)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 80))]
+        def executar():
+            try:
+                p.obter_publico('http://exemplo.test/', timeout=3, cancelar=cancelar)
+                resultado.append('aceitou')
+            except nav.ErroNavegador:
+                resultado.append('cancelada')
+        try:
+            with patch('alfred_navegador.socket.getaddrinfo', side_effect=dns):
+                th = threading.Thread(target=executar, daemon=True); th.start()
+                self.assertTrue(entrou.wait(1)); cancelar.set(); th.join(1)
+                self.assertFalse(th.is_alive())
+                self.assertEqual(resultado, ['cancelada'])
+        finally:
+            liberar.set()
+
+    def test_cancelamento_interrompe_leitura_de_resposta(self):
+        entrou, liberar, cancelar, resultado = threading.Event(), threading.Event(), threading.Event(), []
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                try:
+                    self.connection.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n')
+                    entrou.set(); liberar.wait(2)
+                except OSError:
+                    pass
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        th_srv = threading.Thread(target=srv.serve_forever, daemon=True); th_srv.start()
+        p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        def conexao(url, timeout, resolver, cancelar=None):
+            return socket.create_connection(srv.server_address, timeout=timeout), {'dominio': 'exemplo.test', 'porta': 80}
+        def executar():
+            try:
+                p.obter_publico('http://exemplo.test/', timeout=3, cancelar=cancelar)
+                resultado.append('aceitou')
+            except nav.ErroNavegador:
+                resultado.append('cancelada')
+        try:
+            with patch.object(p, 'conectar_publico', side_effect=conexao):
+                th = threading.Thread(target=executar, daemon=True); th.start()
+                self.assertTrue(entrou.wait(1)); cancelar.set(); th.join(1)
+                self.assertFalse(th.is_alive())
+                self.assertEqual(resultado, ['cancelada'])
+        finally:
+            liberar.set(); srv.shutdown(); srv.server_close(); th_srv.join(2)
+
+    def test_cancelamento_interrompe_conexao_pendente(self):
+        import errno
+        cancelar, fechados = threading.Event(), []
+        p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        def resolver(*args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 80))]
+        class SocketFake:
+            def __init__(self, *args): pass
+            def setblocking(self, flag): pass
+            def connect_ex(self, destino): return errno.EINPROGRESS
+            def close(self): fechados.append(True)
+        def espera(*args):
+            cancelar.set()
+            return [], [], []
+        with patch('alfred_navegador.select.select', side_effect=espera), \
+             self.assertRaisesRegex(nav.ErroNavegador, 'cancelada'):
+            p.conectar_publico('http://exemplo.test/', resolver=resolver, fabrica=SocketFake,
+                               timeout=2, cancelar=cancelar)
+        self.assertEqual(fechados, [True])
 
     def test_dns_lento_tem_teto_compartilhado_entre_conversas(self):
         liberar = threading.Event()
