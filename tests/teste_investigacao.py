@@ -54,6 +54,17 @@ class ConsultaInvestigativa(BaseConversas):
                 inv.validar_comando(comando, {'arquivo.txt': b'dados'})
         self.assertEqual(inv.validar_comando('cat arquivo.txt', {'arquivo.txt': b'dados'}), ['cat', 'arquivo.txt'])
 
+    def test_citacoes_limitadas_as_linhas_e_saidas_incluidas(self):
+        itens = [{'fonte': {'investigacao': True, 'referencia': 'src/util.py:1'},
+                  'texto': 'Evidência verificada:\n1: primeira\n2: segunda'},
+                 {'fonte': {'investigacao': True, 'referencia': 'saída de cat src/util.py (exit 0)'},
+                  'texto': 'primeira'}]
+        self.assertTrue(inv.conferir_citacoes('Veja src/util.py:1-2', itens))
+        self.assertTrue(inv.conferir_citacoes('Veja saída de cat src/util.py (exit 0)', itens))
+        self.assertFalse(inv.conferir_citacoes('Veja src/util.py:1-3', itens))
+        self.assertFalse(inv.conferir_citacoes('Veja src/util.py:1 e outro.py:1', itens))
+        self.assertFalse(inv.conferir_citacoes('Conclusão sem fonte.', itens))
+
     def test_referencia_inventada_nao_e_exibida_como_resposta(self):
         self.sobe()
         repo = repo_exemplo(self.dados)
