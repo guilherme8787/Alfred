@@ -269,16 +269,120 @@ class _WebSocketLoopback:
         self.sock.close()
 
 
+class _DescritoresCDP:
+    """Propriedade exclusiva dos dois descritores de um pipe CDP."""
+    def __init__(self, leitura, escrita):
+        self.leitura, self.escrita = leitura, escrita
+        self._lock = threading.Lock()
+        self._fechado = False
+
+    def fileno(self):
+        return self.leitura
+
+    def shutdown(self, _modo):
+        self.close()
+
+    def close(self):
+        with self._lock:
+            if self._fechado:
+                return
+            self._fechado = True
+            for fd in (self.leitura, self.escrita):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
+class _PipeCDP:
+    """Transporte CDP por pipes locais já abertos; mensagens JSON terminadas em NUL."""
+    MAX_BYTES = 4 * 1024 * 1024
+
+    def __init__(self, leitura, escrita, timeout=10):
+        if (isinstance(leitura, bool) or isinstance(escrita, bool) or not isinstance(leitura, int)
+                or not isinstance(escrita, int) or leitura < 0 or escrita < 0 or leitura == escrita):
+            raise ErroNavegador('descritores de pipe CDP inválidos')
+        self.sock = _DescritoresCDP(leitura, escrita)
+        self.timeout, self.deadline = timeout, time.monotonic() + timeout
+        self.buffer = bytearray()
+        self._send_lock = threading.Lock()
+        try:
+            os.set_blocking(leitura, False)
+            os.set_blocking(escrita, False)
+        except OSError:
+            self.sock.close()
+            raise ErroNavegador('não foi possível preparar o pipe CDP') from None
+
+    def tem_mensagem(self):
+        return b'\0' in self.buffer
+
+    def enviar(self, texto):
+        dados = texto.encode('utf-8')
+        if len(dados) > self.MAX_BYTES or b'\0' in dados:
+            raise ErroNavegador('mensagem CDP inválida ou grande demais')
+        dados += b'\0'
+        fim = time.monotonic() + self.timeout
+        with self._send_lock:
+            pos = 0
+            while pos < len(dados):
+                restante = fim - time.monotonic()
+                if restante <= 0:
+                    raise ErroNavegador('tempo esgotado enviando CDP')
+                _, pronto, _ = select.select([], [self.sock.escrita], [], restante)
+                if not pronto:
+                    raise ErroNavegador('tempo esgotado enviando CDP')
+                try:
+                    n = os.write(self.sock.escrita, dados[pos:])
+                except BlockingIOError:
+                    continue
+                if n <= 0:
+                    raise ErroNavegador('pipe CDP encerrado')
+                pos += n
+
+    def receber(self, controle=False):
+        del controle  # pipe não tem quadros de controle WebSocket
+        while not self.tem_mensagem():
+            if len(self.buffer) > self.MAX_BYTES:
+                raise ErroNavegador('mensagem CDP grande demais')
+            restante = self.deadline - time.monotonic()
+            if restante <= 0:
+                raise ErroNavegador('tempo esgotado aguardando CDP')
+            pronto, _, _ = select.select([self.sock.leitura], [], [], restante)
+            if not pronto:
+                raise ErroNavegador('tempo esgotado aguardando CDP')
+            try:
+                bloco = os.read(self.sock.leitura, 65536)
+            except BlockingIOError:
+                continue
+            if not bloco:
+                raise ErroNavegador('pipe CDP encerrado')
+            self.buffer.extend(bloco)
+        pos = self.buffer.index(0)
+        if pos > self.MAX_BYTES:
+            raise ErroNavegador('mensagem CDP grande demais')
+        dados = bytes(self.buffer[:pos])
+        del self.buffer[:pos + 1]
+        try:
+            return dados.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ErroNavegador('texto CDP não é UTF-8') from None
+
+    def fechar(self):
+        self.sock.close()
+
+
 class CanalCDP:
     """Multiplexa respostas e eventos locais sem executar nem autorizar ações.
 
     A fila é limitada e o canal falha fechado em caso de excesso ou protocolo
     inválido. O consumidor é responsável por tratar eventos antes de navegar.
     """
-    def __init__(self, url, timeout=10, max_eventos=16):
+    def __init__(self, url=None, timeout=10, max_eventos=16, *, transporte=None):
+        if (url is None) == (transporte is None):
+            raise ErroNavegador('informe exatamente um transporte CDP')
         if isinstance(max_eventos, bool) or not isinstance(max_eventos, int) or not 1 <= max_eventos <= 128:
             raise ErroNavegador('limite de eventos inválido')
-        self.ws = _WebSocketLoopback(url, timeout)
+        self.ws = transporte if transporte is not None else _WebSocketLoopback(url, timeout)
         self.timeout = timeout
         self.eventos = queue.Queue(max_eventos)
         self._lock = threading.Lock()
@@ -318,9 +422,14 @@ class CanalCDP:
                 with self._lock:
                     if self._erro is not None:
                         return
-                pronto, _, _ = select.select([self.ws.sock], [], [], .2)
-                if not pronto:
-                    continue
+                pendente = getattr(self.ws, 'tem_mensagem', lambda: False)()
+                if not pendente:
+                    pronto, _, _ = select.select([self.ws.sock], [], [], .2)
+                    if not pronto:
+                        continue
+                with self._lock:
+                    if self._erro is not None:
+                        return
                 self.ws.deadline = time.monotonic() + self.timeout
                 quadro = self.ws.receber(controle=True)
                 if quadro is None:
@@ -368,7 +477,7 @@ class CanalCDP:
             try:
                 self.ws.enviar(json.dumps(doc, ensure_ascii=False))
                 resposta = fila.get(timeout=self.timeout)
-            except (OSError, queue.Empty):
+            except (OSError, ValueError, queue.Empty, ErroNavegador):
                 self._falhar('tempo esgotado ou conexão CDP encerrada')
                 raise ErroNavegador('tempo esgotado ou conexão CDP encerrada') from None
             if '_erro_canal' in resposta:

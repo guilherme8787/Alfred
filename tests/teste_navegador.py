@@ -151,6 +151,66 @@ class NavegadorOffline(unittest.TestCase):
         th.join(2)
         self.assertEqual(erros, [])
 
+    def test_pipe_cdp_preserva_quadros_agrupados_e_sessao(self):
+        entrada_r, entrada_w = os.pipe()
+        saida_r, saida_w = os.pipe()
+        terminar, erros = threading.Event(), []
+        def servidor():
+            try:
+                dados = bytearray()
+                while not dados.endswith(b'\0'):
+                    bloco = os.read(entrada_r, 4096)
+                    if not bloco:
+                        return
+                    dados.extend(bloco)
+                pedido = json.loads(dados[:-1])
+                eventos = [{'method': 'Fetch.requestPaused', 'params': {'requestId': 'r1'}, 'sessionId': 's1'},
+                           {'method': 'Target.attachedToTarget', 'params': {}, 'sessionId': 's1'}]
+                resposta = {'id': pedido['id'], 'result': {'ok': True}, 'sessionId': 's1'}
+                os.write(saida_w, b''.join(json.dumps(x).encode() + b'\0' for x in [*eventos, resposta]))
+                terminar.wait(2)
+            except Exception as exc:
+                erros.append(exc)
+            finally:
+                os.close(entrada_r); os.close(saida_w)
+        th = threading.Thread(target=servidor, daemon=True); th.start()
+        canal = nav.CanalCDP(transporte=nav._PipeCDP(saida_r, entrada_w, timeout=2), timeout=2)
+        try:
+            self.assertEqual(canal.chamar('Fetch.enable', sessao='s1'), {'ok': True})
+            self.assertEqual(canal.proximo_evento(timeout=1)['method'], 'Fetch.requestPaused')
+            self.assertEqual(canal.proximo_evento(timeout=1)['method'], 'Target.attachedToTarget')
+        finally:
+            canal.fechar(); terminar.set(); th.join(2)
+        self.assertEqual(erros, [])
+
+    def test_pipe_cdp_fecha_em_quadro_grande_e_limita_envio_bloqueado(self):
+        entrada_r, entrada_w = os.pipe()
+        saida_r, saida_w = os.pipe()
+        try:
+            with patch.object(nav._PipeCDP, 'MAX_BYTES', 32):
+                canal = nav.CanalCDP(transporte=nav._PipeCDP(saida_r, entrada_w, timeout=.5), timeout=.5)
+                try:
+                    os.write(saida_w, b'x' * 33)
+                    prazo = time.monotonic() + 2
+                    while canal._erro is None and time.monotonic() < prazo:
+                        time.sleep(.01)
+                    with self.assertRaises(nav.ErroNavegador):
+                        canal.proximo_evento(timeout=0)
+                finally:
+                    canal.fechar()
+        finally:
+            os.close(entrada_r); os.close(saida_w)
+        entrada_r, entrada_w = os.pipe()
+        saida_r, saida_w = os.pipe()
+        pipe = nav._PipeCDP(saida_r, entrada_w, timeout=.1)
+        try:
+            inicio = time.monotonic()
+            with self.assertRaises(nav.ErroNavegador):
+                pipe.enviar('x' * (1024 * 1024))
+            self.assertLess(time.monotonic() - inicio, 1)
+        finally:
+            pipe.fechar(); os.close(entrada_r); os.close(saida_w)
+
     def test_canal_recusa_resposta_de_outra_sessao(self):
         fake = ServidorFake(aguardar_fecho=True, sessao_incorreta=True)
         c = nav.CanalCDP(f'ws://127.0.0.1:{fake.porta}/devtools/page/teste')
