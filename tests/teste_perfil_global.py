@@ -54,6 +54,8 @@ class PerfilGlobal(BaseConversas):
         self.assertEqual(item['fonte']['sha256'], perfil['sha256'])
         self.assertLessEqual(item['tokens'], 1200)
         self.assertEqual(self.pedir('PUT', '/v1/perfil', {'texto': 'x' * 32769})[0], 400)
+        self.assertEqual(self.pedir('PUT', '/v1/perfil', [])[0], 400)
+        self.assertEqual(self.pedir('PUT', '/v1/perfil', {'texto': '\ud800'})[0], 400)
         self.assertEqual(self.pedir('GET', '/v1/perfil')[1], perfil)
         self.claude.queue({"kind": "ok", "text": "Resposta de teste"})
         turno = self.turno(c['id'], 'Explique este assunto.', 'perfil-snapshot-1')

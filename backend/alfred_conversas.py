@@ -778,7 +778,10 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
             if metodo == "GET":
                 return local.perfil_global()
             if metodo == "PUT":
-                return local.salvar_perfil_global(_corpo(h).get("texto"))
+                doc = _corpo(h)
+                if not isinstance(doc, dict):
+                    raise Erro(400, "perfil deve ser um objeto com texto")
+                return local.salvar_perfil_global(doc.get("texto"))
         except (ErroConfig, OSError) as err:
             raise Erro(400, f"perfil indisponível: {err}") from None
     # ---------------- projetos

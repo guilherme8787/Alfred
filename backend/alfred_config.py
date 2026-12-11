@@ -268,7 +268,11 @@ class ConfigLocal:
                 os.close(fd)
 
     def salvar_perfil_global(self, texto):
-        if not isinstance(texto, str) or len(texto.encode("utf-8")) > 32768:
+        try:
+            valido = isinstance(texto, str) and len(texto.encode("utf-8")) <= 32768
+        except UnicodeEncodeError:
+            valido = False
+        if not valido:
             raise ErroConfig("perfil deve ser texto UTF-8 de até 32 KiB")
         from alfred_projetos import limpar
         texto, _ = limpar(texto)
