@@ -27,3 +27,5 @@ Outra prova local iniciou o Chrome por pipe em `bwrap` com raiz temporária, `/u
 A suíte completa da árvore com o canal e o tratamento de ping passou com 365 testes de backend. A política continua preparatória e não está ligada ao agente.
 
 A passagem dos descritores foi repetida com `subprocess.Popen(close_fds=True, pass_fds=...)` e comando de shell fixo, sem interpolar dados, mantendo Chrome em raiz temporária e rede isolada. Ainda é necessário definir e testar o conjunto mínimo de arquivos de runtime, impedir acesso a caminhos sensíveis mesmo sob `/usr`, validar encerramento e suportar o handoff visível sem montar sockets desnecessários. A prova não altera a política de execução do produto.
+
+Em outra prova local, `Fetch.enable` interceptou e bloqueou também uma navegação `file:` para um arquivo de teste no perfil isolado. Isso cobre apenas o cenário reproduzido; a solução completa deve negar esquemas não autorizados e não depender de uma única camada de interceptação.
