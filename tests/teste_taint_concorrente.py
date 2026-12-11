@@ -57,8 +57,16 @@ class TaintConcorrente(BaseConversas):
 
     def test_controle_encerrado_esperando_trava_nao_inicia_rede(self):
         cid, e, politica, processo, evento, controle = self.preparar()
-        with patch.object(politica, 'obter_publico') as buscar:
+        aguardando = threading.Event()
+        atender = controle._atender
+        def sinalizar(evento):
+            aguardando.set()
+            return atender(evento)
+        with patch.object(politica, 'obter_publico') as buscar, patch.object(controle, '_atender', side_effect=sinalizar):
             with e.trava_taint_navegador:
                 processo.canal.eventos.put(evento)
+                self.assertTrue(aguardando.wait(2))
                 controle.fechar()
+            controle._thread.join(2)
+            self.assertFalse(controle._thread.is_alive())
             buscar.assert_not_called()
