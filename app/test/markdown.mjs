@@ -93,7 +93,7 @@ ok(/<a href="https:\/\/exemplo.org\/a\?b=1"[^>]*rel="noreferrer noopener"/.test(
 ok(/<a href="https:\/\/exemplo.org\/auto"/.test(h2) && /<a href="mailto:x@exemplo.org"/.test(h2), "autolink e mailto");
 ok(/data-testid="md-codigo-linguagem">python<\/span>/.test(h2) && /class="language-python"/.test(h2), "bloco de código com a linguagem identificada");
 ok(conta(h2, /data-testid="md-codigo-copiar"/g) === 2, "botão de copiar em cada bloco de código");
-ok(/def soma\(a, b\):\n    return a \+ b/.test(h2), "código preserva quebras e indentação");
+ok(/def soma\(a, b\):\n    return a \+ b/.test(texto(h2)), "código preserva quebras e indentação");
 ok(/>texto<\/span>/.test(h2), "bloco sem linguagem rotulado como texto");
 
 // 3. conteúdo não confiável
@@ -130,7 +130,14 @@ const parcial = ["| a | b |\n|---|", "```python\ndef f(", "**negrito sem fim", "
 let quebrou = null;
 for (const p of parcial) { try { html(p); } catch (e) { quebrou = `${p}: ${e}`; } }
 ok(quebrou === null, "markdown parcial (tabela, código, negrito, tarefa incompletos) renderiza sem erro", quebrou ?? "");
-ok(/<pre><code class="language-python">def f\(<\/code><\/pre>/.test(html("```python\ndef f(")), "bloco de código aberto já aparece como código");
+const blocoAberto = html("```python\ndef f(");
+ok(/<pre><code class="language-python">/.test(blocoAberto) && texto(blocoAberto).includes("def f("), "bloco de código aberto já aparece como código");
+
+const destacado = html("```python\ndef f():\n    return 42 # comentário\n```");
+ok(/md-sintaxe-palavra/.test(destacado) && /md-sintaxe-numero/.test(destacado) && /md-sintaxe-comentario/.test(destacado), "realce local de palavras, números e comentários");
+ok(!/<script>/.test(html("```javascript\nconst x = '<script>';\n```")), "realce mantém código HTML escapado");
+ok(!/md-sintaxe-/.test(html("```desconhecida\ndef teste\n```")), "linguagem desconhecida mantém texto simples");
+ok(!/md-sintaxe-/.test(html("```python\n" + "def x\n".repeat(18000) + "```")), "bloco acima de 100 KiB não é realçado");
 
 fs.rmSync(tmp, { recursive: true, force: true });
 fs.rmSync(pastaSaida, { recursive: true, force: true });

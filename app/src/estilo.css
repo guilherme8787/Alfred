@@ -300,6 +300,10 @@ details summary { cursor: pointer; color: var(--fraco); margin: 6px 0; }
 .md-codigo { margin: 0 0 12px; border: 1px solid var(--borda-forte); border-radius: var(--raio-p); overflow: hidden; background: var(--fundo); }
 .md-codigo-topo { display: flex; justify-content: space-between; align-items: center; padding: 3px 6px 3px 10px; font-size: 12px; border-bottom: 1px solid var(--borda); opacity: .9; }
 .md-codigo pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.5; color: var(--texto); }
+.md-sintaxe-palavra { font-weight: 700; }
+.md-sintaxe-texto { color: var(--fraco); }
+.md-sintaxe-numero { font-weight: 600; text-decoration: underline; text-decoration-color: var(--borda-forte); }
+.md-sintaxe-comentario { color: var(--fraco); font-style: italic; }
 .md-imagem { display: inline-flex; gap: 6px; align-items: center; padding: 2px 8px; border: 1px dashed var(--borda-forte); border-radius: 6px; font-size: .92em; }
 .entrega-md { max-height: 320px; overflow: auto; padding: 8px 10px; border: 1px solid var(--borda); border-radius: var(--raio-p); }
 .copiar-resposta { justify-self: start; opacity: .7; }

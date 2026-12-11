@@ -33,6 +33,37 @@ function textoDe(n: ReactNode): string {
   return "";
 }
 
+// Tokens locais renderizados como nós React: nenhum HTML do modelo é interpretado.
+const PALAVRAS: Record<string, string> = {
+  python: "def|class|return|if|else|elif|for|while|in|import|from|as|try|except|finally|with|yield|async|await|raise|pass|True|False|None|and|or|not",
+  javascript: "const|let|var|function|return|if|else|for|while|import|export|from|class|new|async|await|throw|try|catch|true|false|null|undefined",
+  typescript: "const|let|var|function|return|if|else|for|while|import|export|from|class|new|async|await|throw|try|catch|true|false|null|undefined|type|interface|extends|implements",
+  json: "true|false|null",
+  bash: "if|then|else|elif|fi|for|in|do|done|while|function|case|esac|export|local|return",
+  sql: "select|from|where|join|on|as|insert|into|values|update|set|delete|create|table|and|or|null|order|by|group|limit",
+};
+const ALIASES: Record<string, string> = { py: "python", js: "javascript", jsx: "javascript", ts: "typescript", tsx: "typescript", sh: "bash", shell: "bash" };
+
+function realcar(codigo: string, linguagem?: string): ReactNode {
+  const nome = (linguagem ?? "").toLowerCase();
+  const tipo = ALIASES[nome] ?? nome;
+  if (!PALAVRAS[tipo] || codigo.length > 100 * 1024 || new TextEncoder().encode(codigo).length > 100 * 1024) return codigo;
+  const comentario = tipo === "python" || tipo === "bash" ? "#[^\\n]*" : tipo === "sql" ? "--[^\\n]*" : "//[^\\n]*";
+  const re = new RegExp(`${comentario}|"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|\\b(?:${PALAVRAS[tipo]})\\b|\\b\\d+(?:\\.\\d+)?\\b`, "gi");
+  const partes: ReactNode[] = [];
+  let anterior = 0;
+  for (const m of codigo.matchAll(re)) {
+    const i = m.index;
+    if (i > anterior) partes.push(codigo.slice(anterior, i));
+    const valor = m[0];
+    const classe = /^(#|\/\/|\/\*|--)/.test(valor) ? "comentario" : /^["']/.test(valor) ? "texto" : /^\d/.test(valor) ? "numero" : "palavra";
+    partes.push(<span className={`md-sintaxe-${classe}`} key={i}>{valor}</span>);
+    anterior = i + valor.length;
+  }
+  if (anterior < codigo.length) partes.push(codigo.slice(anterior));
+  return partes;
+}
+
 function BlocoCodigo({ children }: { children?: ReactNode }) {
   const filho: any = Array.isArray(children) ? children[0] : children;
   const classe: string = filho?.props?.className ?? "";
@@ -46,7 +77,7 @@ function BlocoCodigo({ children }: { children?: ReactNode }) {
         <button className="fantasma pequeno" onClick={async () => { await ponte().copiar(codigo); setCopiado(true); setTimeout(() => setCopiado(false), 1500); }}
           data-testid="md-codigo-copiar">{copiado ? "Copiado" : "Copiar"}</button>
       </div>
-      <pre><code className={classe || undefined}>{codigo}</code></pre>
+      <pre><code className={classe || undefined}>{realcar(codigo, linguagem)}</code></pre>
     </div>
   );
 }

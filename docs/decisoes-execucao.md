@@ -320,3 +320,9 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 212 | 8 | O que o teste com a imagem gerada grava na pasta (argumento ou argumento + `.txt` que não existiam antes) é apagado no fim da tarefa, com "Limpeza: apaguei…" no resultado; a imagem gerada (em `<dados>/amostras`, fora da pasta pessoal) também. O que não puder ser apagado aparece em "Ficou:" | brief item 8 |
 | 213 | 9 | Sugestão de recurso (sandbox, skills, supervisora, RAG, projeto) não aparece enquanto o turno mais recente for uma tarefa concluída com sucesso; volta num momento neutro (depois da próxima mensagem). Continua só na conversa em que apareceu primeiro, e dispensar/recusar é permanente | brief item 9 |
 | 214 | provas | Prova 1 no modelo real com o backend do branch em pasta separada (`ALFRED_APP_VERSAO=2.3.4`), harness.json/app.json do operador e CLIs externos falsos; a skill da 2.3.3 foi guardada antes e a nova (reconhecida e testada) ficou instalada | brief provas 1 e 5 |
+
+## Evolução de erros e orçamento — trabalho em andamento
+
+| # | Item | Decisão | Motivo |
+|---|---|---|---|
+| 223 | 04 | Realce de sintaxe local por tokens simples em nós React para Python, JavaScript, TypeScript, JSON, shell e SQL; acima de 100 KiB ou sem linguagem reconhecida o bloco fica em texto simples | não interpretar HTML nem carregar dependências ou conteúdo remoto |
