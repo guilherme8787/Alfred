@@ -789,11 +789,22 @@ class Agente:
 
     def _recuperar_passo(self, conv, t, p, falha, extra):
         """Micro-replano restrito a geração de formato ou análise sem efeitos laterais."""
-        codigos = set(extra.get("codigos") or ())
-        proibidos = {"policy_blocked", "policy_ambiguous", "provider_refusal", "refusal_uncertain",
+        codigos_brutos = extra.get("codigos")
+        if codigos_brutos is None:
+            codigos_brutos = ()
+        if isinstance(codigos_brutos, str):
+            codigos_brutos = (codigos_brutos,)
+        if not isinstance(codigos_brutos, (tuple, list, set)) or not all(isinstance(c, str) for c in codigos_brutos):
+            return None
+        codigos = set(codigos_brutos)
+        proibidos = {"recusa", "policy_blocked", "policy_ambiguous", "provider_refusal", "refusal_uncertain",
                      "budget_exhausted", "cancelled", "privacy_mode", "ia_externa", "fora_da_pasta",
                      "login_necessario", "captcha_detectado"}
-        if codigos & proibidos or extra.get("status") in ("policy_blocked", "awaiting_user_choice"):
+        status = extra.get("status")
+        if status is not None and not isinstance(status, str):
+            return None
+        if (p.get("estado") in RESOLVIDOS or codigos & proibidos or
+                status in proibidos | {"awaiting_user_choice"}):
             return None
         formato_seguro = falha == "formato" and p["tipo"] == "escrever" and p["estado"] != "aprovado"
         temporario = (falha == "modelo" and p["tipo"] == "analisar" and codigos and

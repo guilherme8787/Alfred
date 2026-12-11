@@ -82,3 +82,21 @@ class RecuperacaoLimitada(BaseConversas):
             escrita_aprovada = {**p, "tipo": "escrever", "estado": "aprovado"}
             self.assertIsNone(agente._recuperar_passo(c, t, escrita_aprovada, "formato", {}))
             modelo.assert_not_called()
+
+    def test_recusa_e_passos_resolvidos_nunca_sao_replanejados(self):
+        self.sobe()
+        _, c, _ = self.pedir('POST', '/v1/conversas', {})
+        t, _ = self.ponte.estudio.criar_turno(c['id'], {'command_id': 'recup-estados', 'texto': 'teste'})
+        agente = self.ponte.executor.agente
+        p = {'id': 'nao-usado', 'n': 1, 'tipo': 'escrever', 'papel': 'executor', 'estado': 'pendente',
+             'args': {}, 'descricao': 'teste'}
+        with patch.object(agente, 'chamar_modelo') as modelo:
+            for codigo in ('recusa', 'policy_blocked', 'budget_exhausted', 'login_necessario', 'captcha_detectado'):
+                for codigos in ([codigo], codigo):
+                    self.assertIsNone(agente._recuperar_passo(c, t, p, 'formato', {'codigos': codigos}))
+                self.assertIsNone(agente._recuperar_passo(c, t, p, 'formato', {'status': codigo}))
+            self.assertIsNone(agente._recuperar_passo(c, t, p, 'formato', {'codigos': [42]}))
+            self.assertIsNone(agente._recuperar_passo(c, t, p, 'formato', {'status': ['policy_blocked']}))
+            for estado in alfred_agente.RESOLVIDOS:
+                self.assertIsNone(agente._recuperar_passo(c, t, {**p, 'estado': estado}, 'formato', {}))
+            modelo.assert_not_called()
