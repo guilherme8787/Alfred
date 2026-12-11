@@ -259,6 +259,45 @@ def principal(res):
     return res.errors[-1].code if res.errors else ErrorCode.UNKNOWN
 
 
+def config_recuperacao(cfg):
+    """Somente config local cujo único erro é um modo de validação legado desconhecido.
+
+    Não cria um harness utilizável: o chamador pode apresentar e corrigir a configuração,
+    mas pedidos de modelo continuam indisponíveis até ela ser validada e gravada.
+    """
+    if getattr(cfg, "harness_config", ""):
+        return None
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    estado = getattr(cfg, "harness_estado", "") or os.path.join(base, "alfred", "harness")
+    pasta = getattr(cfg, "config_dir", "") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or
+                                                              os.path.expanduser("~/.config"), "alfred")
+    local = ConfigLocal(pasta, estado)
+    doc = local.harness_doc()
+    if not isinstance(doc, dict) or doc.get("validator_mode") in (None, "none", "json", "python", "bash", "custom"):
+        return None
+    modo = doc.get("validator_mode")
+    if not isinstance(modo, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", modo):
+        return None
+    try:
+        validado = HarnessConfig.from_dict({**doc, "validator_mode": "none"})
+    except HarnessError:
+        return None
+    def redigir(valor):
+        if isinstance(valor, str):
+            return sanitize_text(valor, 65536)
+        if isinstance(valor, list):
+            return [redigir(v) for v in valor]
+        if isinstance(valor, dict):
+            return {k: redigir(v) for k, v in valor.items()}
+        return valor
+    original_seguro = validado.to_dict()
+    seguro = redigir(original_seguro)
+    if seguro != original_seguro:
+        return None  # nunca expor nem sobrescrever um possível segredo durante recuperação
+    seguro["validator_mode"] = modo
+    return local, seguro
+
+
 def http_de(res, extra=None):
     """(status HTTP, corpo, cabeçalhos extras) de um HarnessResult."""
     corpo = present(res)

@@ -118,6 +118,51 @@ class T6Job(BaseHarness):
 
 
 class T7Config(BaseHarness):
+    def test_config_legada_invalida_pode_ser_corrigida_sem_liberar_modelo(self):
+        self.sobe()
+        config = Path(self.tmp.name) / "config" / "harness.json"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(json.dumps({"schema_version": 2, "validator_mode": "schema"}))
+        self.ponte.cfg.harness_config = ""
+        self.ponte._harness = None
+        st, doc, _ = self.pedir("GET", "/v1/config")
+        self.assertEqual(st, 200, doc)
+        self.assertTrue(doc["config_invalida"])
+        self.assertEqual(doc["harness"]["validator_mode"], "schema")
+        self.assertEqual(self.run_(rid="nao-executar")[0], 503)
+        self.assertEqual(self.claude.calls(), [])
+        doc["harness"]["validator_mode"] = "json"
+        self.assertEqual(self.pedir("PUT", "/v1/config", {"harness": doc["harness"]})[0], 200)
+        self.assertEqual(self.pedir("GET", "/v1/config")[1]["harness"]["validator_mode"], "json")
+
+
+    def test_recuperacao_nao_expoe_nem_sobrescreve_segredo(self):
+        self.sobe()
+        config = Path(self.tmp.name) / "config" / "harness.json"
+        config.parent.mkdir(exist_ok=True)
+        original = {"schema_version": 2, "validator_mode": "schema",
+                    "constraints": ["api_key=sk-segredotestesecretoteste"]}
+        config.write_text(json.dumps(original))
+        self.ponte.cfg.harness_config = ""
+        self.ponte._harness = None
+        st, doc, _ = self.pedir("GET", "/v1/config")
+        self.assertEqual(st, 503)
+        self.assertNotIn("sk-segredotestesecretoteste", json.dumps(doc))
+        self.assertEqual(json.loads(config.read_text()), original)
+
+
+    def test_modos_de_validador_aceitos_pela_configuracao(self):
+        self.sobe()
+        for modo in ("none", "json", "python", "bash", "custom"):
+            config = {"schema_version": 2, "validator_mode": modo}
+            if modo == "custom":
+                config["validator_id"] = "registrado"
+            st, doc, _ = self.pedir("PUT", "/v1/config", {"harness": config})
+            self.assertEqual(st, 200, (modo, doc))
+        st, _, _ = self.pedir("PUT", "/v1/config", {"harness": {"schema_version": 2, "validator_mode": "schema"}})
+        self.assertEqual(st, 400)
+
+
     def test_put_invalido_nao_grava_e_modo_reinicia(self):
         self.sobe()
         pasta = Path(self.tmp.name) / "config"

@@ -325,4 +325,5 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 
 | # | Item | Decisão | Motivo |
 |---|---|---|---|
+| 219 | 01 | Seletor acompanha `ValidatorMode`, inclusive `custom` com identificador explícito; valor desconhecido é exibido como inválido | `schema` é nível de validação, não modo de validador |
 | 223 | 04 | Realce de sintaxe local por tokens simples em nós React para Python, JavaScript, TypeScript, JSON, shell e SQL; acima de 100 KiB ou sem linguagem reconhecida o bloco fica em texto simples | não interpretar HTML nem carregar dependências ou conteúdo remoto |

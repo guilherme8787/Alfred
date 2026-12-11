@@ -101,6 +101,7 @@ function Harness() {
   useEffect(() => { if (h) setTexto(JSON.stringify(h, null, 2)); }, [h]);
   if (!h) return null;
   const campos = (() => { try { return JSON.parse(texto); } catch { return null; } })();
+  const validadores = ["none", "json", "python", "bash", "custom"];
   const mudar = (k: string, v: any) => campos && setTexto(JSON.stringify({ ...campos, [k]: v }, null, 2));
   async function gravar() {
     setErro(null);
@@ -116,11 +117,15 @@ function Harness() {
   }
   return (
     <Cartao titulo="Harness (operador)" id="cfg-harness">
+      {config?.config_invalida && <Faixa tipo="aviso">O modo de validação antigo é inválido. Escolha um modo válido e grave; os demais campos serão preservados nesta correção.</Faixa>}
       {campos && (
         <div className="grade3">
           <label>CLI frontier<select value={campos.cli} onChange={(e) => mudar("cli", e.target.value)}><option>claude</option><option>codex</option></select></label>
           <label>Validação<select value={campos.validator_mode} onChange={(e) => mudar("validator_mode", e.target.value)}>
-            {["none", "json", "python", "bash", "schema"].map((m) => <option key={m}>{m}</option>)}</select></label>
+            {!validadores.includes(campos.validator_mode) && <option value={campos.validator_mode} disabled>Valor não reconhecido: {campos.validator_mode}</option>}
+            {validadores.map((m) => <option key={m}>{m}</option>)}</select></label>
+          {campos.validator_mode === "custom" && <label>Identificador do validador<input value={campos.validator_id ?? ""} onChange={(e) => mudar("validator_id", e.target.value || null)} placeholder="validador registrado" /></label>}
+          {!validadores.includes(campos.validator_mode) && <p className="nota">O valor de validação não é reconhecido; escolha uma opção válida antes de gravar.</p>}
           <label>Reparos (max_retries)<input type="number" min={0} value={campos.max_retries} onChange={(e) => mudar("max_retries", Number(e.target.value))} /></label>
           <label>Chamadas por conversa<input type="number" min={1} value={campos.max_calls} onChange={(e) => mudar("max_calls", Number(e.target.value))} /></label>
           <label>Tempo por conversa (s)<input type="number" min={1} value={campos.total_budget_s} onChange={(e) => mudar("total_budget_s", Number(e.target.value))} data-testid="cfg-tempo-conversa" /></label>

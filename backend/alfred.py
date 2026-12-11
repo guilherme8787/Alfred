@@ -2301,7 +2301,39 @@ class Handler(BaseHTTPRequestHandler):
         """Configuração, presets, resultados e (B3) esteiras/diagnóstico/validadores."""
         if not self.harness_liberado():
             return
-        h = self.harness()
+        if rota == "/v1/config":
+            try:
+                h = self.ponte.harness_http()
+            except Exception:  # a configuração inválida deve continuar bloqueando o uso do harness
+                import alfred_harness as ah
+                recuperacao = ah.config_recuperacao(self.cfg)
+                if recuperacao is None:
+                    return self.erro(503, "harness indisponível: confira a configuração", tipo="setup_required")
+                local, harness_doc = recuperacao
+                if metodo == "GET":
+                    return self.responder(200, {"object": "alfred.config", "modo": self.cfg.modo,
+                                                "app": local.app(), "harness": harness_doc,
+                                                "presets": local.presets(), "perfis": local.perfis(),
+                                                "config_invalida": True, "token_configurado": bool(self.cfg.token),
+                                                "chaves_api": {}, "caminhos": {"config": local.pasta, "estado": local.estado}})
+                doc = self.corpo()
+                if doc is None:
+                    return
+                if not isinstance(doc, dict) or set(doc) != {"harness"}:
+                    return self.erro(400, "corrija o harness antes de alterar outras configurações")
+                recebido = doc.get("harness")
+                if not isinstance(recebido, dict):
+                    return self.erro(400, "harness deve ser objeto")
+                original = local.harness_doc()
+                corrigido = {**original, "validator_mode": recebido.get("validator_mode"),
+                             "validator_id": recebido.get("validator_id")}
+                try:
+                    mudou, _ = local.salvar({"harness": corrigido}, ah.HarnessConfig.from_dict)
+                except (ah.ErroConfig, ah.HarnessError) as exc:
+                    return self.erro(400, ah.sanitize_text(str(exc), 300), tipo="invalid_request_error")
+                return self.responder(200, {"object": "alfred.config", "alterados": mudou, "reiniciar": True})
+        else:
+            h = self.harness()
         if h is None:
             return
         import alfred_harness as ah
