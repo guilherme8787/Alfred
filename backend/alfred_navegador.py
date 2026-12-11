@@ -1437,6 +1437,8 @@ class NavegadorLeituraExperimental:
             try:
                 self._sincronizar_taint()
                 c = self.processo.iniciar(timeout=20)
+                if self._parar.is_set():
+                    raise ErroNavegador('inicialização cancelada')
                 self.canal = c
                 alvos = c.chamar('Target.getTargets').get('targetInfos', [])
                 paginas = [a for a in alvos if a.get('type') == 'page']
@@ -1454,6 +1456,8 @@ class NavegadorLeituraExperimental:
                                                  'flatten': True}, sessao=sessao)
                 self._thread = threading.Thread(target=self._eventos, daemon=True)
                 self._thread.start()
+                if self._parar.is_set():
+                    raise ErroNavegador('inicialização cancelada')
             except Exception:
                 self._parar.set()
                 self.canal = None

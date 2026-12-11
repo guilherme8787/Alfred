@@ -59,6 +59,41 @@ class NavegadorControlado(unittest.TestCase):
         return {'method': 'Fetch.requestPaused', 'sessionId': 'sessao',
                 'params': {'requestId': 'r1', 'resourceType': 'Document', 'request': {'url': url, 'method': metodo}}}
 
+    def test_fechar_durante_preparacao_nao_deixa_controlador_aberto(self):
+        iniciou, liberar = threading.Event(), threading.Event()
+        processo = ProcessoFake()
+        original = processo.iniciar
+        def iniciar(timeout=10):
+            iniciou.set()
+            if not liberar.wait(4):
+                raise RuntimeError('teste não liberou inicialização')
+            return original(timeout)
+        processo.iniciar = iniciar
+        politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        controle = nav.NavegadorLeituraExperimental(processo, politica, lambda: True,
+                    lambda: {'local': False, 'web': False}, threading.RLock(), validar_estado=lambda: True)
+        erros = []
+        def abrir():
+            try:
+                controle.iniciar()
+            except nav.ErroNavegador as e:
+                erros.append(e)
+        abertura = threading.Thread(target=abrir)
+        abertura.start()
+        self.assertTrue(iniciou.wait(2))
+        fechamento = threading.Thread(target=controle.fechar)
+        fechamento.start()
+        try:
+            self.assertTrue(processo.fechado.wait(2))
+        finally:
+            liberar.set()
+            abertura.join(5); fechamento.join(5)
+        self.assertFalse(abertura.is_alive())
+        self.assertFalse(fechamento.is_alive())
+        self.assertTrue(erros)
+        self.assertIsNone(controle.canal)
+        self.assertTrue(processo.fechado.is_set())
+
     def test_mudanca_de_modo_aguarda_preparacao_do_navegador(self):
         trava = threading.RLock()
         iniciou, liberar, alterou = threading.Event(), threading.Event(), threading.Event()

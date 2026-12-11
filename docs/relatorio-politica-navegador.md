@@ -98,3 +98,5 @@ Bloquear `bind` ou `listen` individualmente pelo seccomp impediu o Chrome real d
 
 Nas opções da conversa, a pessoa pode conceder e revogar explicitamente a permissão para web externa. O controle não abre o navegador; o modo de privacidade e a lista de domínios continuam sendo verificados antes de eventual acesso.
 A inicialização experimental também segura a trava cooperativa de taint e modo durante a validação e a preparação do processo. Um teste sincronizado verificou que a mudança de modo aguarda a preparação e bloqueia a navegação posterior; Chrome real com broker simulado continuou funcionando.
+
+A preparação também confere cancelamento após iniciar o processo e ao concluir sua configuração. Um teste sincronizado fecha o controlador durante a criação e verifica que a inicialização falha e o processo é fechado, evitando deixar uma sessão ativa por corrida.
