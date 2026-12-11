@@ -10,4 +10,4 @@ As citações de arquivo e linha são conferidas contra as linhas efetivamente i
 
 A suíte integrada anterior identificou conflito com pedido misto de análise e implementação. A classificação foi corrigida para manter esse pedido no fluxo do agente; os cinco testes de recuperação passaram novamente. Uma suíte completa nova ainda é necessária.
 
-Após a correção de precedência, a suíte completa da branch da consulta passou com 343 testes. Na árvore combinada com CDP, `npm run build` e `npm run smoke` passaram sem rede externa, com 17 passos no T10; a suíte completa integrada permanece em execução. A consulta continua parcial até contemplar navegação L1 segura.
+Após a correção de precedência, a suíte completa da branch da consulta passou com 343 testes. Na árvore combinada com CDP, `npm run build` e `npm run smoke` passaram sem rede externa, com 17 passos no T10; a suíte completa integrada passou com 352 testes. A consulta continua parcial até contemplar navegação L1 segura.
