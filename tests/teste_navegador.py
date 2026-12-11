@@ -558,6 +558,79 @@ class NavegadorOffline(unittest.TestCase):
                     nav.PoliticaNavegador.validar_upload(str(arq), [str(raiz)])
             self.assertEqual(nav.PoliticaNavegador.validar_upload(str(ok), [str(raiz)]), b'dados comuns')
 
+    def test_pipes_altos_funcionam_e_limpam_falha_de_duplicacao(self):
+        leitura, escrita = nav._pipe_alto()
+        try:
+            self.assertGreaterEqual(min(leitura, escrita), 10)
+            os.write(escrita, b'x')
+            self.assertEqual(os.read(leitura, 1), b'x')
+        finally:
+            os.close(leitura); os.close(escrita)
+        antes = len(os.listdir('/proc/self/fd'))
+        original = nav._duplicar_fd_alto
+        chamadas = []
+        def duplicar(fd):
+            chamadas.append(fd)
+            if len(chamadas) == 2:
+                raise OSError('falha simulada')
+            return original(fd)
+        with patch.object(nav, '_duplicar_fd_alto', side_effect=duplicar), self.assertRaises(OSError):
+            nav._pipe_alto()
+        self.assertEqual(len(os.listdir('/proc/self/fd')), antes)
+
+    def test_isolamento_sem_bwrap_nao_cria_perfil_nem_instala(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            perfil = Path(tmp) / 'perfil-ainda-ausente'
+            isfile = os.path.isfile
+            def sem_bwrap(caminho):
+                return False if caminho in ('/usr/bin/bwrap', '/bin/bwrap') else isfile(caminho)
+            with patch('alfred_navegador.os.path.isfile', side_effect=sem_bwrap), \
+                 patch('alfred_navegador.subprocess.Popen') as iniciar:
+                with self.assertRaises(nav.ErroNavegador):
+                    nav.ProcessoNavegadorIsolado('/bin/true', str(perfil))
+            self.assertFalse(perfil.exists())
+            iniciar.assert_not_called()
+
+    def test_isolamento_recusa_executavel_e_perfil_inseguros(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            falso = raiz / 'executavel'; falso.write_text('#!/bin/sh\nexit 0\n'); falso.chmod(0o700)
+            with self.assertRaises(nav.ErroNavegador):
+                nav.ProcessoNavegadorIsolado(str(falso), str(raiz / 'perfil'))
+            if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
+                self.skipTest('bubblewrap não está instalado')
+            alvo = raiz / 'alvo'; alvo.mkdir()
+            p = nav.ProcessoNavegadorIsolado('/bin/true', str(raiz / 'perfil'))
+            link = raiz / 'link'; link.symlink_to(alvo, target_is_directory=True)
+            p.perfil = str(link)  # simula troca após a validação inicial
+            with self.assertRaises(nav.ErroNavegador):
+                p.iniciar(timeout=1)
+            self.assertEqual(list(alvo.iterdir()), [])
+            self.assertIsNone(p.processo)
+
+    def test_isolamento_limpa_descritores_quando_preparacao_falha(self):
+        if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
+            self.skipTest('bubblewrap não está instalado')
+        with tempfile.TemporaryDirectory() as tmp:
+            p = nav.ProcessoNavegadorIsolado('/bin/true', str(Path(tmp) / 'perfil'))
+            antes = len(os.listdir('/proc/self/fd'))
+            with patch.object(p, '_argumentos', side_effect=nav.ErroNavegador('falha simulada')):
+                with self.assertRaises(nav.ErroNavegador):
+                    p.iniciar(timeout=1)
+            self.assertEqual(len(os.listdir('/proc/self/fd')), antes)
+            self.assertIsNone(p.processo)
+
+    def test_isolamento_falha_fechado_quando_browser_nao_responde(self):
+        if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
+            self.skipTest('bubblewrap não está instalado')
+        with tempfile.TemporaryDirectory() as tmp:
+            p = nav.ProcessoNavegadorIsolado('/bin/true', str(Path(tmp) / 'perfil'))
+            with self.assertRaises(nav.ErroNavegador):
+                p.iniciar(timeout=1)
+            self.assertIsNone(p.processo)
+            self.assertIsNone(p.canal)
+            p.fechar()  # fechamento idempotente
+
     def test_descoberta_nao_instala_ou_baixa(self):
         with patch('alfred_navegador.shutil.which', return_value=None):
             self.assertIsNone(nav.DescobertaNavegador.descobrir())

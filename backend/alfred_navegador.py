@@ -518,6 +518,191 @@ class CanalCDP:
             self._leitor.join(timeout=1)
 
 
+def _executavel_de_sistema(caminho):
+    """Só aceita executáveis e ancestrais não graváveis por usuários comuns."""
+    import stat
+    if not isinstance(caminho, str) or not os.path.isabs(caminho):
+        raise ErroNavegador('executável de sistema inválido')
+    real = os.path.realpath(caminho)
+    if not os.path.isfile(real) or not os.access(real, os.X_OK):
+        raise ErroNavegador('executável de sistema indisponível')
+    atual = real
+    while True:
+        try:
+            st = os.stat(atual)
+        except OSError:
+            raise ErroNavegador('executável de sistema indisponível') from None
+        if st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            raise ErroNavegador('executável de sistema ou diretório não confiável')
+        pai = os.path.dirname(atual)
+        if pai == atual:
+            return real
+        atual = pai
+
+
+def _duplicar_fd_alto(fd):
+    """Evita colisão com stdin/stdout/stderr e com os descritores CDP 3 e 4."""
+    import fcntl
+    return fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 10)
+
+
+def _pipe_alto():
+    leitura, escrita = os.pipe()
+    leitura_alta = None
+    try:
+        leitura_alta = _duplicar_fd_alto(leitura)
+        escrita_alta = _duplicar_fd_alto(escrita)
+        return leitura_alta, escrita_alta
+    except Exception:
+        if leitura_alta is not None:
+            os.close(leitura_alta)
+        raise
+    finally:
+        os.close(leitura); os.close(escrita)
+
+
+class ProcessoNavegadorIsolado:
+    """Base headless sem rede e sem pasta pessoal, ainda não ligada ao agente.
+
+    Depende de bubblewrap e navegador já instalados. Não há fallback sem
+    isolamento; handoff visual e transporte de web exigem integração posterior.
+    """
+    def __init__(self, executavel, perfil):
+        self.executavel = _executavel_de_sistema(executavel)
+        if (not (self.executavel.startswith('/usr/') or self.executavel.startswith('/opt/'))
+                or self.executavel.startswith('/usr/local/')):
+            raise ErroNavegador('navegador fora de uma instalação de sistema suportada')
+        candidatos = ('/usr/bin/bwrap', '/bin/bwrap')
+        self.bwrap = next((os.path.realpath(x) for x in candidatos if os.path.isfile(x)), None)
+        if not self.bwrap:
+            raise ErroNavegador('isolamento de navegador indisponível')
+        self.bwrap = _executavel_de_sistema(self.bwrap)
+        self.shell = _executavel_de_sistema('/bin/bash')
+        # Reutiliza a validação de caminho e as permissões privadas do perfil.
+        self.perfil = ProcessoNavegador(self.executavel, perfil).perfil
+        self.processo, self.canal = None, None
+        self._lock = threading.RLock()
+
+    def _argumentos(self, perfil_fd):
+        args = [self.bwrap, '--unshare-net', '--unshare-pid', '--die-with-parent', '--cap-drop', 'ALL',
+                '--tmpfs', '/', '--dir', '/usr', '--ro-bind', '/usr', '/usr']
+        if os.path.isdir('/usr/local'):
+            args += ['--tmpfs', '/usr/local']
+        for nome in ('bin', 'lib', 'lib64'):
+            origem = '/' + nome
+            if os.path.islink(origem):
+                alvo = os.readlink(origem)
+                if alvo != 'usr/' + nome:
+                    raise ErroNavegador('layout de runtime não suportado')
+                args += ['--symlink', alvo, origem]
+            elif os.path.isdir(origem):
+                args += ['--ro-bind', origem, origem]
+        if self.executavel.startswith('/opt/'):
+            pasta = os.path.dirname(self.executavel)
+            partes = pasta.strip('/').split('/')
+            if len(partes) < 3:
+                raise ErroNavegador('pasta de navegador não suficientemente restrita')
+            for i in range(1, len(partes)):
+                args += ['--dir', '/' + '/'.join(partes[:i])]
+            args += ['--ro-bind', pasta, pasta]
+        args += ['--dir', '/etc']
+        for arquivo in ('/etc/ld.so.cache', '/etc/fonts'):
+            if os.path.exists(arquivo):
+                args += ['--ro-bind', arquivo, arquivo]
+        args += ['--proc', '/proc', '--dev', '/dev', '--dir', '/tmp', '--dir', '/tmp/perfil',
+                 '--bind', '/proc/self/fd/' + str(perfil_fd), '/tmp/perfil', '--setenv', 'HOME', '/tmp/perfil',
+                 '--setenv', 'XDG_CONFIG_HOME', '/tmp/perfil', '--setenv', 'XDG_CACHE_HOME', '/tmp/perfil',
+                 self.executavel, '--headless=new', '--disable-extensions', '--disable-background-networking',
+                 '--disable-component-update', '--disable-sync', '--no-first-run', '--no-default-browser-check',
+                 '--user-data-dir=/tmp/perfil', '--remote-debugging-pipe', 'about:blank']
+        return args
+
+    def iniciar(self, timeout=10):
+        with self._lock:
+            return self._iniciar(timeout)
+
+    def _iniciar(self, timeout):
+        if self.processo is not None:
+            raise ErroNavegador('navegador isolado já iniciado')
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 30:
+            raise ErroNavegador('prazo de inicialização inválido')
+        try:
+            ler, enviar = _pipe_alto()
+            try:
+                receber, escrever = _pipe_alto()
+            except OSError:
+                os.close(ler); os.close(enviar)
+                raise
+            perfil_fd = None
+            try:
+                perfil_original = os.open(self.perfil, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    perfil_fd = _duplicar_fd_alto(perfil_original)
+                finally:
+                    os.close(perfil_original)
+                if os.path.realpath('/proc/self/fd/' + str(perfil_fd)) != self.perfil:
+                    raise OSError('perfil mudou durante abertura')
+                args = self._argumentos(perfil_fd)
+            except Exception:
+                for fd in (ler, enviar, receber, escrever):
+                    os.close(fd)
+                if perfil_fd is not None:
+                    os.close(perfil_fd)
+                raise
+        except OSError:
+            raise ErroNavegador('não foi possível abrir o perfil isolado') from None
+        # O texto do shell é fixo; caminhos e descritores entram somente como
+        # argumentos posicionais. close_fds impede herdar outros descritores.
+        shell = 'exec 3<&"$1" 4>&"$2"; shift 2; exec "$@"'
+        try:
+            self.processo = subprocess.Popen([self.shell, '-c', shell, 'alfred', str(ler), str(escrever), *args],
+                                             pass_fds=(ler, escrever, perfil_fd), close_fds=True, start_new_session=True,
+                                             env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL)
+        except (OSError, ValueError):
+            for fd in (ler, enviar, receber, escrever, perfil_fd):
+                os.close(fd)
+            raise ErroNavegador('não foi possível iniciar o navegador isolado') from None
+        os.close(ler); os.close(escrever); os.close(perfil_fd)
+        transporte = None
+        try:
+            transporte = _PipeCDP(receber, enviar, timeout=timeout)
+            self.canal = CanalCDP(transporte=transporte, timeout=timeout, max_eventos=64)
+            self.canal.chamar('Browser.getVersion')
+            return self.canal
+        except Exception:
+            if self.canal is None and transporte is not None:
+                transporte.fechar()
+            self.fechar()
+            raise ErroNavegador('navegador isolado não respondeu') from None
+
+    def fechar(self):
+        with self._lock:
+            self._fechar()
+
+    def _fechar(self):
+        if self.canal is not None:
+            self.canal.fechar()
+            self.canal = None
+        p, self.processo = self.processo, None
+        if p is None:
+            return
+        if p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        try:
+            p.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+
+
 class ClienteCDP:
     def __init__(self, url, timeout=10):
         self.ws = _WebSocketLoopback(url, timeout)
