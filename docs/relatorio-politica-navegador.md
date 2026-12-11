@@ -100,3 +100,5 @@ Nas opções da conversa, a pessoa pode conceder e revogar explicitamente a perm
 A inicialização experimental também segura a trava cooperativa de taint e modo durante a validação e a preparação do processo. Um teste sincronizado verificou que a mudança de modo aguarda a preparação e bloqueia a navegação posterior; Chrome real com broker simulado continuou funcionando.
 
 A preparação também confere cancelamento após iniciar o processo e ao concluir sua configuração. Um teste sincronizado fecha o controlador durante a criação e verifica que a inicialização falha e o processo é fechado, evitando deixar uma sessão ativa por corrida.
+
+O cancelamento durante a criação também foi reproduzido com Chrome real: o fechamento concorrente terminou, a abertura retornou erro e nenhum processo ou canal permaneceu ativo no controlador.
