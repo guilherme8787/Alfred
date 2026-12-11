@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from teste_conversas import BaseConversas
+import alfred
 import alfred_navegador as nav
 import alfred_projetos as ap
 
@@ -169,6 +170,55 @@ finally:
         with open(arquivo) as f:
             self.assertEqual(f.read(), 'dado')
         self.assertTrue(self.e.apagar_conversa(cid))
+
+    def test_reinicio_remove_quarentena_apos_commit_e_falha_de_limpeza(self):
+        cid = self.conversa()
+        controle = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        identidade = self.e.identidade_navegador(cid)
+        with open(os.path.join(controle.processo.perfil, 'dado'), 'w') as f:
+            f.write('teste')
+        with patch.object(self.perfis, 'concluir_exclusao', side_effect=nav.ErroNavegador('falha simulada')):
+            self.assertTrue(self.e.apagar_conversa(cid))
+        self.assertEqual(self.e.exclusoes_perfil_pendentes(), [{'cid': cid, 'identidade': identidade}])
+        etapa = os.path.join(self.dados, 'navegador', '.' + self.perfis._nome(cid, identidade) + '.apagando')
+        self.assertTrue(os.path.isdir(etapa))
+        memoria = alfred.Memoria(self.db)
+        self.addCleanup(memoria.fechar)
+        reiniciado = ap.Estudio(memoria)
+        nav.GerenciadorPerfisNavegador(reiniciado, nav.PerfisNavegador(str(self.dados)))
+        self.assertFalse(os.path.exists(etapa))
+        self.assertEqual(reiniciado.exclusoes_perfil_pendentes(), [])
+
+    def test_reinicio_restaura_quarentena_se_conversa_ainda_existe(self):
+        cid = self.conversa()
+        controle = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        identidade = self.e.identidade_navegador(cid)
+        arquivo = os.path.join(controle.processo.perfil, 'dado')
+        with open(arquivo, 'w') as f:
+            f.write('preservado')
+        self.g._fechar_sessao_experimental(cid)
+        self.e.registrar_exclusao_perfil(cid, identidade)
+        self.perfis.preparar_exclusao(cid, identidade)
+        memoria = alfred.Memoria(self.db)
+        self.addCleanup(memoria.fechar)
+        reiniciado = ap.Estudio(memoria)
+        nav.GerenciadorPerfisNavegador(reiniciado, nav.PerfisNavegador(str(self.dados)))
+        with open(arquivo) as f:
+            self.assertEqual(f.read(), 'preservado')
+        self.assertEqual(reiniciado.exclusoes_perfil_pendentes(), [])
+
+    def test_registro_pendente_corrompido_nao_remove_arquivos(self):
+        cid = self.conversa()
+        controle = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        self.g._fechar_sessao_experimental(cid)
+        identidade = 'f' * 32
+        self.e.definir_pref('perfil_exclusao:' + identidade, {'cid': '../outro', 'identidade': identidade})
+        memoria = alfred.Memoria(self.db)
+        self.addCleanup(memoria.fechar)
+        reiniciado = ap.Estudio(memoria)
+        with self.assertRaises(ap.Erro):
+            nav.GerenciadorPerfisNavegador(reiniciado, nav.PerfisNavegador(str(self.dados)))
+        self.assertTrue(os.path.isdir(controle.processo.perfil))
 
     def test_exclusao_de_projeto_remove_perfis_das_conversas(self):
         _, projeto, _ = self.pedir('POST', '/v1/projetos', {'nome': 'Projeto'})

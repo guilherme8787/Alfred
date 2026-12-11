@@ -1603,6 +1603,20 @@ class PerfisNavegador:
         finally:
             os.close(base)
 
+    def existe(self, cid, identidade):
+        nome = self._nome(cid, identidade)
+        base = self._abrir_base(False)
+        if base is None:
+            return False
+        try:
+            try:
+                os.stat(nome, dir_fd=base, follow_symlinks=False)
+                return True
+            except FileNotFoundError:
+                return False
+        finally:
+            os.close(base)
+
     def restaurar_pendente(self, cid, identidade):
         return self._renomear_etapa(cid, identidade, True)
 
@@ -1671,6 +1685,7 @@ class GerenciadorPerfisNavegador:
         self.estudio, self.perfis = estudio, perfis
         self._lock = threading.RLock()
         self._sessoes, self._travas, self._excluindo, self._etapas = {}, {}, set(), set()
+        self.recuperar_exclusoes_pendentes()
         estudio.ao_apagar_conversa = self._preparar_exclusao
         estudio.ao_finalizar_apagar_conversa = self._finalizar_exclusao
 
@@ -1750,9 +1765,32 @@ class GerenciadorPerfisNavegador:
                 if controle.processo.processo is not None:
                     raise ErroNavegador('processo ainda ativo')
                 del self._sessoes[chave]
+            self.estudio.registrar_exclusao_perfil(cid, identidade)
+            self._etapas.add(chave)
             self.perfis.restaurar_pendente(cid, identidade)
-            if self.perfis.preparar_exclusao(cid, identidade):
-                self._etapas.add(chave)
+            self.perfis.preparar_exclusao(cid, identidade)
+
+    def recuperar_exclusoes_pendentes(self):
+        """Recupera exclusivamente perfis marcados por exclusões já iniciadas."""
+        with self.estudio.trava_taint_navegador, self._lock:
+            for item in self.estudio.exclusoes_perfil_pendentes():
+                cid, identidade = item['cid'], item['identidade']
+                chave = (cid, identidade)
+                if chave in self._sessoes or chave in self._travas:
+                    raise ErroNavegador('perfil pendente ainda está em uso')
+                fd = self.perfis.travar(cid, identidade)
+                try:
+                    if self.estudio.perfil_pertence_a_conversa(cid, identidade):
+                        self.perfis.restaurar_pendente(cid, identidade)
+                    else:
+                        removeu = self.perfis.concluir_exclusao(cid, identidade)
+                        if not removeu and self.perfis.existe(cid, identidade):
+                            raise ErroNavegador('perfil pendente sem quarentena; preservado')
+                    self.estudio.remover_exclusao_perfil(identidade)
+                    if not self.estudio.perfil_pertence_a_conversa(cid, identidade):
+                        self.perfis.remover_trava(cid, identidade, fd)
+                finally:
+                    os.close(fd)
 
     def _finalizar_exclusao(self, cid, apagada):
         # Mantém a reserva se o processo não foi comprovadamente encerrado.
@@ -1765,11 +1803,12 @@ class GerenciadorPerfisNavegador:
                                 self.perfis.concluir_exclusao(*chave)
                             else:
                                 self.perfis.restaurar_pendente(*chave)
+                            self.estudio.remover_exclusao_perfil(chave[1])
                             self._etapas.discard(chave)
                         if apagada:
                             self.perfis.remover_trava(*chave, self._travas[chave])
-                    except ErroNavegador:
-                        pass  # quarentena é preservada para recuperação
+                    except Exception:
+                        pass  # registro e quarentena ficam para recuperação
                     finally:
                         try:
                             self._soltar(chave)

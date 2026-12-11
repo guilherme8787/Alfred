@@ -1170,6 +1170,48 @@ class Estudio:
                 raise Erro(409, 'identidade de navegador inválida', 'conflict')
             return identidade
 
+    def registrar_exclusao_perfil(self, cid, identidade):
+        """Registra somente escopo e identidade, antes da quarentena no disco."""
+        with self.lock:
+            self._conversa(cid)
+            self._verificar_identidade_navegador(cid, identidade)
+            self.db.execute('INSERT OR REPLACE INTO preferencias VALUES (?,?,?)',
+                            ('perfil_exclusao:' + identidade, _j({'cid': cid, 'identidade': identidade}), time.time()))
+
+    def exclusoes_perfil_pendentes(self):
+        with self.lock:
+            linhas = self.db.execute("SELECT chave, valor FROM preferencias WHERE chave LIKE 'perfil_exclusao:%'").fetchall()
+            saida = []
+            for linha in linhas:
+                valor = _l(linha['valor'], None)
+                if (not isinstance(valor, dict) or set(valor) != {'cid', 'identidade'}
+                        or not isinstance(valor['cid'], str) or not RE_ID.fullmatch(valor['cid'])
+                        or not isinstance(valor['identidade'], str)
+                        or not re.fullmatch(r'[0-9a-f]{32}', valor['identidade'])
+                        or linha['chave'] != 'perfil_exclusao:' + valor['identidade']):
+                    raise Erro(409, 'registro de exclusão de perfil inválido', 'conflict')
+                saida.append(valor)
+            return saida
+
+    def perfil_pertence_a_conversa(self, cid, identidade):
+        with self.lock:
+            if self.db.execute('SELECT 1 FROM conversas WHERE id=?', (cid,)).fetchone() is None:
+                return False
+            linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?',
+                                    ('identidade_navegador:' + cid,)).fetchone()
+            if linha is None:
+                return False
+            atual = _l(linha[0], None)
+            if not isinstance(atual, str) or not re.fullmatch(r'[0-9a-f]{32}', atual):
+                raise Erro(409, 'identidade de navegador inválida', 'conflict')
+            return atual == identidade
+
+    def remover_exclusao_perfil(self, identidade):
+        if not isinstance(identidade, str) or not re.fullmatch(r'[0-9a-f]{32}', identidade):
+            raise Erro(400, 'identidade de perfil inválida')
+        with self.lock:
+            self.db.execute('DELETE FROM preferencias WHERE chave=?', ('perfil_exclusao:' + identidade,))
+
     def _verificar_identidade_navegador(self, cid, identidade):
         # Chamado sob self.lock. Uma identidade ausente só é permitida para
         # marcações locais sem uma sessão de navegador associada.
