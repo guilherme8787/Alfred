@@ -89,3 +89,5 @@ O processo isolado experimental recebe filtro seccomp obrigatório em x86-64 e A
 Enquanto não houver identificação confiável de prefixos NAT64 específicos de cada rede, o broker experimental só abre conexões IPv4 globais validadas; respostas DNS com IPv6 interno conhecido continuam recusadas integralmente. Se houver IPv4 e IPv6 globais, usa apenas o IPv4. Sites ou redes exclusivamente IPv6 ficam indisponíveis nessa etapa, com falha fechada. A análise de NAT64 continua como defesa adicional, não como autorização para conectar IPv6.
 
 Foram adicionadas duas rotas de configuração para substituir explicitamente as listas de domínios da conversa e do projeto, com validação, isolamento e allowlist IPC sem query. Elas somente alteram listas: não iniciam navegador nem habilitam navegação, e não substituem as rotas, avisos, interface e handoff ainda pendentes.
+
+A consulta de estado da conversa informa `indisponivel` e os domínios autorizados, sem URL visitada ou inicialização de processo. A resposta terá de ser integrada ao gerenciador de sessões antes de representar estados reais de navegador ou handoff.

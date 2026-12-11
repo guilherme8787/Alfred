@@ -350,3 +350,4 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 237 | 11 | A autorrecuperação recusa passos em estados resolvidos, códigos explícitos de recusa e bloqueio, e metadados malformados; código textual único é normalizado | impedir que uma recusa ou estado concluído seja replanejado como falha de formato |
 | 238 | 17 | A configuração de domínios substitui listas explícitas por conversa ou projeto; as rotas são restritas por método e caminho, sem query no IPC | preparar autorização sem abrir navegador ou liberar rede |
 | 239 | 0 | O job de empacotamento deixa de ignorar falhas em push no main e tags | refletir no CI a exigência de pacote e T11 efetivamente verdes |
+| 240 | 17 | A consulta de estado do navegador retorna indisponível e domínios autorizados enquanto o controlador não está integrado | oferecer leitura fiel da configuração sem prometer navegação nem abrir processos |

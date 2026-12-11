@@ -72,3 +72,16 @@ class DominiosNavegador(BaseConversas):
         status, _, _ = self.pedir('POST', '/v1/conversas/inexistente/navegador/dominio', {'dominios': []})
         self.assertEqual(status, 404)
         self.assertEqual(self.ponte.estudio.dominios_navegador_autorizados(c['id']), ['exemplo.test', 'outro.test'])
+
+    def test_estado_indisponivel_informa_dominios_sem_abrir_navegador(self):
+        self.sobe()
+        _, c, _ = self.pedir('POST', '/v1/conversas', {})
+        e = self.ponte.estudio
+        e.definir_dominios_navegador(c['id'], ['exemplo.test'])
+        status, corpo, _ = self.pedir('GET', f"/v1/conversas/{c['id']}/navegador")
+        self.assertEqual(status, 200)
+        self.assertEqual(corpo, {'conversa_id': c['id'], 'estado': 'indisponivel',
+                                 'dominios_autorizados': ['exemplo.test']})
+        self.assertIsNone(e.ao_apagar_conversa)
+        status, _, _ = self.pedir('GET', '/v1/conversas/inexistente/navegador')
+        self.assertEqual(status, 404)
