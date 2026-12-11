@@ -93,3 +93,5 @@ Foram adicionadas duas rotas de configuração para substituir explicitamente as
 A consulta de estado da conversa informa `indisponivel` e os domínios autorizados, sem URL visitada ou inicialização de processo. A resposta terá de ser integrada ao gerenciador de sessões antes de representar estados reais de navegador ou handoff.
 
 Projeto e opções da conversa oferecem configuração separada de domínios, indicando os herdados do projeto e que o navegador ainda está indisponível. As telas não abrem sessões nem implementam o handoff; esses fluxos seguem pendentes.
+
+Uma tentativa de bloquear também `bind` e `listen` pelo seccomp impediu o Chrome real de iniciar. Esses syscalls permanecem permitidos na base experimental; `connect`, `accept` e `accept4` continuam bloqueados, e o IPC interno usa `socketpair`. A criação de um socket não equivale a uma conexão autorizada, mas essa concessão permanece na auditoria de isolamento e não encerra a matriz de segurança.
