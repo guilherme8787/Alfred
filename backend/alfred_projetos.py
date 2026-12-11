@@ -400,6 +400,8 @@ class Estudio:
         self.backup_migracao = None
         self.perfil_global = None
         self.ao_concluir_turno = None
+        self.ao_apagar_conversa = None
+        self._exclusao_lock = threading.RLock()
         self.ao_ajuste = None  # ligado ao barramento pelo montador (evento "ajuste" só com ids)
         self._indexando = {}
         self._idx_lock = threading.Lock()
@@ -1152,6 +1154,19 @@ class Estudio:
                 raise Erro(409, 'identidade de navegador inválida', 'conflict')
             return identidade
 
+    def identidade_navegador_existente(self, cid):
+        """Consulta a identidade sem criar perfil ou preferência na exclusão."""
+        with self.lock:
+            self._conversa(cid)
+            linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?',
+                                    ('identidade_navegador:' + cid,)).fetchone()
+            if linha is None:
+                return None
+            identidade = _l(linha[0], None)
+            if not isinstance(identidade, str) or not re.fullmatch(r'[0-9a-f]{32}', identidade):
+                raise Erro(409, 'identidade de navegador inválida', 'conflict')
+            return identidade
+
     def _verificar_identidade_navegador(self, cid, identidade):
         # Chamado sob self.lock. Uma identidade ausente só é permitida para
         # marcações locais sem uma sessão de navegador associada.
@@ -1377,7 +1392,21 @@ class Estudio:
                 (cid,))]
 
     def apagar_conversa(self, cid):
-        """Apaga a conversa e tudo dela (turnos, snapshots, memória da conversa, artefatos, busca)."""
+        """Encerra recursos externos antes de apagar os dados da conversa."""
+        with self._exclusao_lock:
+            with self.lock:
+                existe = self.db.execute("SELECT 1 FROM conversas WHERE id=?", (cid,)).fetchone()
+            if existe is None:
+                return False
+            if self.ao_apagar_conversa is not None:
+                try:
+                    self.ao_apagar_conversa(cid)
+                except Exception:
+                    raise Erro(409, "não foi possível encerrar o navegador e apagar o perfil", "conflict") from None
+            return self._apagar_conversa(cid)
+
+    def _apagar_conversa(self, cid):
+        """Apaga turnos, snapshots, memória, artefatos e busca em transação."""
         with self.lock:
             c = self.db.execute("SELECT * FROM conversas WHERE id=?", (cid,)).fetchone()
             if c is None:

@@ -700,7 +700,7 @@ class ProcessoNavegadorIsolado:
         if self.canal is not None:
             self.canal.fechar()
             self.canal = None
-        p, self.processo = self.processo, None
+        p = self.processo
         if p is None:
             return
         if p.poll() is None:
@@ -1524,3 +1524,60 @@ class PerfisNavegador:
             raise ErroNavegador('não foi possível excluir perfil seguro') from None
         finally:
             os.close(base_fd)
+
+
+class GerenciadorPerfisNavegador:
+    """Gestão interna experimental; não expõe navegador ao agente nem à interface."""
+    def __init__(self, estudio, perfis):
+        if not isinstance(perfis, PerfisNavegador) or estudio.ao_apagar_conversa is not None:
+            raise ErroNavegador('gestão de perfis indisponível')
+        self.estudio, self.perfis = estudio, perfis
+        self._lock = threading.RLock()
+        self._sessoes, self._excluindo = {}, set()
+        estudio.ao_apagar_conversa = self._preparar_exclusao
+
+    def _criar_sessao_experimental(self, cid, executavel, politica):
+        # A criação e o registro são atômicos em relação à exclusão.
+        with self._lock:
+            identidade = self.estudio.identidade_navegador(cid)
+            chave = (cid, identidade)
+            if chave in self._excluindo or chave in self._sessoes:
+                raise ErroNavegador('sessão indisponível ou em exclusão')
+            caminho = self.perfis.criar(cid, identidade)
+            processo = ProcessoNavegadorIsolado(executavel, caminho)
+            controle = NavegadorLeituraExperimental(
+                processo, politica,
+                lambda: self.estudio.marcar_taint_navegador(cid, 'web', identidade),
+                lambda: self.estudio.taint_navegador(cid, identidade))
+            # Registrar antes de iniciar permite recuperar falhas de encerramento.
+            self._sessoes[chave] = controle
+            try:
+                controle.iniciar()
+            except Exception:
+                self._excluindo.add(chave)
+                try:
+                    controle.fechar()
+                    if processo.processo is not None:
+                        raise ErroNavegador('processo ainda ativo')
+                    self.perfis.excluir(cid, identidade)
+                    del self._sessoes[chave]
+                    self._excluindo.discard(chave)
+                except Exception:
+                    pass  # conservar sessão e perfil para tentativa posterior
+                raise
+            return controle
+
+    def _preparar_exclusao(self, cid):
+        with self._lock:
+            identidade = self.estudio.identidade_navegador_existente(cid)
+            if identidade is None:
+                return
+            chave = (cid, identidade)
+            self._excluindo.add(chave)
+            controle = self._sessoes.get(chave)
+            if controle is not None:
+                controle.fechar()
+                if controle.processo.processo is not None:
+                    raise ErroNavegador('processo ainda ativo')
+                del self._sessoes[chave]
+            self.perfis.excluir(cid, identidade)

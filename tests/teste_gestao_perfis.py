@@ -1,0 +1,119 @@
+import os
+import threading
+import unittest
+from unittest.mock import patch
+
+from teste_conversas import BaseConversas
+import alfred_navegador as nav
+import alfred_projetos as ap
+
+
+class ProcessoFake:
+    def __init__(self, executavel, perfil):
+        self.processo = None
+        self.perfil = perfil
+
+
+class ControleFake:
+    iniciou = None
+    continuar = None
+    falhar_ao_fechar = False
+
+    def __init__(self, processo, politica, registrar, consultar):
+        self.processo = processo
+        self.fechou = False
+
+    def iniciar(self):
+        self.processo.processo = object()
+        if self.iniciou is not None:
+            self.iniciou.set()
+            if not self.continuar.wait(5):
+                raise RuntimeError('teste expirou')
+        return self
+
+    def fechar(self):
+        if self.falhar_ao_fechar:
+            raise RuntimeError('processo não encerrou')
+        self.fechou = True
+        self.processo.processo = None
+
+
+class GestaoPerfis(BaseConversas):
+    def setUp(self):
+        super().setUp()
+        ControleFake.iniciou = ControleFake.continuar = None
+        ControleFake.falhar_ao_fechar = False
+        self.sobe()
+        self.pedir('POST', '/v1/conversas', {})  # inicializa o estudo sob demanda
+        self.e = self.ponte.estudio
+        self.perfis = nav.PerfisNavegador(str(self.dados))
+        self.g = nav.GerenciadorPerfisNavegador(self.e, self.perfis)
+        self.patch_processo = patch.object(nav, 'ProcessoNavegadorIsolado', ProcessoFake)
+        self.patch_controle = patch.object(nav, 'NavegadorLeituraExperimental', ControleFake)
+        self.patch_processo.start(); self.patch_controle.start()
+        self.addCleanup(self.patch_processo.stop); self.addCleanup(self.patch_controle.stop)
+
+    def conversa(self):
+        return self.pedir('POST', '/v1/conversas', {})[1]['id']
+
+    def test_exclusao_fecha_antes_de_apagar_so_o_proprio_perfil(self):
+        c1, c2 = self.conversa(), self.conversa()
+        a = self.g._criar_sessao_experimental(c1, 'chrome', None)
+        b = self.g._criar_sessao_experimental(c2, 'chrome', None)
+        self.assertTrue(self.e.apagar_conversa(c1))
+        self.assertTrue(a.fechou)
+        self.assertFalse(os.path.exists(a.processo.perfil))
+        self.assertFalse(b.fechou)
+        self.assertTrue(os.path.isdir(b.processo.perfil))
+        self.e.apagar_conversa(c2)
+
+    def test_falha_preserva_conversa_e_perfil_ate_nova_tentativa(self):
+        cid = self.conversa()
+        c = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        c.falhar_ao_fechar = True
+        with self.assertRaises(ap.Erro):
+            self.e.apagar_conversa(cid)
+        self.assertTrue(os.path.isdir(c.processo.perfil))
+        self.assertIsNotNone(self.e.identidade_navegador_existente(cid))
+        with self.assertRaises(nav.ErroNavegador):
+            self.g._criar_sessao_experimental(cid, 'chrome', None)
+        c.falhar_ao_fechar = False
+        self.assertTrue(self.e.apagar_conversa(cid))
+        self.assertFalse(os.path.exists(c.processo.perfil))
+
+    def test_exclusao_concorrente_aguarda_registro_e_fecha_sessao(self):
+        cid = self.conversa()
+        ControleFake.iniciou, ControleFake.continuar = threading.Event(), threading.Event()
+        criados, apagados = [], []
+        t1 = threading.Thread(target=lambda: criados.append(self.g._criar_sessao_experimental(cid, 'chrome', None)))
+        t1.start()
+        self.assertTrue(ControleFake.iniciou.wait(3))
+        t2 = threading.Thread(target=lambda: apagados.append(self.e.apagar_conversa(cid)))
+        t2.start()
+        ControleFake.continuar.set()
+        t1.join(5); t2.join(5)
+        self.assertFalse(t1.is_alive() or t2.is_alive())
+        self.assertEqual(apagados, [True])
+        self.assertTrue(criados[0].fechou)
+        self.assertFalse(os.path.exists(criados[0].processo.perfil))
+
+    def test_exclusao_de_projeto_remove_perfis_das_conversas(self):
+        _, projeto, _ = self.pedir('POST', '/v1/projetos', {'nome': 'Projeto'})
+        _, conversa, _ = self.pedir('POST', '/v1/conversas', {'projeto_id': projeto['id']})
+        controle = self.g._criar_sessao_experimental(conversa['id'], 'chrome', None)
+        self.assertTrue(self.e.apagar_projeto(projeto['id']))
+        self.assertTrue(controle.fechou)
+        self.assertFalse(os.path.exists(controle.processo.perfil))
+
+    def test_identidade_reutilizada_nao_reaproveita_perfil(self):
+        cid = self.conversa()
+        antigo = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        self.e.apagar_conversa(cid)
+        self.e.criar_conversa({'id': cid})
+        novo = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        self.assertNotEqual(antigo.processo.perfil, novo.processo.perfil)
+        self.e.apagar_conversa(cid)
+
+
+if __name__ == '__main__':
+    unittest.main()
