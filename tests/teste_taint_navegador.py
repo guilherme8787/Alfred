@@ -78,7 +78,7 @@ class TaintNavegador(BaseConversas):
         proc = ProcessoFake()
         identidade = e.identidade_navegador(c['id'])
         controle = nav.NavegadorLeituraExperimental(proc, p, lambda: e.marcar_taint_navegador(c['id'], 'web', identidade),
-                                                        lambda: e.taint_navegador(c['id'], identidade)).iniciar()
+                                                        lambda: e.taint_navegador(c['id'], identidade), validar_estado=lambda: True).iniciar()
         self.addCleanup(controle.fechar)
         controle.navegar('https://exemplo.test/a')
         evento = {'method': 'Fetch.requestPaused', 'sessionId': 'sessao',
@@ -98,7 +98,7 @@ class TaintNavegador(BaseConversas):
         proc = ProcessoFake()
         identidade = e.identidade_navegador(c['id'])
         controle = nav.NavegadorLeituraExperimental(proc, p, lambda: e.marcar_taint_navegador(c['id'], 'web', identidade),
-                                                        lambda: e.taint_navegador(c['id'], identidade)).iniciar()
+                                                        lambda: e.taint_navegador(c['id'], identidade), validar_estado=lambda: True).iniciar()
         self.addCleanup(controle.fechar)
         controle.navegar('https://exemplo.test/a')
         evento = {'method': 'Fetch.requestPaused', 'sessionId': 'sessao',

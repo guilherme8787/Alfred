@@ -49,7 +49,7 @@ class NavegadorControlado(unittest.TestCase):
             if resultado is True:
                 estado['web'] = True
             return resultado
-        controle = nav.NavegadorLeituraExperimental(processo, p, registrar, lambda: dict(estado)).iniciar()
+        controle = nav.NavegadorLeituraExperimental(processo, p, registrar, lambda: dict(estado), validar_estado=lambda: True).iniciar()
         controle.navegar('https://exemplo.test/a')
         self.addCleanup(controle.fechar)
         return p, processo, controle
@@ -71,7 +71,7 @@ class NavegadorControlado(unittest.TestCase):
     def test_nenhuma_busca_antes_de_acao_de_navegar(self):
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         proc = ProcessoFake()
-        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, lambda: {'local': False, 'web': False}).iniciar()
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, lambda: {'local': False, 'web': False}, validar_estado=lambda: True).iniciar()
         self.addCleanup(controle.fechar)
         with patch.object(p, 'obter_publico') as obter:
             proc.canal.eventos.put(self.evento())
@@ -98,7 +98,7 @@ class NavegadorControlado(unittest.TestCase):
         estado = {'local': False, 'web': False}
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         proc = ProcessoFake()
-        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, lambda: dict(estado)).iniciar()
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, lambda: dict(estado), validar_estado=lambda: True).iniciar()
         self.addCleanup(controle.fechar)
         estado['local'] = True
         with self.assertRaises(nav.ErroNavegador):
@@ -109,7 +109,7 @@ class NavegadorControlado(unittest.TestCase):
         estado = {'local': False, 'web': False}
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         proc = ProcessoFake()
-        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, lambda: dict(estado)).iniciar()
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, lambda: dict(estado), validar_estado=lambda: True).iniciar()
         self.addCleanup(controle.fechar)
         controle.navegar('https://exemplo.test/a')
         def buscar(url, timeout, cancelar):
@@ -130,7 +130,7 @@ class NavegadorControlado(unittest.TestCase):
             if estado is None:
                 raise RuntimeError('falha simulada')
             return dict(estado)
-        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, consultar).iniciar()
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, consultar, validar_estado=lambda: True).iniciar()
         self.addCleanup(controle.fechar)
         controle.navegar('https://exemplo.test/a')
         estado = None
@@ -143,7 +143,7 @@ class NavegadorControlado(unittest.TestCase):
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         proc = ProcessoFake()
         controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True,
-                                                     lambda: {'local': False, 'web': False}).iniciar()
+                                                     lambda: {'local': False, 'web': False}, validar_estado=lambda: True).iniciar()
         self.addCleanup(controle.fechar)
         controle.navegar('https://exemplo.test/a')
         p.leu_conteudo_web_externo = True  # marca anterior em memória não comprova persistência atual
@@ -156,7 +156,7 @@ class NavegadorControlado(unittest.TestCase):
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         proc = ProcessoFake()
         controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True,
-                                                     lambda: {'local': 'falso', 'web': False})
+                                                     lambda: {'local': 'falso', 'web': False}, validar_estado=lambda: True)
         with patch.object(proc, 'iniciar') as iniciar, self.assertRaises(nav.ErroNavegador):
             controle.iniciar()
         iniciar.assert_not_called()

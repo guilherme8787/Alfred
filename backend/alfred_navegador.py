@@ -1323,13 +1323,13 @@ class NavegadorLeituraExperimental:
     """
     MAX_REQUISICOES = 64
 
-    def __init__(self, processo, politica, registrar_taint, consultar_taint, trava_taint=None):
+    def __init__(self, processo, politica, registrar_taint, consultar_taint, trava_taint=None, *, validar_estado):
         if not isinstance(processo, ProcessoNavegadorIsolado) or not isinstance(politica, PoliticaNavegador):
             raise ErroNavegador('processo isolado e política são obrigatórios')
-        if not callable(registrar_taint) or not callable(consultar_taint):
-            raise ErroNavegador('registro e consulta persistente de taint são obrigatórios')
+        if not callable(registrar_taint) or not callable(consultar_taint) or not callable(validar_estado):
+            raise ErroNavegador('registro, consulta de taint e validação de estado são obrigatórios')
         self.processo, self.politica = processo, politica
-        self.registrar_taint, self.consultar_taint = registrar_taint, consultar_taint
+        self.registrar_taint, self.consultar_taint, self.validar_estado = registrar_taint, consultar_taint, validar_estado
         self.trava_taint = trava_taint if trava_taint is not None else contextlib.nullcontext()
         self.canal, self.sessao, self._thread = None, None, None
         self._parar = threading.Event()
@@ -1345,6 +1345,8 @@ class NavegadorLeituraExperimental:
 
     def _sincronizar_taint(self):
         try:
+            if self.validar_estado() is not True:
+                raise _ErroTaint('estado de privacidade mudou ou não está disponível')
             estado = self.consultar_taint()
         except Exception:  # noqa: BLE001 — falha de armazenamento fecha o gate
             raise _ErroTaint('não foi possível consultar taint') from None
@@ -1813,11 +1815,12 @@ class PerfisNavegador:
 
 class GerenciadorPerfisNavegador:
     """Gestão interna experimental; sem rotas para agente ou interface."""
-    def __init__(self, estudio, perfis):
+    def __init__(self, estudio, perfis, consultar_modo=None):
         if (not isinstance(perfis, PerfisNavegador) or estudio.ao_apagar_conversa is not None
                 or estudio.ao_finalizar_apagar_conversa is not None):
             raise ErroNavegador('gestão de perfis indisponível')
         self.estudio, self.perfis = estudio, perfis
+        self.consultar_modo = consultar_modo if callable(consultar_modo) else lambda: None
         self._lock = threading.RLock()
         self._sessoes, self._travas, self._excluindo, self._etapas = {}, {}, set(), set()
         self.recuperar_exclusoes_pendentes()
@@ -1842,10 +1845,17 @@ class GerenciadorPerfisNavegador:
                 self.perfis.restaurar_pendente(cid, identidade)
                 caminho = self.perfis.criar(cid, identidade)
                 processo = ProcessoNavegadorIsolado(executavel, caminho, reserva_fd=self._travas[chave])
+                def validar_estado():
+                    conversa = self.estudio.conversa(cid)
+                    return (self.consultar_modo() == 'normal' and politica.modo == 'normal'
+                            and conversa['destino'] != 'local' and conversa['destino'] == politica.destino
+                            and conversa['regime'] == politica.regime
+                            and conversa['permitir_web_externa'] is True and politica.permitir_web_externa)
                 controle = NavegadorLeituraExperimental(
                     processo, politica,
                     lambda: self.estudio.marcar_taint_navegador(cid, 'web', identidade),
-                    lambda: self.estudio.taint_navegador(cid, identidade), self.estudio.trava_taint_navegador)
+                    lambda: self.estudio.taint_navegador(cid, identidade), self.estudio.trava_taint_navegador,
+                    validar_estado=validar_estado)
                 self._sessoes[chave] = controle
                 try:
                     controle.iniciar()

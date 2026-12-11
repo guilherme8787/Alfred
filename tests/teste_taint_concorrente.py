@@ -15,7 +15,7 @@ class TaintConcorrente(BaseConversas):
         processo = ProcessoFake()
         controle = nav.NavegadorLeituraExperimental(
             processo, politica, lambda: e.marcar_taint_navegador(cid, 'web', identidade),
-            lambda: e.taint_navegador(cid, identidade), e.trava_taint_navegador).iniciar()
+            lambda: e.taint_navegador(cid, identidade), e.trava_taint_navegador, validar_estado=lambda: True).iniciar()
         self.addCleanup(controle.fechar)
         controle.navegar('https://exemplo.test/a')
         evento = {'method': 'Fetch.requestPaused', 'sessionId': 'sessao',

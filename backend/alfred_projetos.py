@@ -960,6 +960,10 @@ class Estudio:
         return [{**dict(l), "arquivada": bool(l["arquivada"])} for l in ls]
 
     def atualizar_conversa(self, cid, doc, origem="opcoes", turno_id=None):
+        with self.trava_taint_navegador:
+            return self._atualizar_conversa(cid, doc, origem=origem, turno_id=turno_id)
+
+    def _atualizar_conversa(self, cid, doc, origem="opcoes", turno_id=None):
         if not isinstance(doc, dict):
             raise Erro(400, "corpo deve ser objeto JSON")
         if "modo" in doc:
@@ -977,6 +981,10 @@ class Estudio:
             mudar["sandbox"] = int(bool(doc["sandbox"]))
         if "teto_usd" in doc:
             mudar["teto_usd"] = self._teto(doc["teto_usd"])
+        if "permitir_web_externa" in doc:
+            if not isinstance(doc["permitir_web_externa"], bool):
+                raise Erro(400, "permitir_web_externa deve ser booleano")
+            mudar["permitir_web_externa"] = int(doc["permitir_web_externa"])
         if "usar_global" in doc:
             if not isinstance(doc["usar_global"], bool):
                 raise Erro(400, "usar_global deve ser booleano")
