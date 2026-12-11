@@ -83,10 +83,13 @@ papel do operador: fixa o primeiro modelo local do Ollama e declara como estimat
 | Módulo | Responsabilidade |
 |---|---|
 | `alfred_fontes.py` | diretórios alvo (validação, proibidos), listagem com `.gitignore`/globs, texto vs. binário, segredo, trechos |
-| `alfred_projetos.py` | esquema v3/v4/v5 com backup, projetos, conversas (regime, pasta, ajustes), diretórios, turnos (filho de recusa), snapshots, memória, artefatos, índice, busca FTS5, pacote de contexto, preferências, expurgo de comandos |
+| `alfred_projetos.py` | esquema SQLite até v6 com backup, projetos, conversas (regime, pasta, ajustes), diretórios, turnos (filho de recusa), snapshots, memória, artefatos, índice, busca FTS5, pacote de contexto, preferências, expurgo de comandos |
 | `alfred_atalhos.py` | Fase S: atalhos em linguagem natural → comando `/`, pedido de ação × consulta, comando destrutivo e comando de consulta |
 | `alfred_conversas.py` | rotas HTTP, executor de turnos (idempotente, retomada após reinício), decisão de recusa inline, eventos |
 | `alfred_agente.py` | plano e passos por regime, papéis, reservas persistidas, aprovações, escrita direta com ponto de retorno e desfazer, comandos na pasta ou no sandbox, worktree, diff por trecho, importação |
+| `alfred_tarefa.py` | interpretação de tarefas, validação de passos e reconhecimento de ferramentas locais |
+| `alfred_avisos.py` | tradução de falhas e retomadas para avisos e ações na conversa |
+| `alfred_versao.py` | versão do serviço e identificação da versão do aplicativo |
 | `alfred_skills.py` | catálogo de instruções/skills/agentes, seleção por turno, adaptação por destino, uso registrado |
 | `alfred_rag.py` | detecção de embedding local, vetores, busca híbrida e degradação para FTS5 |
 | `alfred_supervisao.py` | supervisora: delegação, juiz, retrabalho, limites, escalação, pausa e intervenção |

@@ -14,7 +14,7 @@ type Dir = { caminho: string; papel: string; globs: string[]; indexar: boolean; 
 const PAPEIS: Record<string, string> = { trabalho: "Trabalho (principal)", leitura: "Leitura", referencia: "Referência" };
 const COMANDOS: [string, string][] = [["/pasta", "troca a pasta"], ["/modelo", "auto|claude|codex|local"], ["/modo", "livre|equilibrado|protegido"],
   ["/sandbox", "on|off"], ["/desfazer", "volta a última edição"], ["/skills", "on|off"], ["/rag", "on|off"], ["/supervisora", "on|off [juiz]"],
-  ["/projeto", "vira projeto"], ["/custo", "gasto e teto"], ["/lembrar", "grava um fato"], ["/decisao", "grava uma decisão"], ["/memoria", "lista a memória"], ["/handoff", "resumo"]];
+  ["/projeto", "vira projeto"], ["/custo", "gasto e teto"], ["/lembrar", "grava um fato"], ["/fato", "grava um fato"], ["/decisao", "grava uma decisão"], ["/esquecer", "apaga uma memória pelo ID"], ["/memoria", "lista a memória"], ["/handoff", "resumo"]];
 const SUGESTOES = ["Explique o que tem nesta pasta", "Rode os testes e me diga o que falhou", "Crie um README para este projeto", "Revise o último commit e aponte riscos"];
 
 export function Diretorios({ itens, salvar, comOrigem = true }: { itens: Dir[]; salvar: (d: Dir[]) => Promise<void> | void; comOrigem?: boolean }) {

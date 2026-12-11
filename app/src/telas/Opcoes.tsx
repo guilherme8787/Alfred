@@ -118,7 +118,7 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
                 </select>
                 <SeletorModelo conv={conv} destino={conv.destino ?? "auto"} mudou={() => mudou?.()} />
               </div>
-              <div className="nota">A escolha vale a partir do próximo turno e vira o padrão das conversas novas.</div>
+              <div className="nota">O destino vale nesta conversa a partir do próximo turno; conversas novas começam em Automático. O modelo escolhido fica como padrão para esse destino.</div>
               <div className="nota" data-testid="op-local">Modelo local: {local.disponivel ? <>disponível ({local.modelos.slice(0, 3).join(", ")})</> : <>indisponível — {local.motivo}</>}</div>
               {privado && <div className="nota">Modo privado ligado nas configurações: só modelos locais.</div>}
             </Secao>
@@ -216,7 +216,7 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
           </Secao>
           {!local.disponivel && conv?.destino === "local" && <Faixa tipo="aviso">"Só local" escolhido, mas {local.motivo}.</Faixa>}
           <Erro erro={erro} />
-          <div className="nota">Atalhos no chat: /pasta /modelo /modo /sandbox /skills /rag /supervisora /projeto /custo /desfazer {conv && <Selo>{REGIMES[conv.regime]?.nome}</Selo>}</div>
+          <div className="nota">Atalhos no chat: /pasta /modelo /modo /sandbox /skills /rag /supervisora /projeto /custo /desfazer /fato /esquecer {conv && <Selo>{REGIMES[conv.regime]?.nome}</Selo>}</div>
         </div>
       </aside>
     </div>

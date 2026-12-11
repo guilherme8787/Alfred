@@ -119,8 +119,9 @@ corrido: "usa o modelo local", "liga o sandbox", "desfaz isso".
 O botão **Detalhes** abre o painel com **Contexto** (diretórios alvo, skills, o contexto usado em cada
 turno com citação `arquivo:linha` e a prévia), **Diff** (no modo Protegido: trechos, commit, aplicar no
 principal e PR, sob aprovação), **Arquivos** (fontes e artefatos com hash) e **Terminal** (na pasta, ou
-no sandbox se ligado). A **memória** guarda fatos e decisões com fonte — `/lembrar`, `/decisao`, linhas
+no sandbox se ligado). A **memória** guarda fatos e decisões com fonte — `/lembrar`, `/fato`, `/decisao`, linhas
 como `Decisão: …` — e um resumo rolante; a **busca** é FTS5 local, por projeto ou global.
+Use `/esquecer <id>` para apagar uma memória.
 
 ## Agente
 
@@ -162,7 +163,7 @@ decisão volta para você. Dá para pausar, intervir com orientação e retomar 
   backups (com backup automático antes de cada migração de esquema).
 - O backend escuta só em `127.0.0.1`, numa porta efêmera, com token gerado por instalação e guardado
   cifrado pelo cofre do sistema. A interface nunca vê o token; ela só alcança uma lista fixa de rotas.
-- Modo **privado** ou **offline** (Opções → Modos e privacidade): só modelos locais respondem, em todas
+- Modo **privado** ou **offline** (Opções → Configurações → Modo): só modelos locais respondem, em todas
   as rotas. Na conversa, "Só local" é um destino — escolha por conversa, não um cadeado.
 - Quando ligado (ou no modo Protegido), o sandbox tem sempre rede desligada, nenhum privilégio e nenhum
   socket do Docker; nada disso é configurável.

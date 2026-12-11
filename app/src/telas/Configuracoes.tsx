@@ -383,11 +383,10 @@ function ProjetosConversas() {
         <p className="nota">Permissões, diretórios padrão, índice e esteira ficam na página de cada projeto.</p>
       </Cartao>
       <Cartao titulo="Conversas" id="cfg-conversas">
-        <p className="nota">{conversas.length} conversa(s) ({conversas.filter((c) => !c.projeto_id).length} avulsas). O modo Local/Worktree é escolhido na criação e fica fixo;
-          diretórios alvo, modelo e permissão ficam no composer e no painel Contexto de cada conversa.</p>
+        <p className="nota">{conversas.length} conversa(s) ({conversas.filter((c) => !c.projeto_id).length} avulsas). Os diretórios ficam nos detalhes da conversa; o modelo fica no composer e o regime em Opções → Modo.</p>
       </Cartao>
       <Cartao titulo="Agente" id="cfg-agente">
-        <p className="nota">Leitura, análise e sandbox automáticos; escrita só em worktree com diff aprovado; aplicar no principal e efeitos externos pedem aprovação a cada vez.
+        <p className="nota">No Livre, o agente escreve e executa direto na pasta, com ponto de retorno. No Equilibrado, pede aprovação para escrita e efeitos externos. No Protegido, usa sandbox e worktree com diff aprovado.
           Papéis com instrução, destino e orçamento de contexto próprios (pacote compacto):</p>
         {papeis && <table className="tabela"><tbody>{Object.entries(papeis).map(([k, v]: any) => (
           <tr key={k}><td><b>{k}</b></td><td>{v.destino}</td><td>{v.tokens} tokens</td><td className="nota">{v.instrucao}</td></tr>))}</tbody></table>}

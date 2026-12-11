@@ -42,7 +42,7 @@ export const TELAS: { id: string; nome: string; atalho?: string; C: () => React.
   { id: "custos", nome: "Custos e telemetria", C: Custos },
   { id: "api", nome: "API e bridge", C: Api },
   { id: "diagnostico", nome: "Diagnóstico", C: Diagnostico },
-  { id: "config", nome: "Configurações", atalho: "Ctrl+,", C: Configuracoes },
+  { id: "config", nome: "Configurações", C: Configuracoes },
   { id: "onboarding", nome: "Assistente de configuração", C: Onboarding },
   { id: "sobre", nome: "Sobre", C: Sobre },
 ];

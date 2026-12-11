@@ -9,7 +9,7 @@ export default function Privacidade() {
   const externos = destinos.filter((d) => d.external_send);
   const modo = config?.modo ?? "normal";
   return (
-    <Pagina titulo="Contexto e privacidade" sub="O que pode sair da máquina, e quando.">
+    <Pagina titulo="Modos e privacidade" sub="O que pode sair da máquina, e quando.">
       <Cartao titulo="Modo" id="priv-modo">
         <p><Selo tipo={modo === "normal" ? "info" : "ok"}>{modo}</Selo> {MODOS[modo]}</p>
         <button className="link" onClick={() => irPara("config")}>trocar modo</button>
