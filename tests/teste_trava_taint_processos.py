@@ -84,3 +84,26 @@ except TimeoutError:
                                env={**os.environ, 'PYTHONPATH': os.path.abspath('backend')})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), 'tempo esgotado')
+
+    def test_trava_e_liberada_se_o_outro_processo_terminar(self):
+        self.sobe()
+        self.pedir('POST', '/v1/conversas', {})
+        trava = self.ponte.estudio.trava_taint_navegador
+        codigo = '''import sys, time, alfred_trava
+t = alfred_trava.trava_do_banco(sys.argv[1])
+with t:
+    print('travado', flush=True)
+    time.sleep(60)
+'''
+        p = subprocess.Popen([sys.executable, '-c', codigo, self.db], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True,
+                             env={**os.environ, 'PYTHONPATH': os.path.abspath('backend')})
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        self.assertTrue(select.select([p.stdout], [], [], 5)[0])
+        self.assertEqual(p.stdout.readline().strip(), 'travado')
+        p.terminate()
+        p.communicate(timeout=3)
+        inicio = time.monotonic()
+        with trava:
+            pass
+        self.assertLess(time.monotonic() - inicio, 2)
