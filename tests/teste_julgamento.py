@@ -100,6 +100,15 @@ class Julgamento(BaseConversas):
         self.assertEqual(final['resposta'], 'Análise de outro modelo.')
         self.assertEqual([r['body']['model'] for r in self.ollama.chat_calls()], ['qwen2.5:7b', 'llama3.2:3b'])
 
+    def test_tambem_julga_resposta_de_comando(self):
+        self.sobe()
+        _, c, _ = self.pedir('POST', '/v1/conversas', {})
+        alvo = self.turno(c['id'], '/fato O céu é azul', 'j-comando-alvo')
+        self.codex.queue({'kind': 'ok', 'text': 'Auditoria do comando.'})
+        cmd = self.turno(c['id'], '/julgar codex', 'j-comando-audita')
+        self.assertEqual(cmd['estado'], 'concluido')
+        self.assertEqual(self._esperar_filho(c['id'], alvo['id'])['resposta'], 'Auditoria do comando.')
+
     def test_comando_com_claude(self):
         self.sobe()
         _, c, _ = self.pedir('POST', '/v1/conversas', {'destino': 'codex'})
