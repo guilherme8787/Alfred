@@ -579,8 +579,8 @@ class ProcessoNavegadorIsolado:
     """
     def __init__(self, executavel, perfil, reserva_fd=None):
         self.reserva_fd = reserva_fd
-        if reserva_fd is not None and _executavel_de_sistema('/usr/bin/sleep') != '/usr/bin/sleep':
-            raise ErroNavegador('supervisor não dispõe de temporizador confiável')
+        if reserva_fd is not None:
+            _executavel_de_sistema('/usr/bin/sleep')
         self.executavel = _executavel_de_sistema(executavel)
         if (not (self.executavel.startswith('/usr/') or self.executavel.startswith('/opt/'))
                 or self.executavel.startswith('/usr/local/')):

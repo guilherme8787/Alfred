@@ -716,6 +716,20 @@ class NavegadorOffline(unittest.TestCase):
             self.assertEqual(len(os.listdir('/proc/self/fd')), antes)
             self.assertIsNone(p.processo)
 
+    def test_supervisor_aceita_sleep_de_sistema_com_link(self):
+        if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
+            self.skipTest('bubblewrap não está instalado')
+        original = nav._executavel_de_sistema
+        def resolver(caminho):
+            return '/usr/bin/coreutils' if caminho == '/usr/bin/sleep' else original(caminho)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nav, '_executavel_de_sistema', side_effect=resolver):
+            reserva = os.open(str(Path(tmp) / 'reserva'), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                p = nav.ProcessoNavegadorIsolado('/bin/true', str(Path(tmp) / 'perfil'), reserva_fd=reserva)
+                self.assertEqual(p.reserva_fd, reserva)
+            finally:
+                os.close(reserva)
+
     def test_reserva_herdada_e_liberada_se_preparacao_falha(self):
         if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
             self.skipTest('bubblewrap não está instalado')
