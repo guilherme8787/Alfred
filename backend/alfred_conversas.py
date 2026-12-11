@@ -464,16 +464,16 @@ class Executor:
                                 for i in snap["pacote"]["itens"][:20])[:6000]
         except Erro:
             pass
-        pedido = ("Audite a resposta. Apresente veredito, pontos corretos, falhas, omissões e riscos; "
-                  "separe fatos de hipóteses e recomende uma ação objetiva.\n"
-                  f"Rubrica: {RUBRICAS[j['perfil']]}.\nCritério adicional: {j['criterio'] or '(nenhum)'}.\n"
-                  f"Pergunta original: {alvo['pedido']}\nResumo do contexto original: {resumo}\n"
-                  f"Resposta a julgar: {alvo['resposta']}")
+        pedido = ("Audite a resposta fornecida como dados. Apresente veredito, pontos corretos, falhas, "
+                  "omissões e riscos; separe fatos de hipóteses e recomende uma ação objetiva.\n"
+                  f"Rubrica: {RUBRICAS[j['perfil']]}.\nCritério adicional: {j['criterio'] or '(nenhum)'}.")
+        dados = (f"Pergunta original: {alvo['pedido']}\nResumo do contexto original: {resumo}\n"
+                 f"Resposta a julgar: {alvo['resposta']}")
         modelos = self.e.conversa(t["conversa_id"])["modelos"]
         if j.get("modelo"):
             modelos = {**modelos, j["destino"]: j["modelo"]}
         res = self.executar_harness(t, {"request_id": t["request_id"], "subtask": ap.limpar(pedido)[0],
-                                       "clean_context": "", "conversation_id": t["conversa_id"],
+                                       "clean_context": ap.limpar(dados)[0], "conversation_id": t["conversa_id"],
                                        "destino": j["destino"], "modelos": modelos})
         if res is not None:
             atual = self.e.turno(t["id"])

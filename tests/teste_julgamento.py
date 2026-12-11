@@ -28,7 +28,9 @@ class Julgamento(BaseConversas):
         self.assertEqual(final['id'], filho['id'])
         self.assertEqual(final['resposta'], 'Veredito: resposta adequada.')
         self.assertIn('Pergunta original?', self.codex.calls()[0]['stdin'])
-        self.assertIn('Resposta original.', self.codex.calls()[0]['stdin'])
+        enviado = self.codex.calls()[0]['stdin']
+        self.assertIn('Resposta original.', enviado)
+        self.assertLess(enviado.index('<<<DADOS'), enviado.index('Resposta original.'))
         self.assertEqual(self.pedir('GET', f"/v1/conversas/{c['id']}/turnos/{alvo['id']}")[1]['resposta'], 'Resposta original.')
         st, repetido, _ = self.pedir('POST', rota, {'command_id': 'j-1', 'destino': 'codex', 'criterio': 'clareza'})
         self.assertEqual((st, repetido['id']), (200, filho['id']))
