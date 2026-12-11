@@ -1409,3 +1409,118 @@ class NavegadorLeituraExperimental:
             self._navegacao_iniciada = False
             self._pagina_confiavel = False
             self._pagina_url = None
+
+
+class PerfisNavegador:
+    """Perfis privados por existência da conversa; sem iniciar navegador.
+
+    A remoção só pode ser chamada pelo gerenciador depois de encerrar o processo
+    que usa o perfil. Nenhuma rota ou chamada do agente usa esta classe ainda.
+    """
+    def __init__(self, config_dir):
+        if not isinstance(config_dir, str) or not os.path.isabs(config_dir):
+            raise ErroNavegador('diretório de configuração inválido')
+        self.config_dir = os.path.abspath(config_dir)
+        if os.path.realpath(self.config_dir) != self.config_dir:
+            raise ErroNavegador('diretório de configuração não pode atravessar links')
+
+    @staticmethod
+    def _nome(cid, identidade):
+        if (not isinstance(cid, str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', cid)
+                or not isinstance(identidade, str) or not re.fullmatch(r'[0-9a-f]{32}', identidade)):
+            raise ErroNavegador('escopo ou identidade de perfil inválido')
+        chave = hashlib.sha256(('conversa\0' + cid + '\0' + identidade).encode('utf-8')).hexdigest()
+        return 'conversa-' + chave
+
+    def _abrir_base(self, criar):
+        import stat
+        config_fd = base_fd = None
+        try:
+            config_fd = os.open(self.config_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            config_st = os.fstat(config_fd)
+            if (config_st.st_uid != os.getuid() or config_st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                    or os.path.realpath('/proc/self/fd/' + str(config_fd)) != self.config_dir):
+                raise ErroNavegador('diretório de configuração não é seguro ou foi alterado')
+            if criar:
+                try:
+                    os.mkdir('navegador', 0o700, dir_fd=config_fd)
+                except FileExistsError:
+                    pass
+            try:
+                base_fd = os.open('navegador', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=config_fd)
+            except FileNotFoundError:
+                if criar:
+                    raise ErroNavegador('diretório de perfis desapareceu') from None
+                return None
+            esperado = os.path.join(self.config_dir, 'navegador')
+            st = os.fstat(base_fd)
+            if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid()
+                    or os.path.realpath('/proc/self/fd/' + str(base_fd)) != esperado):
+                raise ErroNavegador('diretório de perfis não é seguro')
+            os.fchmod(base_fd, 0o700)
+            resultado, base_fd = base_fd, None
+            return resultado
+        except ErroNavegador:
+            raise
+        except OSError:
+            raise ErroNavegador('não foi possível abrir diretório seguro de perfis') from None
+        finally:
+            if base_fd is not None:
+                os.close(base_fd)
+            if config_fd is not None:
+                os.close(config_fd)
+
+    def criar(self, cid, identidade):
+        import stat
+        nome = self._nome(cid, identidade)
+        base_fd = self._abrir_base(True)
+        if base_fd is None:
+            raise ErroNavegador('diretório de perfis indisponível')
+        try:
+            try:
+                os.mkdir(nome, 0o700, dir_fd=base_fd)
+            except FileExistsError:
+                pass
+            fd = os.open(nome, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base_fd)
+            try:
+                st = os.fstat(fd)
+                esperado = os.path.join(self.config_dir, 'navegador', nome)
+                if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid()
+                        or os.path.realpath('/proc/self/fd/' + str(fd)) != esperado):
+                    raise ErroNavegador('perfil não é seguro')
+                os.fchmod(fd, 0o700)
+            finally:
+                os.close(fd)
+            return esperado
+        except ErroNavegador:
+            raise
+        except OSError:
+            raise ErroNavegador('não foi possível criar perfil seguro') from None
+        finally:
+            os.close(base_fd)
+
+    def excluir(self, cid, identidade):
+        """Remove somente o perfil identificado; não segue links simbólicos."""
+        import stat
+        nome = self._nome(cid, identidade)
+        base_fd = self._abrir_base(False)
+        if base_fd is None:
+            return False
+        try:
+            try:
+                st = os.stat(nome, dir_fd=base_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            if stat.S_ISDIR(st.st_mode):
+                if not shutil.rmtree.avoids_symlink_attacks:
+                    raise ErroNavegador('remoção segura de perfis não está disponível')
+                shutil.rmtree(nome, dir_fd=base_fd)
+            else:
+                os.unlink(nome, dir_fd=base_fd)
+            return True
+        except ErroNavegador:
+            raise
+        except (OSError, TypeError):
+            raise ErroNavegador('não foi possível excluir perfil seguro') from None
+        finally:
+            os.close(base_fd)
