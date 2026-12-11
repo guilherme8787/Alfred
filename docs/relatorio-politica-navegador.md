@@ -57,3 +57,5 @@ As entradas centrais de execução de comandos no host e no sandbox passaram a r
 A trava de taint atual é restrita ao processo do serviço. Várias instâncias compartilhando o mesmo banco exigem exclusão mútua interprocesso ou exclusividade comprovada antes da exposição do navegador.
 
 Uma trava cooperativa adicional, em arquivo privado vazio ao lado do banco, foi preparada para instâncias atualizadas: testes separados verificam espera entre processos, reentrância entre conexões no mesmo processo e rejeição de link simbólico. A proteção depende de todas as instâncias participantes utilizarem essa versão e de o arquivo de trava não ser substituído enquanto estiver em uso. Permanecem pendentes a integração ao produto e as demais garantias já listadas.
+
+A exclusão de perfil ainda não coordena sessões mantidas por outra instância do serviço; é necessário garantir exclusividade ou encerrar a sessão proprietária antes de ativar o gerenciador no aplicativo.
