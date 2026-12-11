@@ -73,6 +73,7 @@ export const REGRAS: Regra[] = [
   r("GET", `/v1/conversas/${CONVERSA}/turnos/${TURNO}`),
   r("GET", `/v1/conversas/${CONVERSA}/turnos/${TURNO}/contexto`),
   r("POST", `/v1/conversas/${CONVERSA}/turnos/${TURNO}/decisao`),
+  r("POST", `/v1/conversas/${CONVERSA}/turnos/${TURNO}/julgar`),
   r("POST", `/v1/conversas/${CONVERSA}/turnos/${TURNO}/continuar-limite`),
   r("GET", "/v1/turnos", ["estado", "projeto", "limite"]),
   r("GET", `/v1/contexto/${SNAP}`),

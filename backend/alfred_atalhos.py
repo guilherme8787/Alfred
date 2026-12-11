@@ -43,6 +43,9 @@ _SKILLS = re.compile(r"^\s*(?:por favor,?\s*)?(liga|ligue|ativa|ative|desliga|de
                      r"skills(?:\s+nesta conversa)?\s*\.?\s*$", _I)
 _CUSTO = re.compile(r"^\s*(?:quanto\s+(?:eu\s+)?(?:j[aá]\s+)?gastei(?:\s+hoje)?|qual\s+(?:[eé]\s+)?o\s+gasto(?:\s+de\s+hoje)?|"
                     r"gasto\s+de\s+hoje)\s*\??\s*$", _I)
+_JULGAR = re.compile(r"^\s*(?:por favor,?\s*)?(?:julgue|julgar|avalia|avalie|avaliar)\s+"
+                     r"(?:(?:a|o)\s+)?(?:(?:[uú]ltima|anterior)\s+resposta|resposta\s+(?:anterior|[uú]ltima))"
+                     r"(?:\s+com\s+(?:o\s+)?(claude|codex|(?:modelo\s+)?local))?\s*[.!]?\s*$", _I)
 _LIGA = ("liga", "ligue", "ligar", "ativa", "ative", "ativar", "habilita", "habilite")
 
 
@@ -53,6 +56,10 @@ def interpretar(texto):
     t = texto.strip()
     if not t or len(t) > 200 or "\n" in t:
         return None
+    m = _JULGAR.match(t)
+    if m:
+        destino = m.group(1)
+        return "/julgar" + ((" " + ("local" if "local" in destino.lower() else destino.lower())) if destino else "")
     if _DESFAZER.match(t):
         return "/desfazer"
     m = _PASTA.match(t) or _PASTA2.match(t)

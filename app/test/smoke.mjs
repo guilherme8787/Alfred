@@ -88,6 +88,10 @@ try {
   await win.getByTestId("composer-texto").fill("oi, o que você consegue fazer?");
   await win.getByTestId("composer-texto").press("Enter");
   await win.getByTestId("resposta-1").waitFor({ timeout: 30000 });
+  await win.getByTestId("julgar-abrir-1").click();
+  await win.getByLabel("Destino do julgamento").waitFor();
+  await win.getByLabel("Perfil do julgamento").selectOption("revisor_tecnico");
+  await win.getByTestId("julgar-abrir-1").click();
   const conv1 = (await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data[0];
   const cfgDir = path.join(tmp, "userdata", "config");
   const appJson = fs.existsSync(path.join(cfgDir, "app.json")) ? JSON.parse(fs.readFileSync(path.join(cfgDir, "app.json"), "utf8")) : {};

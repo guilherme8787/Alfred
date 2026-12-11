@@ -14,7 +14,7 @@ type Dir = { caminho: string; papel: string; globs: string[]; indexar: boolean; 
 const PAPEIS: Record<string, string> = { trabalho: "Trabalho (principal)", leitura: "Leitura", referencia: "Referência" };
 const COMANDOS: [string, string][] = [["/pasta", "troca a pasta"], ["/modelo", "auto|claude|codex|local"], ["/modo", "livre|equilibrado|protegido"],
   ["/sandbox", "on|off"], ["/desfazer", "volta a última edição"], ["/skills", "on|off"], ["/rag", "on|off"], ["/supervisora", "on|off [juiz]"],
-  ["/projeto", "vira projeto"], ["/custo", "gasto e teto"], ["/lembrar", "grava um fato"], ["/fato", "grava um fato"], ["/decisao", "grava uma decisão"], ["/esquecer", "apaga uma memória pelo ID"], ["/memoria", "lista a memória"], ["/handoff", "resumo"]];
+  ["/projeto", "vira projeto"], ["/julgar", "avalia a última resposta"], ["/custo", "gasto e teto"], ["/lembrar", "grava um fato"], ["/fato", "grava um fato"], ["/decisao", "grava uma decisão"], ["/esquecer", "apaga uma memória pelo ID"], ["/memoria", "lista a memória"], ["/handoff", "resumo"]];
 const SUGESTOES = ["Explique o que tem nesta pasta", "Rode os testes e me diga o que falhou", "Crie um README para este projeto", "Revise o último commit e aponte riscos"];
 
 export function Diretorios({ itens, salvar, comOrigem = true }: { itens: Dir[]; salvar: (d: Dir[]) => Promise<void> | void; comOrigem?: boolean }) {
@@ -158,6 +158,46 @@ function Trabalho({ t }: { t: any }) {
       </div>
     </details>
   );
+}
+
+function JulgarResposta({ cid, turno, conv, privado, mudou }: { cid: string; turno: any; conv: any; privado: boolean; mudou: () => void }) {
+  const [destino, setDestino] = useState("auto");
+  const [modelo, setModelo] = useState("");
+  const [perfil, setPerfil] = useState("padrao");
+  const [criterio, setCriterio] = useState("");
+  const [confirmar, setConfirmar] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+  const [ocupado, setOcupado] = useState(false);
+  const [opcoes, setOpcoes] = useState<any>(null);
+  async function enviar() {
+    setOcupado(true); setErro(null);
+    try {
+      await api.post(`/v1/conversas/${cid}/turnos/${turno.id}/julgar`, {
+        command_id: novoId("julgar"), destino, modelo: modelo.trim() || null, perfil, criterio,
+        confirmar_envio_externo: confirmar,
+      });
+      mudou();
+    } catch (e) { setErro((e as ErroApi).message); } finally { setOcupado(false); }
+  }
+  const lista: string[] = opcoes?.destinos?.[destino]?.opcoes ?? [];
+  return <details className="nota" onToggle={(e) => { if (e.currentTarget.open && !opcoes) api.get("/v1/modelos").then(setOpcoes).catch(() => null); }}>
+    <summary data-testid={`julgar-abrir-${turno.n}`}>Julgar</summary>
+    <div className="grade2">
+      <label>Destino<select value={destino} onChange={(e) => { setDestino(e.target.value); setModelo(""); }} aria-label="Destino do julgamento">
+        {Object.entries(MODELOS).map(([k, v]) => <option key={k} value={k} disabled={privado && (k === "claude" || k === "codex")}>{v}</option>)}
+      </select></label>
+      <label>Modelo (opcional)<input value={modelo} onChange={(e) => setModelo(e.target.value)} list={`modelos-juiz-${turno.id}`} aria-label="Modelo do julgamento" />
+        <datalist id={`modelos-juiz-${turno.id}`}>{lista.map((m) => <option key={m} value={m} />)}</datalist></label>
+      <label>Perfil<select value={perfil} onChange={(e) => setPerfil(e.target.value)} aria-label="Perfil do julgamento">
+        <option value="padrao">Padrão</option><option value="revisor_tecnico">Revisor técnico</option>
+        <option value="auditor_financeiro">Auditor financeiro</option><option value="critico_premissas">Crítico de premissas</option>
+      </select></label>
+      <label>Critério adicional<input value={criterio} onChange={(e) => setCriterio(e.target.value)} maxLength={1000} /></label>
+    </div>
+    {conv.regime !== "livre" && !privado && destino !== "local" && <label><input type="checkbox" checked={confirmar} onChange={(e) => setConfirmar(e.target.checked)} /> Confirmo o envio da resposta ao destino externo, se necessário</label>}
+    <button className="sec pequeno" disabled={ocupado} onClick={enviar} data-testid={`julgar-enviar-${turno.n}`}>Julgar resposta</button>
+    <Erro erro={erro} />
+  </details>;
 }
 
 // 2.3.2: copiar a mensagem entrega o markdown original (não o texto formatado sem marcação)
@@ -672,7 +712,7 @@ export default function Conversa() {
               </div>
             ) : (
               <div key={t.id} style={{ display: "grid", gap: 10 }} data-testid={`turno-${t.n}`}>
-                {t.pai ? <div className="filho-rotulo nota">↳ {t.trabalho?.origem_limite ? "continuação após remover o limite" : <>{t.trabalho?.origem_recusa?.acao === "reformular" ? "reformulado e reenviado" : `respondido por ${MODELOS[t.destino] ?? t.destino}`} depois da recusa no turno {t.trabalho?.origem_recusa?.turno}</>}</div>
+                {t.pai ? <div className="filho-rotulo nota">↳ {t.tipo === "julgamento" ? `Julgamento por ${t.destino}/${t.trabalho?.julgamento?.modelo_real ?? t.modelo ?? "automático"} · resposta ${t.pai}` : t.trabalho?.origem_limite ? "continuação após remover o limite" : <>{t.trabalho?.origem_recusa?.acao === "reformular" ? "reformulado e reenviado" : `respondido por ${MODELOS[t.destino] ?? t.destino}`} depois da recusa no turno {t.trabalho?.origem_recusa?.turno}</>}</div>
                   : <div className="msg-usuario">{t.pedido}</div>}
                 <div className="msg-alfred">
                   <Logo tamanho={26} />
@@ -682,6 +722,9 @@ export default function Conversa() {
                     {t.resposta && <Markdown texto={t.resposta} testid={`resposta-${t.n}`} />}
                     {t.resposta && t.trabalho?.aviso_saude && <span className="nota" data-testid={`aviso-saude-${t.n}`}>{t.trabalho.aviso_saude}</span>}
                     {t.resposta && t.estado !== "executando" && <CopiarResposta texto={t.resposta} n={t.n} />}
+                    {t.tipo === "julgamento" && t.trabalho?.julgamento?.autoavaliacao && <Selo tipo="aviso">Mesmo modelo da resposta original</Selo>}
+                    {t.resposta && t.estado === "concluido" && <JulgarResposta cid={cid} turno={t} conv={conv}
+                      privado={conv.destino === "local" || (config?.modo ?? "normal") !== "normal"} mudou={carregar} />}
                     {t.estado === "falhou" && <AvisoFalha t={t} acao={async (sd) => {
                       if (sd.conversa) await salvarConversa(sd.conversa);
                       if (sd.id === "pasta" && !(await trocarPasta())) return;

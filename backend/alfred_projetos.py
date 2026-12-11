@@ -1366,7 +1366,7 @@ class Estudio:
         import alfred_avisos  # 2.3.1: a conversa mostra o aviso em português; `erro` técnico fica para Detalhes
         return alfred_avisos.no_turno(d)
 
-    def criar_turno(self, cid, doc, pai=None):
+    def criar_turno(self, cid, doc, pai=None, *, tipo_interno=None, ativo_permitido=None, trabalho_interno=None, modelo_interno=None):
         """Idempotente por (conversa, command_id): repetir devolve o mesmo turno (fechar e reabrir não duplica)."""
         if not isinstance(doc, dict):
             raise Erro(400, "corpo deve ser objeto JSON")
@@ -1403,19 +1403,24 @@ class Estudio:
             else:
                 tipo = "consulta"
             if doc.get("tipo") in ("supervisao", "consulta"):
-                tipo = doc["tipo"]  # supervisão (Supervisora) ou consulta forçada (saída de recusa)
-            if ativo is not None and tipo != "comando":
+                tipo = doc["tipo"]
+            if tipo_interno == "julgamento":
+                tipo = tipo_interno  # supervisão (Supervisora) ou consulta forçada (saída de recusa)
+            if ativo is not None and tipo != "comando" and ativo[0] != ativo_permitido:
                 raise Erro(409, "já há um turno executando nesta conversa; aguarde ou cancele", "conflict")
             n = self.db.execute("SELECT COALESCE(MAX(n),0)+1 FROM turnos WHERE conversa_id=?", (cid,)).fetchone()[0]
             tid = "t" + uuid.uuid4().hex[:15]
             agora = time.time()
             pedido = texto.strip()
             trabalho = {"atalho": atalho, "origem_atalho": "linguagem"} if atalho else {}
+            if tipo_interno == "julgamento" and isinstance(trabalho_interno, dict):
+                trabalho.update(trabalho_interno)
             self.db.execute(
                 "INSERT INTO turnos (id, conversa_id, n, command_id, criado, atualizado, tipo, pedido, preset, destino,"
                 " permissao, request_id, estado, trabalho, pai, modelo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (tid, cid, n, comando, agora, agora, tipo, pedido, doc.get("preset") or c["preset"], destino,
                  permissao, "turno-" + tid, "executando", _j(trabalho), pai,
+                 modelo_interno if tipo_interno == "julgamento" else
                  _l(c["modelos"], {}).get(destino) if tipo != "comando" else None))
             if c["titulo"] in ("", "Nova conversa") and tipo != "comando":
                 titulo = " ".join(pedido.split())[:80]

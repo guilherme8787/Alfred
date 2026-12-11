@@ -150,6 +150,8 @@ class Executor:
                 self.agente.rodar_turno(turno, anexos)
             elif turno["tipo"] == "supervisao" and getattr(self.ponte, "supervisora", None) is not None:
                 self.ponte.supervisora.rodar_turno(turno)
+            elif turno["tipo"] == "julgamento":
+                self._julgamento(turno)
             else:
                 self._consulta(turno, anexos)
         except Erro as e:
@@ -203,6 +205,7 @@ class Executor:
         escopo = c["escopo"]
         conv = None if c["projeto_id"] else c["id"]
         fonte = {"turno_id": t["id"], "turno": t["n"], "papel": "usuario", "conversa_id": c["id"], "comando": nome}
+        filho_adiado = None
         resp = self._comando_fase_s(t, c, nome, resto, origem)
         if resp is not None:
             pass
@@ -217,6 +220,21 @@ class Executor:
                 raise Erro(400, "uso: /esquecer <id da memória>")
             self.e.apagar_memoria(int(resto))
             resp = f"Memória #{resto} apagada; não entra mais no contexto."
+        elif nome == "/julgar":
+            anteriores = [x for x in c["turnos"] if x["id"] != t["id"] and x["estado"] == "concluido"
+                          and x.get("resposta")]
+            if not anteriores:
+                raise Erro(404, "não há resposta concluída para julgar", "not_found")
+            partes = resto.split()
+            destino = partes.pop(0).lower() if partes and partes[0].lower() in ap.DESTINOS else "auto"
+            modelo = None
+            if partes and (":" in partes[0] or "-" in partes[0] or "/" in partes[0]
+                           or partes[0].lower() in ("sonnet", "opus", "haiku", "fable")):
+                modelo = partes.pop(0)
+            filho_adiado, _ = self.criar_julgamento(c["id"], anteriores[-1]["id"], {
+                "command_id": "julgar-" + t["id"], "destino": destino, "modelo": modelo,
+                "criterio": " ".join(partes)}, comando_ativo=t["id"])
+            resp = "Julgamento iniciado na mesma conversa."
         elif nome == "/handoff":
             resp = self.e.handoff(c["id"])["markdown"]
         elif nome == "/memoria":
@@ -225,8 +243,10 @@ class Executor:
         else:
             raise Erro(400, f"comando desconhecido: {nome} (use /pasta, /modelo, /modo, /sandbox, /skills, /rag, "
                             "/supervisora, /projeto, /custo, /desfazer, /lembrar, /decisao, /esquecer, /memoria, "
-                            "/handoff)")
+                            "/handoff, /julgar)")
         self.e.concluir_turno(t["id"], estado="concluido", resposta=resp, custo=0.0, custo_conhecido=True, dur_ms=0)
+        if filho_adiado and filho_adiado["estado"] == "executando":
+            self.despachar(filho_adiado)
 
     def _comando_fase_s(self, t, c, nome, resto, origem):
         """A2: os atalhos fazem exatamente o que o menu de Opções faz (mesmo método, ajuste registrado)."""
@@ -364,6 +384,114 @@ class Executor:
     def recuperador(self):
         rag = getattr(self.ponte, "rag", None)
         return rag.recuperar if rag is not None else None
+
+    def criar_julgamento(self, cid, alvo_id, doc, *, comando_ativo=None):
+        from alfred_supervisao import RUBRICAS
+        import alfred_harness as ah
+        if not isinstance(doc, dict):
+            raise Erro(400, "corpo deve ser objeto JSON")
+        alvo = self.e.turno(alvo_id)
+        if alvo["conversa_id"] != cid:
+            raise Erro(404, "turno não pertence à conversa", "not_found")
+        if alvo["estado"] != "concluido" or not alvo.get("resposta") :
+            raise Erro(409, "escolha uma resposta concluída", "conflict")
+        conv = self.e.conversa(cid)
+        h = self.ponte.harness_http()
+        privado = conv["destino"] == "local" or h.modo != "normal"
+        pedido_destino = doc.get("destino") or "auto"
+        if pedido_destino not in ap.DESTINOS:
+            raise Erro(400, "destino inválido")
+        if privado and pedido_destino in ("claude", "codex"):
+            raise Erro(403, "nada sai da máquina em Só local, privado ou offline", "privacy_mode")
+        origem = alvo.get("destino") or "auto"
+        fonte_original = alvo["trabalho"].get("fonte")
+        provedor_original = ("local" if fonte_original == "local_subagent" else
+                             origem if origem in ("claude", "codex") else
+                             getattr(h.config.cli, "value", "claude") if fonte_original == "frontier_cli" else origem)
+        destino = ("local" if privado else ("codex" if provedor_original == "claude" else "claude")) if pedido_destino == "auto" else pedido_destino
+        origem_confirmacao = "desconhecido" if origem == "auto" and fonte_original == "frontier_cli" else provedor_original
+        if conv["regime"] != "livre" and destino in ("claude", "codex") and destino != origem_confirmacao and doc.get("confirmar_envio_externo") is not True:
+            raise Erro(403, "confirme o envio da resposta ao destino externo", "confirmation_required")
+        perfil = doc.get("perfil") or "padrao"
+        if not isinstance(perfil, str) or perfil not in RUBRICAS:
+            raise Erro(400, "perfil de juiz inválido")
+        criterio = doc.get("criterio") or ""
+        if not isinstance(criterio, str) or len(criterio) > 1000:
+            raise Erro(400, "critério deve ser texto de até 1000 caracteres")
+        modelo = doc.get("modelo") or None
+        if modelo:
+            modelo = self.e._modelos({destino: modelo})[destino]
+        elif destino == "local" and provedor_original == "local":
+            ep = ah._ollama_do_config(h.config)
+            tags = ah.tags_ollama(ep.base_url) if ep else []
+            opcoes = [nome for nome, _ in ah.modelos_ollama(ep.base_url, tags)] if ep else []
+            digests = {m.get("name"): m.get("digest") for m in (tags or []) if isinstance(m, dict)}
+            original = alvo["trabalho"].get("modelo") or alvo.get("modelo")
+            identidade = lambda nome: digests.get(nome) or nome
+            modelo = next((nome for nome in opcoes if identidade(nome) != identidade(original)), None)
+        filho, novo = self.e.criar_turno(cid, {"command_id": doc.get("command_id"), "texto": "Julgar resposta",
+                                                "destino": destino}, pai=alvo_id, tipo_interno="julgamento",
+                                         ativo_permitido=comando_ativo,
+                                         trabalho_interno={"julgamento": {"alvo": alvo_id, "modelo": modelo,
+                                                           "perfil": perfil, "criterio": criterio, "destino": destino,
+                                                           "origem": origem_confirmacao,
+                                                           "confirmado": doc.get("confirmar_envio_externo") is True}},
+                                         modelo_interno=modelo)
+        if not novo:
+            if filho.get("pai") != alvo_id or filho.get("tipo") != "julgamento":
+                raise Erro(409, "command_id já usado em outra ação", "conflict")
+            return filho, False
+        return filho, True
+
+    def _julgamento(self, t):
+        from alfred_supervisao import RUBRICAS
+        j = t["trabalho"]["julgamento"]
+        alvo = self.e.turno(j["alvo"])
+        conv = self.e.conversa(t["conversa_id"])
+        h = self.ponte.harness_http()
+        if j["destino"] in ("claude", "codex"):
+            if conv["destino"] == "local" or h.modo != "normal":
+                raise Erro(403, "nada sai da máquina em Só local, privado ou offline", "privacy_mode")
+            if conv["regime"] != "livre" and j["destino"] != j.get("origem") and not j.get("confirmado"):
+                raise Erro(403, "confirme o envio da resposta ao destino externo", "confirmation_required")
+        if alvo["conversa_id"] != t["conversa_id"]:
+            raise Erro(404, "resposta não pertence à conversa", "not_found")
+        resumo = "Contexto original indisponível."
+        try:
+            sid = alvo["trabalho"].get("contexto", {}).get("snapshot_id") or alvo["request_id"]
+            snap = self.e.snapshot(sid)
+            resumo = "\n".join(f"- {i['tipo']}: {i['titulo']} — {i['texto'][:300]}"
+                                for i in snap["pacote"]["itens"][:20])[:6000]
+        except Erro:
+            pass
+        pedido = ("Audite a resposta. Apresente veredito, pontos corretos, falhas, omissões e riscos; "
+                  "separe fatos de hipóteses e recomende uma ação objetiva.\n"
+                  f"Rubrica: {RUBRICAS[j['perfil']]}.\nCritério adicional: {j['criterio'] or '(nenhum)'}.\n"
+                  f"Pergunta original: {alvo['pedido']}\nResumo do contexto original: {resumo}\n"
+                  f"Resposta a julgar: {alvo['resposta']}")
+        modelos = self.e.conversa(t["conversa_id"])["modelos"]
+        if j.get("modelo"):
+            modelos = {**modelos, j["destino"]: j["modelo"]}
+        res = self.executar_harness(t, {"request_id": t["request_id"], "subtask": ap.limpar(pedido)[0],
+                                       "clean_context": "", "conversation_id": t["conversa_id"],
+                                       "destino": j["destino"], "modelos": modelos})
+        if res is not None:
+            atual = self.e.turno(t["id"])
+            trabalho = atual["trabalho"].get("julgamento", j)
+            modelo_real = res.model or j.get("modelo")
+            if modelo_real:
+                with self.e.lock:
+                    self.e.db.execute("UPDATE turnos SET modelo=? WHERE id=?", (modelo_real, t["id"]))
+            modelo_original = alvo["trabalho"].get("modelo") or alvo.get("modelo")
+            mesmo = bool(modelo_real and modelo_original and modelo_real == modelo_original)
+            if modelo_real and modelo_original and j["destino"] == "local" and not mesmo:
+                import alfred_harness as ah
+                ep = ah._ollama_do_config(h.config)
+                tags = ah.tags_ollama(ep.base_url) if ep else []
+                digests = {m.get("name"): m.get("digest") for m in (tags or []) if isinstance(m, dict)}
+                mesmo = bool(digests.get(modelo_real) and digests.get(modelo_real) == digests.get(modelo_original))
+            trabalho = {**trabalho, "modelo_real": modelo_real, "autoavaliacao": mesmo}
+            self.e.atualizar_trabalho(t["id"], julgamento=trabalho)
 
     def _consulta(self, t, anexos):
         snap = self.contexto_do_turno(t, anexos)
@@ -957,6 +1085,11 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                     raise Erro(404, "turno não pertence à conversa", "not_found")
                 if len(p) == 4 and metodo == "GET":
                     return t
+                if len(p) == 5 and p[4] == "julgar" and metodo == "POST":
+                    filho, novo = ex.criar_julgamento(cid, tid, _corpo(h))
+                    if novo:
+                        ex.despachar(filho)
+                    return (202 if novo else 200), {**filho, "novo": novo}
                 if len(p) == 5 and p[4] == "continuar-limite" and metodo == "POST":
                     doc = _corpo(h)
                     filho, novo, anexos = e.continuar_limite(cid, tid, doc.get("command_id"))

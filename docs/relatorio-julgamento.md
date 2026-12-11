@@ -1,0 +1,3 @@
+# Julgamento sob demanda
+
+A rota e o comando criam um turno filho idempotente, preservando a resposta original e usando o mesmo orçamento da conversa. O prompt inclui a pergunta, uma projeção redigida do snapshot e a resposta com a rubrica escolhida. A configuração de privacidade é conferida tanto ao criar quanto imediatamente antes de enviar. Fora do regime Livre, trocar de provedor externo exige confirmação; quando o provedor original de um turno Automático não pode ser comprovado, o envio externo também exige confirmação. O modelo escolhido para o julgamento é próprio do turno e não muda o padrão da conversa. Quando a identidade do modelo for conhecida, a interface sinaliza autoavaliação, incluindo aliases locais com o mesmo digest.
