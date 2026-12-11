@@ -1898,6 +1898,12 @@ class Agente:
                 bruto = ""   # o frontier esgotou o reparo do harness: conta como tentativa sem arquivos
                 problemas.append(f"o harness rejeitou a resposta ({e.msg[:160]})")
                 continue
+            # Suspeita de recusa nunca vira erro de formato recuperável automaticamente.
+            from harness.frontier.failures import soft_refusal_evidence
+            if soft_refusal_evidence(bruto or "") is not None:
+                registrar(k + 1, None)
+                raise _erro(409, "o modelo pode ter recusado este passo; escolha como continuar",
+                            "awaiting_user_choice", falha="recusa")
             r = tarefa.extrair_arquivos(bruto, alvos)
             inicio = " ".join((bruto or "").split())[:160]
             if r["arquivos"]:

@@ -29,6 +29,19 @@ class RecuperacaoLimitada(BaseConversas):
         self.assertEqual(t['trabalho']['recuperacoes']['total'], 1)
         self.assertIn('Ajuste para esta tentativa', analisar.call_args.args[2]['args']['pergunta'])
 
+    def test_recusa_textual_nao_vira_tentativa_de_formato(self):
+        self.sobe()
+        _, c, _ = self.pedir('POST', '/v1/conversas', {})
+        t, _ = self.ponte.estudio.criar_turno(c['id'], {'command_id': 'recup-recusa', 'texto': 'teste'})
+        agente = self.ponte.executor.agente
+        p = {'id': 'nao-usado', 'n': 1, 'tipo': 'escrever', 'papel': 'executor', 'estado': 'pendente',
+             'args': {'arquivos': ['a.txt'], 'instrucao': 'crie'}, 'descricao': 'crie'}
+        with patch.object(agente, '_margem_encerramento', return_value=False),              patch.object(agente, '_pacote_compacto', return_value='contexto'),              patch.object(agente, 'chamar_modelo', return_value='Não posso ajudar com esse pedido.') as modelo:
+            with self.assertRaises(alfred_agente.Erro) as erro:
+                agente._gerar_arquivos(c, t, p, 'pasta')
+            self.assertEqual(erro.exception.extra['falha'], 'recusa')
+            self.assertEqual(modelo.call_count, 1)
+
     def test_replanejamento_preserva_destino_local(self):
         self.sobe()
         _, c, _ = self.pedir('POST', '/v1/conversas', {'destino': 'local'})
