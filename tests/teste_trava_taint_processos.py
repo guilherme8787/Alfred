@@ -1,4 +1,5 @@
 import os
+import select
 import subprocess
 import sys
 import threading
@@ -21,6 +22,7 @@ class TravaTaintProcessos(BaseConversas):
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                  env={**os.environ, 'PYTHONPATH': os.path.abspath('backend')})
             self.addCleanup(lambda: p.poll() is None and p.kill())
+            self.assertTrue(select.select([p.stdout], [], [], 5)[0], 'processo filho não iniciou')
             self.assertEqual(p.stdout.readline().strip(), 'pronto')
             time.sleep(.2)
             self.assertIsNone(p.poll())
