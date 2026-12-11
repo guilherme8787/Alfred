@@ -1273,6 +1273,7 @@ DICAS = {
     "aviso_regime": "O padrão agora é o modo Livre: o Alfred executa direto na pasta, sem pedir aprovação. Suas "
                     "conversas antigas continuam no modo Protegido. Troque quando quiser em Opções → Modo ou com /modo.",
     "orcamento_liberado": "Os limites de conversa que não estavam definidos passaram a ser ilimitados. Se quiser, defina chamadas, tempo e gasto em Opções → Custo.",
+    "orcamento_origem_desconhecida": "Sua configuração anterior contém limites cuja origem não foi registrada. Eles foram preservados; confira chamadas, tempo e gasto em Opções → Custo e altere se quiser.",
     "skills": "Esta pasta tem instruções ou skills (AGENTS.md, SKILL.md). Elas nascem desligadas: ligue as que quiser "
               "em Opções → Skills e agentes.",
     "sandbox": "Comandos estão rodando direto na sua pasta. Se preferir isolar (sem rede, sem tocar o sistema), "
@@ -1310,6 +1311,32 @@ def dicas(ponte, e, conv):
         except Exception:  # noqa: BLE001 — não impedir a conversa se a configuração estiver indisponível
             pass
 
+    # Arquivos antigos não distinguem padrão herdado de escolha explícita.
+    # Avisar preservando os valores; nunca inferir que a pessoa os escolheu ou não.
+    if e.pref("migracao:orcamento_origem_desconhecida") is None:
+        try:
+            h = ponte.harness_http()
+            if not getattr(h.cfg, "harness_config", ""):
+                doc = h.local.harness_doc()
+                origem = {}
+                try:
+                    with open(os.path.join(h.local.pasta, "origem-limites-harness.json"), encoding="utf-8") as f:
+                        origem = json.load(f)
+                except (OSError, ValueError):
+                    pass
+                if not isinstance(origem, dict):
+                    origem = {}
+                if isinstance(doc, dict) and any(
+                    k in doc and doc[k] is not None and (
+                        not isinstance(origem.get(k), dict) or origem[k].get("origem") != "explicito"
+                        or origem[k].get("valor") != doc[k])
+                    for k in ("max_calls", "total_budget_s", "max_cost_usd")
+                ):
+                    e.definir_pref("dica:orcamento_origem_desconhecida", "pendente")
+            e.definir_pref("migracao:orcamento_origem_desconhecida", True)
+        except Exception:  # noqa: BLE001 — nenhuma dica impede a conversa
+            pass
+
     turnos_ = conv.get("turnos") or []
     ultimo_ = next((t for t in reversed(turnos_) if t["tipo"] != "comando"), None)
     vitoria = bool(ultimo_ and ultimo_["tipo"] == "agente" and ultimo_["estado"] == "concluido")
@@ -1330,6 +1357,8 @@ def dicas(ponte, e, conv):
         out.append({"id": "aviso_regime", "texto": DICAS["aviso_regime"], "aviso": True})
     if _estado_dica(e, "orcamento_liberado") == "pendente":
         out.append({"id": "orcamento_liberado", "texto": DICAS["orcamento_liberado"], "aviso": True})
+    if _estado_dica(e, "orcamento_origem_desconhecida") == "pendente":
+        out.append({"id": "orcamento_origem_desconhecida", "texto": DICAS["orcamento_origem_desconhecida"], "aviso": True})
     turnos = conv.get("turnos") or []
     if turnos and not conv.get("sandbox") and any(any(x.get("onde") == "pasta" for x in
                                                       (t.get("trabalho") or {}).get("terminal", [])) for t in turnos):
