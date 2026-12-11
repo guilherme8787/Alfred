@@ -53,3 +53,5 @@ A gestão experimental agora serializa abertura e exclusão de perfis e encerra 
 Foi adicionada uma trava experimental compartilhada entre a marcação local e o processamento da busca web: quando a marca local vence, a busca é bloqueada; quando a busca já começou, a marca aguarda sua conclusão. O encerramento enquanto aguarda a trava não inicia rede. Essa serialização não resolve, por si só, mudanças concorrentes de modo, cobertura de todas as fontes nem proibição de execução de comandos após conteúdo web; a integração ao produto continua pendente.
 
 As entradas centrais de execução de comandos no host e no sandbox passaram a recusar execução quando a conversa já recebeu conteúdo web externo; a verificação e a marca local são atômicas com a trava da busca. Por enquanto a recusa é conservadora e não oferece aprovação. Isso ainda não cobre todos os subprocessos auxiliares nem constitui liberação de navegação ao produto.
+
+A trava de taint atual é restrita ao processo do serviço. Várias instâncias compartilhando o mesmo banco exigem exclusão mútua interprocesso ou exclusividade comprovada antes da exposição do navegador.
