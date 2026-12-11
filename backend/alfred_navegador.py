@@ -337,27 +337,31 @@ def extrair_axtree_compacta(nos, descrever=None, limite=400):
     for no in (nos or [])[:min(max(int(limite), 0), 1000)]:
         if not isinstance(no, dict) or no.get('ignored'):
             continue
-        role = str((no.get('role') or {}).get('value') or '')
-        nome = str((no.get('name') or {}).get('value') or '')
-        valor = str((no.get('value') or {}).get('value') or '')
+        def campo(chave):
+            item = no.get(chave)
+            return str(item.get('value') or '') if isinstance(item, dict) else ''
+        role, nome, valor = campo('role'), campo('name'), campo('value')
         ident = no.get('backendDOMNodeId')
         protegido = role.lower() in ('password', 'passwordtextbox')
-        props = no.get('properties') or []
+        props = no.get('properties') if isinstance(no.get('properties'), list) else []
         protegido |= any(isinstance(p, dict) and str(p.get('name', '')).lower() in ('protected', 'password')
-                          and bool((p.get('value') or {}).get('value')) for p in props)
-        if role.lower() in ('textbox', 'searchbox'):
-            if descrever is None or not isinstance(ident, int):
-                protegido = True
-            else:
-                try:
-                    attrs = descrever(ident).get('attributes') or []
-                    pares = {str(attrs[i]).lower(): str(attrs[i + 1]).lower() for i in range(0, len(attrs) - 1, 2)}
-                    protegido |= pares.get('type') == 'password'
-                except Exception:
-                    protegido = True
+                          and isinstance(p.get('value'), dict) and bool(p['value'].get('value')) for p in props)
+        campo_editavel = role.lower() in ('textbox', 'searchbox', 'textfield', 'textfieldwithcombobox')
+        if descrever is None or not isinstance(ident, int):
+            protegido |= campo_editavel or bool(valor)
+        else:
+            try:
+                attrs = descrever(ident).get('attributes') or []
+                pares = {str(attrs[i]).lower(): str(attrs[i + 1]).lower() for i in range(0, len(attrs) - 1, 2)}
+                protegido |= pares.get('type') == 'password'
+            except Exception:
+                protegido |= campo_editavel or bool(valor)
         if protegido:
             nome = '[SENHA]'
             valor = '[SENHA]'
-        saida.append({'id': ident if isinstance(ident, int) else None, 'papel': limpar(role)[0][:80],
-                      'nome': limpar(nome)[0][:500], 'valor': limpar(valor)[0][:1000]})
+        def seguro(texto):
+            texto = re.sub(r'https?://[^\s<>"\']+', lambda m: redigir_url(m.group(0)), texto)
+            return limpar(texto)[0]
+        saida.append({'id': ident if isinstance(ident, int) else None, 'papel': seguro(role)[:80],
+                      'nome': seguro(nome)[:500], 'valor': seguro(valor)[:1000]})
     return saida

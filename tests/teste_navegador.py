@@ -110,8 +110,13 @@ class NavegadorOffline(unittest.TestCase):
         itens = nav.extrair_axtree_compacta(nos, descrever)
         self.assertEqual(itens[0]['valor'], '[SENHA]')
         self.assertNotIn('senha-real', str(itens))
+        estranho = [{**nos[0], 'role': {'value': 'generic'}}]
+        self.assertEqual(nav.extrair_axtree_compacta(estranho, descrever)[0]['valor'], '[SENHA]')
         self.assertEqual(itens[1]['valor'], 'valor comum')
         self.assertEqual(nav.extrair_axtree_compacta(nos)[1]['valor'], '[SENHA]')
+        externo = [{'role': {'value': 'link'}, 'name': {'value': 'https://user:pass@example.org/a?token=segredo'}}]
+        self.assertEqual(nav.extrair_axtree_compacta(externo)[0]['nome'], 'https://example.org/a')
+        self.assertEqual(nav.extrair_axtree_compacta([{'role': 'malformado'}])[0]['papel'], '')
 
     def test_url_sem_credenciais_query_ou_fragmento(self):
         self.assertEqual(nav.redigir_url('https://nome:senha@example.org/a?token=segredo#x'), 'https://example.org/a')
