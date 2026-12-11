@@ -547,6 +547,22 @@ try {
   await esperar(async () => (await win.getByTestId("conversa").innerText()).includes("Continuação no mesmo fio."), 20000);
   ok("limite de conversa explicado e removido inline; continuação respondeu no mesmo fio");
 
+  // Handoff estruturado não abre detalhes como erro; erro independente continua visível.
+  const simularHandoff = async (causa, outraFalha, permissao) => {
+    const passos = outraFalha ? [{ n: 1, tipo: "comando", descricao: "verificação", estado: "falhou", falha: true }] : [];
+    passos.push({ n: 2, tipo: "navegar", descricao: "ação pessoal", estado: "aguardando", falha: true });
+    const trabalho = { causa_erro: causa, retomada: { falha: causa, passo: 2 }, passos_log: passos };
+    execFileSync("python3", ["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('UPDATE turnos SET estado=?, trabalho=? WHERE conversa_id=? AND n=1',('falhou',sys.argv[3],sys.argv[2])); c.commit(); c.close()", path.join(tmp, "userdata", "alfred.db"), cidLimite, JSON.stringify(trabalho)]);
+    await ponte("pedir", "PUT", `/v1/conversas/${cidLimite}`, { permitir_web_externa: permissao });
+    await esperar(async () => await win.getByTestId("trabalho-1").getAttribute("data-causa") === causa &&
+      await win.getByTestId("trabalho-1").getAttribute("data-falha") === (outraFalha ? "1" : "0"), 10000);
+    if (!outraFalha && await win.getByTestId("trabalho-1").getAttribute("open") !== null) throw new Error("handoff abriu detalhes como erro");
+  };
+  await simularHandoff("login_necessario", false, true);
+  await simularHandoff("captcha_detectado", true, false);
+  await simularHandoff("captcha_detectado", false, true);
+  ok("login e CAPTCHA mantêm detalhes fechados sem esconder falha independente");
+
   // Falha após o controle carregar: não afirmar que a permissão foi alterada.
   await win.getByTestId("topo-opcoes").click();
   const permissaoIncerta = win.getByTestId("op-web-externa");

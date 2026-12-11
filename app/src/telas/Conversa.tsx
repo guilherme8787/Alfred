@@ -1,3 +1,4 @@
+import { deveAbrirDetalhes } from "./trabalho-falha";
 // Conversa (Fase S): abre pronta para pedir. Fio central limpo, trabalho recolhível (arquivos, diff,
 // saída de comandos), alterações com "Desfazer", recusa resolvida inline (modelo local, trocar,
 // reformular, manter), dicas dispensáveis. Pasta, modo e Opções no topo; Detalhes (contexto, diff,
@@ -117,10 +118,10 @@ function Trabalho({ t }: { t: any }) {
   const [copiado, setCopiado] = useState(false);
   if (t.tipo === "comando") return null;
   // Falha abre sozinha: passo que falhou, comando com código diferente de zero ou turno que falhou.
-  const comFalha = t.estado === "falhou" || (w.passos_log ?? []).some((p: any) => p.falha) ||
-    (w.terminal ?? []).some((x: any) => x.exit !== null && x.exit !== undefined && x.exit !== 0);
+  const comFalha = deveAbrirDetalhes(t);
   return (
-    <details className="trabalho" data-testid={`trabalho-${t.n}`} open={comFalha || undefined} data-falha={comFalha ? "1" : "0"}>
+    <details className="trabalho" data-testid={`trabalho-${t.n}`} open={comFalha || undefined} data-falha={comFalha ? "1" : "0"}
+      data-causa={w.causa_erro ?? w.retomada?.falha ?? undefined}>
       <summary>{t.estado === "executando" ? <><span className="girando" /> Trabalhando…</> : <>Detalhes da execução · {linhaTrabalho(t)}</>}</summary>
       <div className="evid">
         <div className="linha"><span className="nota" data-testid={`versao-turno-${t.n}`}>{versaoTexto(w.versao)}</span>

@@ -75,6 +75,8 @@ jobs:
         run: npm run test:allowlist-navegador
       - name: Notificação de navegador
         run: npm run test:notificacao-navegador
+      - name: Handoff visual sem erro técnico
+        run: npm run test:handoff-visual
       - name: Build (main, preload e renderer)
         run: npm run build
       - name: T10 — smoke do Electron com fakes (sem chamada real)

@@ -115,3 +115,5 @@ O processo principal prepara notificação e indicador de bandeja para a transi�
 A saída explícita pela bandeja ou pela interface considera a contagem de handoffs conhecida pelo processo principal e pede confirmação quando há navegador aguardando. Como essa contagem ainda não é reidratada após reinício e sessões reais ainda não emitem o evento, o aviso não encerra a implementação de handoff.
 
 Enquanto as opções estão abertas, o controle de consentimento consulta periodicamente o backend e também após gravar uma mudança; consultas anteriores são descartadas e o controle permanece desabilitado até confirmar o estado. O smoke altera a permissão no banco temporário sem emitir evento, simulando outra instância.
+
+A apresentação de detalhes distingue causas estruturadas de login ou CAPTCHA de falhas técnicas independentes. O passo de handoff identificado não abre os detalhes sozinho; erros em outros passos ou comandos continuam abrindo. A janela/handoff real ainda não está implementada.
