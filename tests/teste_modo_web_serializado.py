@@ -8,9 +8,23 @@ from unittest.mock import patch
 from teste_conversas import BaseConversas
 from teste_politica_atual_navegador import ProcessoMemoria
 import alfred_navegador as nav
+from alfred_trava import TravaComposta
 
 
 class ModoWebSerializado(BaseConversas):
+    def test_falha_na_segunda_trava_libera_a_primeira(self):
+        primeira = threading.Lock()
+        class Indisponivel:
+            def __enter__(self):
+                raise TimeoutError('trava ocupada')
+            def __exit__(self, *args):
+                return False
+        with self.assertRaises(TimeoutError):
+            with TravaComposta(primeira, Indisponivel()):
+                self.fail('não deve entrar')
+        self.assertTrue(primeira.acquire(blocking=False))
+        primeira.release()
+
     def test_modo_pendente_mais_restritivo_vigora_antes_de_reiniciar(self):
         self.sobe(); self.pedir('POST', '/v1/conversas', {})
         h = self.ponte.harness_http()
