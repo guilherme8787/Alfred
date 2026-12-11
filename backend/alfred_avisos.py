@@ -133,6 +133,17 @@ def aviso(erro, turno=None, conv=None):
     # antes dos textos de diagnóstico ou do destino escolhido.
     if not causa:
         causa = next((c for c in ("budget_exhausted", "timeout") if re.search(r"\b" + c + r"\b", b)), None)
+    navegador = {
+        "sem_navegador": ("Não encontrei um navegador compatível neste computador. Configure um navegador e tente de novo.", OPCOES, TENTAR),
+        "navegador_bloqueado_modo": ("A navegação externa está bloqueada pelo modo de privacidade desta conversa.", OPCOES),
+        "dominio_bloqueado": ("Este domínio não está autorizado ou aponta para uma rede bloqueada.", OPCOES),
+        "login_necessario": ("O site precisa de login. Continue na janela do navegador para entrar pessoalmente.",),
+        "captcha_detectado": ("O site pediu uma verificação. Conclua-a pessoalmente na janela do navegador.",),
+        "navegador_ocupado": ("O navegador desta conversa já está em uso. Aguarde e tente de novo.", TENTAR),
+    }
+    if causa in navegador:
+        texto, *saidas = navegador[causa]
+        return _sem(texto, *saidas, tipo=causa)
     if causa == "budget_exhausted":
         return _sem("O limite desta conversa foi atingido. Aumente ou remova o limite em Opções para continuar.",
                     {"id": "continuar_limite", "rotulo": "Remover limite e continuar"} if trab.get("tentou_executar") is False and not turno.get("preset") else None,
