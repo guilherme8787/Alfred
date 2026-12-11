@@ -83,6 +83,7 @@ class ExtratorLocal:
             tags = json.loads(r.read(4 * 1024 * 1024))
         modelos = [m.get('name') for m in tags.get('models', []) if isinstance(m, dict) and
                    isinstance(m.get('name'), str) and not is_remote_model(m['name']) and
+                   not m.get('remote_host') and not m.get('remote_model') and
                    not is_embedding_model(m['name'], m.get('details'))]
         if not modelos:
             return []
