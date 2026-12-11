@@ -5,3 +5,5 @@ A descoberta usa apenas navegadores já instalados. O perfil dedicado é privado
 Este transporte isolado ainda não autoriza navegação pelo agente. A matriz de segurança, as políticas de rede, os níveis de ação, o taint gate e o handoff pertencem às tarefas seguintes e são necessários antes de expor o navegador ao renderer ou ao modelo.
 
 Validação adicional: com o Google Chrome já instalado, uma execução temporária sob `bwrap --unshare-net` criou o perfil em `/dev/shm`, conectou ao endpoint CDP loopback e obteve `Page.getNavigationHistory`; o processo foi encerrado e o perfil temporário removido. Nenhum endereço externo foi acessado e nenhuma instalação ocorreu.
+
+No mesmo isolamento sem rede, uma página `data:` com campo de senha de teste foi lida pela árvore de acessibilidade real do Chrome: o valor apareceu como `[SENHA]` e o texto de teste não apareceu na saída.
