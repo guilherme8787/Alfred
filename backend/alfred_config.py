@@ -241,6 +241,8 @@ class ConfigLocal:
         os.makedirs(pasta, mode=0o700, exist_ok=True)
         os.chmod(pasta, 0o700)
         os.makedirs(estado, mode=0o700, exist_ok=True)
+        from alfred_trava import trava_da_configuracao
+        self.trava_modo = trava_da_configuracao(pasta)
 
     def perfil_global(self):
         caminho = os.path.join(self.pasta, "PERFIL.md")
@@ -314,7 +316,11 @@ class ConfigLocal:
         return _ler(self.arq_harness, None)
 
     def salvar(self, doc, validar_harness):
-        """Tudo ou nada. Devolve (mudou, reiniciar)."""
+        """Tudo ou nada; serializa mudanças de modo com buscas web."""
+        with self.trava_modo:
+            return self._salvar(doc, validar_harness)
+
+    def _salvar(self, doc, validar_harness):
         if not isinstance(doc, dict) or not doc or set(doc) - {"app", "harness", "presets"}:
             raise ErroConfig("envie um objeto com app, harness e/ou presets")
         atual_app = self.app()

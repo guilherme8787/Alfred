@@ -30,7 +30,7 @@ class PoliticaAtual(BaseConversas):
         e.atualizar_conversa(conversa['id'], {'permitir_web_externa': True})
         e.definir_dominios_navegador(conversa['id'], ['exemplo.test'])
         perfis = nav.PerfisNavegador(str(self.dados))
-        gerente = nav.GerenciadorPerfisNavegador(e, perfis, consultar_modo=modo)
+        gerente = nav.GerenciadorPerfisNavegador(e, perfis, consultar_modo=modo, trava_modo=threading.RLock())
         politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         patch_processo = patch.object(nav, 'ProcessoNavegadorIsolado', ProcessoMemoria)
         patch_processo.start(); self.addCleanup(patch_processo.stop)
@@ -62,7 +62,8 @@ class PoliticaAtual(BaseConversas):
         self.sobe(); _, c, _ = self.pedir('POST', '/v1/conversas', {})
         e = self.ponte.estudio
         e.atualizar_conversa(c['id'], {'permitir_web_externa': True})
-        g = nav.GerenciadorPerfisNavegador(e, nav.PerfisNavegador(str(self.dados)), consultar_modo=lambda: 'normal')
+        g = nav.GerenciadorPerfisNavegador(e, nav.PerfisNavegador(str(self.dados)), consultar_modo=lambda: 'normal',
+                                            trava_modo=threading.RLock())
         politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['nao-autorizado.test'])
         with patch.object(nav, 'ProcessoNavegadorIsolado', ProcessoMemoria):
             with self.assertRaises(nav.ErroNavegador):
@@ -128,7 +129,7 @@ class PoliticaAtual(BaseConversas):
         e = self.ponte.estudio
         estado = {'modo': 'normal'}
         g = nav.GerenciadorPerfisNavegador(e, nav.PerfisNavegador(str(self.dados)),
-                                         consultar_modo=lambda: estado['modo'])
+                                         consultar_modo=lambda: estado['modo'], trava_modo=threading.RLock())
         for modo, destino, consentimento in (('privado', 'auto', True), ('offline', 'auto', True),
                                              ('normal', 'local', True), ('normal', 'auto', False)):
             with self.subTest(modo=modo, destino=destino, consentimento=consentimento):
@@ -150,8 +151,8 @@ class PoliticaAtual(BaseConversas):
         e.atualizar_conversa(c['id'], {'permitir_web_externa': True})
         g = nav.GerenciadorPerfisNavegador(e, nav.PerfisNavegador(str(self.dados)))
         politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        ProcessoMemoria.ultimo = None
         with patch.object(nav, 'ProcessoNavegadorIsolado', ProcessoMemoria):
             with self.assertRaises(nav.ErroNavegador):
                 g._criar_sessao_experimental(c['id'], 'chrome', politica)
-        self.assertFalse(ProcessoMemoria.ultimo.iniciou)
-        self.assertTrue(ProcessoMemoria.ultimo.fechado.is_set())
+        self.assertIsNone(ProcessoMemoria.ultimo)

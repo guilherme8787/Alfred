@@ -71,12 +71,45 @@ class TravaBanco:
         return False
 
 
+class TravaComposta:
+    """Adquire em ordem fixa e libera em ordem inversa, inclusive em falha."""
+    def __init__(self, primeira, segunda):
+        self.primeira, self.segunda = primeira, segunda
+
+    def __enter__(self):
+        self.primeira.__enter__()
+        try:
+            self.segunda.__enter__()
+        except BaseException:
+            self.primeira.__exit__(None, None, None)
+            raise
+        return self
+
+    def __exit__(self, tipo, valor, traceback):
+        try:
+            self.segunda.__exit__(tipo, valor, traceback)
+        finally:
+            self.primeira.__exit__(tipo, valor, traceback)
+        return False
+
+
 def trava_do_banco(caminho):
     banco = os.path.realpath(os.path.abspath(caminho))
     st_banco = os.stat(banco, follow_symlinks=False)
     if not stat.S_ISREG(st_banco.st_mode) or st_banco.st_nlink != 1:
         raise OSError('banco não é arquivo regular exclusivo')
-    caminho = banco + '.taint.lock'
+    return _trava_de_arquivo(banco + '.taint.lock')
+
+
+def trava_da_configuracao(pasta):
+    pasta = os.path.realpath(os.path.abspath(pasta))
+    st = os.stat(pasta, follow_symlinks=False)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise OSError('diretório de configuração inseguro')
+    return _trava_de_arquivo(os.path.join(pasta, '.modo.lock'))
+
+
+def _trava_de_arquivo(caminho):
     fd = os.open(caminho, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     try:
         st = os.fstat(fd)

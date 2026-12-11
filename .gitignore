@@ -10,6 +10,7 @@ __pycache__/
 *.db-wal
 *.db-shm
 *.taint.lock
+.modo.lock
 .env
 .env.*
 

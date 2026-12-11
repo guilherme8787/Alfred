@@ -50,7 +50,8 @@ class GestaoPerfis(BaseConversas):
         self.pedir('POST', '/v1/conversas', {})  # inicializa o estudo sob demanda
         self.e = self.ponte.estudio
         self.perfis = nav.PerfisNavegador(str(self.dados))
-        self.g = nav.GerenciadorPerfisNavegador(self.e, self.perfis)
+        self.g = nav.GerenciadorPerfisNavegador(self.e, self.perfis, consultar_modo=lambda: 'normal',
+                                                trava_modo=threading.RLock())
         self.patch_processo = patch.object(nav, 'ProcessoNavegadorIsolado', ProcessoFake)
         self.patch_controle = patch.object(nav, 'NavegadorLeituraExperimental', ControleFake)
         self.patch_processo.start(); self.patch_controle.start()

@@ -1524,6 +1524,10 @@ class NavegadorLeituraExperimental:
             self._navegacao_lock.release()
 
     def observar(self):
+        with self.trava_taint:
+            return self._observar_protegido()
+
+    def _observar_protegido(self):
         with self._lock:
             if (self.canal is None or self._parar.is_set() or self._navegacao_lock.locked()
                     or not self._pagina_confiavel or not self.politica.leu_conteudo_web_externo):
@@ -1815,12 +1819,13 @@ class PerfisNavegador:
 
 class GerenciadorPerfisNavegador:
     """Gestão interna experimental; sem rotas para agente ou interface."""
-    def __init__(self, estudio, perfis, consultar_modo=None):
+    def __init__(self, estudio, perfis, consultar_modo=None, trava_modo=None):
         if (not isinstance(perfis, PerfisNavegador) or estudio.ao_apagar_conversa is not None
                 or estudio.ao_finalizar_apagar_conversa is not None):
             raise ErroNavegador('gestão de perfis indisponível')
         self.estudio, self.perfis = estudio, perfis
         self.consultar_modo = consultar_modo if callable(consultar_modo) else lambda: None
+        self.trava_modo = trava_modo
         self._lock = threading.RLock()
         self._sessoes, self._travas, self._excluindo, self._etapas = {}, {}, set(), set()
         self.recuperar_exclusoes_pendentes()
@@ -1834,6 +1839,8 @@ class GerenciadorPerfisNavegador:
 
     def _criar_sessao_experimental(self, cid, executavel, politica):
         with self.estudio.trava_taint_navegador, self._lock:
+            if not hasattr(self.trava_modo, '__enter__') or not hasattr(self.trava_modo, '__exit__'):
+                raise ErroNavegador('trava do modo de privacidade é obrigatória')
             identidade = self.estudio.identidade_navegador(cid)
             chave = (cid, identidade)
             if chave in self._excluindo or chave in self._sessoes or chave in self._travas:
@@ -1852,10 +1859,12 @@ class GerenciadorPerfisNavegador:
                             and conversa['regime'] == politica.regime
                             and conversa['permitir_web_externa'] is True and politica.permitir_web_externa
                             and politica.dominios.issubset(self.estudio.dominios_navegador_autorizados(cid)))
+                from alfred_trava import TravaComposta
+                trava_busca = TravaComposta(self.estudio.trava_taint_navegador, self.trava_modo)
                 controle = NavegadorLeituraExperimental(
                     processo, politica,
                     lambda: self.estudio.marcar_taint_navegador(cid, 'web', identidade),
-                    lambda: self.estudio.taint_navegador(cid, identidade), self.estudio.trava_taint_navegador,
+                    lambda: self.estudio.taint_navegador(cid, identidade), trava_busca,
                     validar_estado=validar_estado)
                 self._sessoes[chave] = controle
                 try:

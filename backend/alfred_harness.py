@@ -847,6 +847,16 @@ class HarnessHTTP:
                 "sandbox_rede": "desligada (travada)",
                 "caminhos": {"config": self.local.pasta, "estado": self.estado}}
 
+    def modo_navegador(self):
+        """Nunca relaxa o modo em execução nem uma alteração pendente."""
+        with self.local.trava_modo:
+            pendente = self.local.app()['modo']
+            if 'offline' in (self.modo, pendente):
+                return 'offline'
+            if 'privado' in (self.modo, pendente):
+                return 'privado'
+            return 'normal' if self.modo == pendente == 'normal' else None
+
     def salvar_config(self, doc):
         """G08: grava tudo ou nada. Modo e harness exigem reiniciar o sidecar."""
         limites_escolhidos = None
