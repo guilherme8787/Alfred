@@ -990,6 +990,11 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                                 pass
                     e.apagar_projeto(pid)
                     return {"id": pid, "object": "alfred.projeto", "apagado": True}
+            if len(p) == 3 and p[2] == "navegador" and metodo == "PUT":
+                doc = _corpo(h)
+                if not isinstance(doc, dict) or set(doc) != {"dominios"}:
+                    raise Erro(400, "informe somente a lista de domínios")
+                return {"projeto_id": pid, "dominios": e.definir_dominios_navegador_projeto(pid, doc["dominios"])}
             if len(p) == 3 and p[2] == "conversas" and metodo == "GET":
                 e.projeto(pid)
                 return {"object": "list", "data": e.conversas(projeto_id=pid)}
@@ -1036,6 +1041,11 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                 return {"id": cid, "object": "alfred.conversa", "apagada": True, "worktree": wt}
             return None
         sub = p[2]
+        if sub == "navegador" and len(p) == 4 and p[3] == "dominio" and metodo == "POST":
+            doc = _corpo(h)
+            if not isinstance(doc, dict) or set(doc) != {"dominios"}:
+                raise Erro(400, "informe somente a lista de domínios")
+            return {"conversa_id": cid, "dominios": e.definir_dominios_navegador(cid, doc["dominios"])}
         if sub == "diretorios":
             if metodo == "GET":
                 return {"object": "list", "data": e.conversa(cid)["diretorios"]}

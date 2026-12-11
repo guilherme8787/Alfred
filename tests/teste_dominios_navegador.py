@@ -51,3 +51,24 @@ class DominiosNavegador(BaseConversas):
         with self.assertRaises(ap.Erro) as erro:
             e.dominios_navegador_autorizados(c['id'])
         self.assertEqual(erro.exception.codigo, 409)
+
+    def test_rotas_de_dominios_validam_e_isolam_conversa_e_projeto(self):
+        self.sobe()
+        _, p, _ = self.pedir('POST', '/v1/projetos', {'nome': 'Um'})
+        _, c, _ = self.pedir('POST', '/v1/conversas', {'projeto_id': p['id']})
+        _, outra, _ = self.pedir('POST', '/v1/conversas', {})
+        projeto = f"/v1/projetos/{p['id']}/navegador"
+        conversa = f"/v1/conversas/{c['id']}/navegador/dominio"
+        status, corpo, _ = self.pedir('PUT', projeto, {'dominios': ['EXEMPLO.test.']})
+        self.assertEqual((status, corpo['dominios']), (200, ['exemplo.test']))
+        status, corpo, _ = self.pedir('POST', conversa, {'dominios': ['outro.test']})
+        self.assertEqual((status, corpo['dominios']), (200, ['outro.test']))
+        self.assertEqual(self.ponte.estudio.dominios_navegador_autorizados(c['id']), ['exemplo.test', 'outro.test'])
+        self.assertEqual(self.ponte.estudio.dominios_navegador_autorizados(outra['id']), [])
+        for metodo, rota in [('PUT', projeto), ('POST', conversa)]:
+            for invalido in ({}, {'dominios': ['127.0.0.1']}, {'dominios': [], 'outra': True}):
+                status, _, _ = self.pedir(metodo, rota, invalido)
+                self.assertEqual(status, 400)
+        status, _, _ = self.pedir('POST', '/v1/conversas/inexistente/navegador/dominio', {'dominios': []})
+        self.assertEqual(status, 404)
+        self.assertEqual(self.ponte.estudio.dominios_navegador_autorizados(c['id']), ['exemplo.test', 'outro.test'])

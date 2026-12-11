@@ -16,6 +16,7 @@
     "start": "npm run build && electron .",
     "smoke": "node test/smoke.mjs",
     "test:markdown": "node test/markdown.mjs",
+    "test:allowlist-navegador": "node test/allowlist-navegador.mjs",
     "dist": "npm run build && npm run build:sidecar && electron-builder --linux AppImage deb --publish never",
     "build:sidecar": "./build/build-sidecar.sh",
     "icones": "electron build/icones.mjs"

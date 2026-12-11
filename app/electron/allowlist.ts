@@ -54,6 +54,7 @@ export const REGRAS: Regra[] = [
   r("POST", "/v1/projetos/importar"),
   r("GET", `/v1/projetos/${PROJ}`),
   r("PUT", `/v1/projetos/${PROJ}`),
+  r("PUT", `/v1/projetos/${PROJ}/navegador`),
   r("DELETE", `/v1/projetos/${PROJ}`),
   r("GET", `/v1/projetos/${PROJ}/(conversas|indice)`),
   r("POST", `/v1/projetos/${PROJ}/indexar`),
@@ -68,6 +69,7 @@ export const REGRAS: Regra[] = [
   r("POST", `/v1/conversas/${CONVERSA}/(indexar|contexto|turnos|terminal)`),
   r("POST", `/v1/conversas/${CONVERSA}/diff/(trecho|commit|aplicar|pr)`),
   // 2.3.3: tarefa que parou num passo continua dele (outro destino, pular ou encerrar)
+  r("POST", `/v1/conversas/${CONVERSA}/navegador/dominio`),
   r("POST", `/v1/conversas/${CONVERSA}/planos/${PLANO}/retomar`),
   r("DELETE", `/v1/conversas/${CONVERSA}/permissoes`),
   r("GET", `/v1/conversas/${CONVERSA}/turnos/${TURNO}`),
