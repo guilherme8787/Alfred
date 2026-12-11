@@ -670,8 +670,7 @@ class PoliticaNavegador:
             conn.sock = sock
             caminho = (u.path or '/') + (('?' + u.query) if u.query else '')
             cab_host = host + ((':' + str(porta)) if porta != (443 if u.scheme == 'https' else 80) else '')
-            conn.request('GET', caminho, headers={'Host': cab_host, 'Accept-Encoding': 'identity',
-                                                  'User-Agent': 'Alfred-Navegador'})
+            conn.request('GET', caminho, headers={'Host': cab_host, 'Accept-Encoding': 'identity'})
             restante = fim - time.monotonic()
             if restante <= 0:
                 raise ErroNavegador('busca externa excedeu o prazo')
