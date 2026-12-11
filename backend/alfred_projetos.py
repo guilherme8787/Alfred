@@ -20,6 +20,7 @@ import time
 import uuid
 
 import alfred_fontes as fontes
+from alfred_trava import trava_do_banco
 
 _AQUI = os.path.dirname(os.path.abspath(__file__))
 _SRC = os.path.join(os.path.dirname(_AQUI), "harness", "src")
@@ -402,7 +403,7 @@ class Estudio:
         self.ao_concluir_turno = None
         self.ao_apagar_conversa = None
         self._exclusao_lock = threading.RLock()
-        self.trava_taint_navegador = threading.RLock()
+        self.trava_taint_navegador = trava_do_banco(memoria.caminho)
         self.ao_ajuste = None  # ligado ao barramento pelo montador (evento "ajuste" só com ids)
         self._indexando = {}
         self._idx_lock = threading.Lock()
