@@ -90,3 +90,34 @@ def coletar(estudio, conv, pedido, harness, recuperar=None):
             passos.append({'tipo': 'comando', 'comando': comando_real, 'exit': resultado.exit_code})
             evidencias.append({'referencia': f'saída de {comando_real} (exit {resultado.exit_code})', 'texto': saida})
     return {'passos': passos, 'evidencias': evidencias, 'avisos': avisos}
+
+
+RE_CITACAO = re.compile(r"(?<![\w/.-])([\w.-]+(?:/[\w.-]+)*\.[A-Za-z0-9]{1,10}):(\d+)(?:-(\d+))?(?![\d-])")
+
+
+def conferir_citacoes(resposta, itens):
+    """Só aceita referências de linhas efetivamente incluídas no snapshot; não julga o conteúdo semântico."""
+    permitidas = {}
+    comandos = []
+    for item in itens:
+        fonte = item.get('fonte', {})
+        if not fonte.get('investigacao'):
+            continue
+        ref = fonte.get('referencia', '')
+        m = RE_CITACAO.fullmatch(ref)
+        if m:
+            linhas = {int(n) for n in re.findall(r'(?m)^(\d+):', item.get('texto', ''))}
+            permitidas.setdefault(m.group(1), set()).update(linhas)
+        elif ref.startswith('saída de '):
+            comandos.append(ref)
+    citacoes = RE_CITACAO.findall(resposta or '')
+    for arq, inicio, fim in citacoes:
+        try:
+            primeiro, ultimo = int(inicio), int(fim or inicio)
+        except ValueError:
+            return False
+        linhas = permitidas.get(arq, set())
+        if primeiro > ultimo or ultimo - primeiro + 1 > len(linhas) or not all(
+                n in linhas for n in range(primeiro, ultimo + 1)):
+            return False
+    return bool(citacoes or any(ref in (resposta or '') for ref in comandos))

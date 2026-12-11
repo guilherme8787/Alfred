@@ -510,7 +510,8 @@ class Executor:
         incluidos = [i["fonte"]["referencia"] for i in (snap or {}).get("pacote", {}).get("itens", [])
                      if i.get("fonte", {}).get("investigacao")]
         self.e.atualizar_trabalho(t["id"], investigacao={"passos": plano["passos"], "fontes": incluidos,
-                                                          "avisos": plano["avisos"]})
+                                                          "avisos": plano["avisos"],
+                                                          "snapshot_id": snap["id"] if snap else None})
         if not incluidos:
             self.e.atualizar_trabalho(t["id"], tentou_executar=False)
             self.e.concluir_turno(t["id"], estado="concluido", custo=0, custo_conhecido=True, dur_ms=None,
@@ -582,14 +583,23 @@ class Executor:
             self.publicar("decisao_nova", {"choice_id": ucr.choice_id, "request_id": res.request_id,
                                            "conversa_id": t["conversa_id"], "turno_id": t["id"]})
         elif res.valid or st in ("success", "produced_unchecked"):
-            saude = aviso_saude_local(res.source.value, res.output, t.get("pedido", ""))
+            resposta = res.output or ""
+            if t.get("tipo") == "consulta_investigativa":
+                import alfred_investigacao
+                investigacao = t.get("trabalho", {}).get("investigacao", {})
+                snap = self.e.snapshot(investigacao.get("snapshot_id"))
+                if not alfred_investigacao.conferir_citacoes(resposta, snap["pacote"]["itens"]):
+                    resposta = ("Não foi possível validar as citações da resposta contra as evidências coletadas. "
+                                "Consulte as fontes verificadas nos detalhes ou tente novamente.")
+                    trabalho["citacoes_nao_validadas"] = True
+            saude = aviso_saude_local(res.source.value, resposta, t.get("pedido", ""))
             if saude:
                 trabalho["aviso_saude"] = saude
             art = self.e.gravar_artefato(conversa_id=t["conversa_id"], turno_id=t["id"], request_id=res.request_id,
-                                         tipo="resultado", nome=f"turno-{t['n']}.md", conteudo=res.output or "",
+                                         tipo="resultado", nome=f"turno-{t['n']}.md", conteudo=resposta,
                                          meta={"validacao": res.validation_level.value, "modelo": res.model})
             trabalho["artefatos"] = [art["id"]]
-            self.e.concluir_turno(t["id"], estado="concluido", resposta=res.output or "", custo=res.cost_usd,
+            self.e.concluir_turno(t["id"], estado="concluido", resposta=resposta, custo=res.cost_usd,
                                   custo_conhecido=custo_conhecido, dur_ms=res.duration_ms,
                                   resultado={"request_id": res.request_id, "status": st},
                                   trabalho={**t.get("trabalho", {}), **trabalho})

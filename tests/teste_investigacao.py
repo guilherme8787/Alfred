@@ -17,6 +17,7 @@ class ConsultaInvestigativa(BaseConversas):
         self.claude.queue({'kind': 'ok', 'text': 'A função soma retorna a soma (src/util.py:1).'})
         t = self.turno(c['id'], 'Analise o código do arquivo src/util.py e explique.', 'investigar-1')
         self.assertEqual((t['tipo'], t['estado']), ('consulta_investigativa', 'concluido'))
+        self.assertIn('src/util.py:1', t['resposta'])
         self.assertIn('src/util.py:1', t['trabalho']['investigacao']['fontes'])
         self.assertLessEqual(len(t['trabalho']['investigacao']['passos']), 4)
         enviado = self.claude.calls()[0]['stdin']
@@ -52,6 +53,16 @@ class ConsultaInvestigativa(BaseConversas):
             with self.subTest(comando=comando), self.assertRaises(ap.Erro):
                 inv.validar_comando(comando, {'arquivo.txt': b'dados'})
         self.assertEqual(inv.validar_comando('cat arquivo.txt', {'arquivo.txt': b'dados'}), ['cat', 'arquivo.txt'])
+
+    def test_referencia_inventada_nao_e_exibida_como_resposta(self):
+        self.sobe()
+        repo = repo_exemplo(self.dados)
+        _, c, _ = self.pedir('POST', '/v1/conversas', {'pasta': str(repo)})
+        self.claude.queue({'kind': 'ok', 'text': 'O segredo está em src/util.py:999.'})
+        t = self.turno(c['id'], 'Analise o código src/util.py e explique.', 'investigar-invalida')
+        self.assertIn('Não foi possível validar', t['resposta'])
+        self.assertNotIn('src/util.py:999', t['resposta'])
+        self.assertTrue(t['trabalho']['citacoes_nao_validadas'])
 
     def test_sem_fontes_nao_inventa_resposta(self):
         self.sobe()
