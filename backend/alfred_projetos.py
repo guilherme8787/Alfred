@@ -1425,7 +1425,7 @@ class Estudio:
             self.db.execute("BEGIN")
             try:
                 for t in ("turnos", "contexto_snapshots", "artefatos", "conversa_diretorios", "aprovacoes",
-                          "permissoes_conversa", "planos", "catalogo_fixos", "skill_uso", "supervisoes"):
+                          "permissoes_conversa", "planos", "catalogo_fixos", "skill_uso", "supervisoes", "ajustes"):
                     if t == "supervisoes":
                         self.db.execute("DELETE FROM supervisao_rodadas WHERE supervisao_id IN (SELECT id FROM"
                                         " supervisoes WHERE conversa_id=?)", (cid,))
