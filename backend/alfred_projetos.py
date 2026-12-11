@@ -402,6 +402,7 @@ class Estudio:
         self.ao_concluir_turno = None
         self.ao_apagar_conversa = None
         self._exclusao_lock = threading.RLock()
+        self.trava_taint_navegador = threading.RLock()
         self.ao_ajuste = None  # ligado ao barramento pelo montador (evento "ajuste" só com ids)
         self._indexando = {}
         self._idx_lock = threading.Lock()
@@ -1192,7 +1193,7 @@ class Estudio:
             raise Erro(400, 'tipo de taint inválido')
         if tipo == 'web' and identidade is None:
             raise Erro(400, 'identidade da sessão de navegador é obrigatória')
-        with self.lock:
+        with self.trava_taint_navegador, self.lock:
             self._conversa(cid)
             self._verificar_identidade_navegador(cid, identidade)
             chave = 'taint_navegador:' + cid

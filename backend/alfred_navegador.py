@@ -5,6 +5,7 @@ completa de segurança e não é autorizado por sua existência.
 """
 import base64
 import ctypes
+import contextlib
 import hashlib
 import json
 import os
@@ -1184,13 +1185,14 @@ class NavegadorLeituraExperimental:
     """
     MAX_REQUISICOES = 64
 
-    def __init__(self, processo, politica, registrar_taint, consultar_taint):
+    def __init__(self, processo, politica, registrar_taint, consultar_taint, trava_taint=None):
         if not isinstance(processo, ProcessoNavegadorIsolado) or not isinstance(politica, PoliticaNavegador):
             raise ErroNavegador('processo isolado e política são obrigatórios')
         if not callable(registrar_taint) or not callable(consultar_taint):
             raise ErroNavegador('registro e consulta persistente de taint são obrigatórios')
         self.processo, self.politica = processo, politica
         self.registrar_taint, self.consultar_taint = registrar_taint, consultar_taint
+        self.trava_taint = trava_taint if trava_taint is not None else contextlib.nullcontext()
         self.canal, self.sessao, self._thread = None, None, None
         self._parar = threading.Event()
         self._lock = threading.RLock()
@@ -1254,6 +1256,12 @@ class NavegadorLeituraExperimental:
                           sessao=self.sessao)
 
     def _atender(self, evento):
+        with self.trava_taint:
+            if self._parar.is_set():
+                return
+            self._atender_serializado(evento)
+
+    def _atender_serializado(self, evento):
         params = evento.get('params')
         if (evento.get('sessionId') != self.sessao or not isinstance(params, dict)
                 or not isinstance(params.get('requestId'), str) or not isinstance(params.get('request'), dict)):
@@ -1549,7 +1557,7 @@ class GerenciadorPerfisNavegador:
             controle = NavegadorLeituraExperimental(
                 processo, politica,
                 lambda: self.estudio.marcar_taint_navegador(cid, 'web', identidade),
-                lambda: self.estudio.taint_navegador(cid, identidade))
+                lambda: self.estudio.taint_navegador(cid, identidade), self.estudio.trava_taint_navegador)
             # Registrar antes de iniciar permite recuperar falhas de encerramento.
             self._sessoes[chave] = controle
             try:

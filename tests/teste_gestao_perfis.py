@@ -19,7 +19,7 @@ class ControleFake:
     continuar = None
     falhar_ao_fechar = False
 
-    def __init__(self, processo, politica, registrar, consultar):
+    def __init__(self, processo, politica, registrar, consultar, trava=None):
         self.processo = processo
         self.fechou = False
 
