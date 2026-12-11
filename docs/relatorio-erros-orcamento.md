@@ -1,6 +1,6 @@
-# Erros e orçamento — preparação da release 2.3.5
+# Erros e orçamento — release 2.3.5
 
-A versão 2.3.5 está preparada para publicação; a publicação depende do CI da revisão de release. As lacunas dos outros épicos permanecem registradas abaixo.
+A [release 2.3.5](https://github.com/guilherme8787/Alfred/releases/tag/v2.3.5) foi publicada a partir do commit `9df32e0`. O [CI da revisão](https://github.com/guilherme8787/Alfred/actions/runs/48780423471) passou em todos os jobs, inclusive pacote e T11. Os quatro arquivos publicados foram baixados e os dois pacotes conferidos por SHA-256; o manifesto de atualização coincide com o testado. As lacunas dos outros épicos permanecem registradas abaixo.
 
 ## Causa identificada
 
@@ -69,11 +69,11 @@ Chamadas: 4 / 5; tempo observado: 0.006 s; tempo debitado: 0.005696531989087816 
 - Indicador de progresso e tempo decorrido durante geração local longa: fora desta rodada.
 - A origem de valores antigos não era registrada: deixar o padrão `5` e escolher `5` produziam o mesmo arquivo. Por decisão expressa do operador, a migração libera uma vez valores sem origem comprovada e preserva os marcados explicitamente; configurações fornecidas por `--harness-config` não são alteradas. Uma intenção persistida permite retomar após interrupção e uma dica informa o que mudou.
 - A contabilidade diária separa tentativas observadas de chamadas debitadas para falhas identificadas antes da geração. Novos resultados registram custo por tentativa para separar resultados mistos; registros anteriores sem essa informação mantêm tratamento conservador.
-- Concluir o CI da revisão de release e a publicação.
+- Concluir os demais épicos, incluindo os impedimentos específicos registrados abaixo.
 - Concluir os demais épicos do plano mestre.
 - TASK-03: a auditoria encontrou resultados e extras do harness nomeados por hash de `request_id`, sem índice reverso por conversa; chamadas diretas podem usar `conversation_id` com `request_id` arbitrário, que não fica ligado a um turno no SQLite. Sem esse vínculo, apagar por prefixo de turno não prova eliminação completa e pode deixar resíduos. A exclusão completa requer um índice de associação e tratamento dos dados antigos antes de ser declarada concluída.
 - TASK-05: o harness só decide recusa, política e validação depois de receber o artefato; publicar deltas antes dessa decisão poderia expor conteúdo de um resultado que o contrato não permite entregar. O redator também reconhece padrões que atravessam fragmentos, incluindo chaves privadas multilinha. É necessário um contrato de streaming que preserve essas garantias antes de emitir texto ao renderer.
 
-A escolha de liberar valores ambíguos resolve a migração operacional sem inventar uma origem histórica. Os testes específicos cobrem preservação explícita, execução única, concorrência cooperativa, interrupção antes e depois da gravação, arquivo externo e aviso em caso de falha; a validação local integrada e a prova de atualização passaram; CI da revisão de release e publicação ainda precisam ser concluídos. Alterações simultâneas feitas por versões antigas ou editores externos que ignorem a trava não são serializadas; a atualização deve ocorrer com as instâncias antigas encerradas.
+A escolha de liberar valores ambíguos resolve a migração operacional sem inventar uma origem histórica. Os testes específicos cobrem preservação explícita, execução única, concorrência cooperativa, interrupção antes e depois da gravação, arquivo externo e aviso em caso de falha; a validação local integrada, o CI da revisão, a publicação e a prova de atualização passaram. Alterações simultâneas feitas por versões antigas ou editores externos que ignorem a trava não são serializadas; a atualização deve ocorrer com as instâncias antigas encerradas.
 
 A exclusão também remove os registros de `ajustes` associados à conversa dentro da transação, com teste de isolamento entre conversas. As cópias de pontos de retorno e a associação dos arquivos legados do harness continuam pendentes; a exclusão completa ainda não foi declarada.
