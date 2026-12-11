@@ -28,6 +28,22 @@ function useReinicio() {
   return { reiniciar, modal };
 }
 
+function PerfilGlobal() {
+  const { aviso } = useAlfred();
+  const [texto, setTexto] = useState("");
+  const [erro, setErro] = useState<string | null>(null);
+  useEffect(() => { api.get("/v1/perfil").then((r) => setTexto(r.texto)).catch((e) => setErro(e.message)); }, []);
+  async function salvar() {
+    try { const r = await api.put("/v1/perfil", { texto }); setTexto(r.texto); setErro(null); aviso("Perfil global gravado"); }
+    catch (e) { setErro((e as Error).message); }
+  }
+  return <Cartao titulo="Perfil global" id="cfg-perfil-global">
+    <p className="nota">Diretrizes permanentes usadas somente nas conversas com memória global habilitada. Segredos são redigidos. Limite de 32 KiB.</p>
+    <textarea rows={8} value={texto} onChange={(e) => setTexto(e.target.value)} data-testid="perfil-global-texto" />
+    <button onClick={salvar} data-testid="perfil-global-salvar">Gravar perfil</button><Erro erro={erro} />
+  </Cartao>;
+}
+
 function Modo() {
   const { config, aviso } = useAlfred();
   const { reiniciar, modal } = useReinicio();
@@ -410,6 +426,7 @@ export default function Configuracoes() {
   return (
     <Pagina titulo="Configurações" sub={<>Gravadas na pasta de dados do app. <Selo>modo: {config?.modo}</Selo></>}>
       <ProjetosConversas />
+      <PerfilGlobal />
       <Modo />
       <Orcamento />
       <Harness />

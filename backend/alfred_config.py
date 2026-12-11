@@ -13,6 +13,8 @@
 # encolhem e o frontier só pode ser desligado.
 import dataclasses
 import fcntl
+import hashlib
+import stat
 import json
 import math
 import os
@@ -239,6 +241,47 @@ class ConfigLocal:
         os.makedirs(pasta, mode=0o700, exist_ok=True)
         os.chmod(pasta, 0o700)
         os.makedirs(estado, mode=0o700, exist_ok=True)
+
+    def perfil_global(self):
+        caminho = os.path.join(self.pasta, "PERFIL.md")
+        try:
+            fd = os.open(caminho, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return {"texto": "", "sha256": hashlib.sha256(b"").hexdigest()}
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ErroConfig("PERFIL.md deve ser arquivo regular")
+            with os.fdopen(fd, "rb") as f:
+                fd = -1
+                dados = f.read(32769)
+            if len(dados) > 32768:
+                raise ErroConfig("PERFIL.md excede 32 KiB")
+            try:
+                texto = dados.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ErroConfig("PERFIL.md deve estar em UTF-8") from None
+            from alfred_projetos import limpar
+            texto, _ = limpar(texto)
+            return {"texto": texto, "sha256": hashlib.sha256(texto.encode("utf-8")).hexdigest()}
+        finally:
+            if fd >= 0:
+                os.close(fd)
+
+    def salvar_perfil_global(self, texto):
+        if not isinstance(texto, str) or len(texto.encode("utf-8")) > 32768:
+            raise ErroConfig("perfil deve ser texto UTF-8 de até 32 KiB")
+        from alfred_projetos import limpar
+        texto, _ = limpar(texto)
+        fd, tmp = tempfile.mkstemp(prefix=".perfil-", dir=self.pasta)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(texto)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, os.path.join(self.pasta, "PERFIL.md"))
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        return self.perfil_global()
 
     # caminhos
     @property

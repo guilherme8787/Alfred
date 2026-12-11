@@ -26,6 +26,8 @@ const FILTROS = ["conversa", "rota", "provedor", "ok", "desde", "ate", "antes_de
 export const REGRAS: Regra[] = [
   r("GET", "/healthz"),
   r("GET", "/v1/models"),
+  r("GET", "/v1/perfil"),
+  r("PUT", "/v1/perfil"),
   r("GET", "/v1/config"),
   r("PUT", "/v1/config"),
   r("GET", "/v1/config/(perfis|auditoria)"),

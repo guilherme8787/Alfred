@@ -679,7 +679,7 @@ def reformular(pedido):
 # ------------------------------------------------------------------ rotas
 PREFIXOS = ("/v1/projetos", "/v1/conversas", "/v1/memoria", "/v1/busca", "/v1/contexto/", "/v1/artefatos/",
             "/v1/aprovacoes", "/v1/agente", "/v1/turnos", "/v1/catalogo", "/v1/supervisao", "/v1/preferencias",
-            "/v1/dicas", "/v1/modelos")
+            "/v1/dicas", "/v1/modelos", "/v1/perfil")
 
 
 def montar(ponte, log):
@@ -693,6 +693,7 @@ def montar(ponte, log):
                          getattr(cfg, "config_dir", "") or "", getattr(cfg, "harness_estado", "") or ""]
             ponte.fundo = getattr(ponte, "fundo", None) or Fundo()
             ponte.estudio = ap.Estudio(ponte.memoria, proibidos)
+            ponte.estudio.perfil_global = lambda: ponte.harness_http().local.perfil_global()
             ponte.executor = Executor(ponte, ponte.estudio, log)
             ponte.estudio.ao_ajuste = lambda d: ponte.executor.publicar("ajuste", d)
             if ponte.estudio.backup_migracao:
@@ -770,6 +771,16 @@ def _id(parte, nome="id"):
 def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rotas
     p = rota.strip("/").split("/")[1:]  # ['projetos', ...]
     raiz = p[0]
+    if raiz == "perfil" and len(p) == 1:
+        from alfred_config import ErroConfig
+        try:
+            local = h.ponte.harness_http().local
+            if metodo == "GET":
+                return local.perfil_global()
+            if metodo == "PUT":
+                return local.salvar_perfil_global(_corpo(h).get("texto"))
+        except (ErroConfig, OSError) as err:
+            raise Erro(400, f"perfil indisponível: {err}") from None
     # ---------------- projetos
     if raiz == "projetos":
         if len(p) == 1:

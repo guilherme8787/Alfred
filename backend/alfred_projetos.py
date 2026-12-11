@@ -398,6 +398,7 @@ class Estudio:
         self.lock = memoria.lock
         self.proibidos = tuple(p for p in dados_proibidos if p)
         self.backup_migracao = None
+        self.perfil_global = None
         self.ao_ajuste = None  # ligado ao barramento pelo montador (evento "ajuste" só com ids)
         self._indexando = {}
         self._idx_lock = threading.Lock()
@@ -1850,6 +1851,18 @@ class Estudio:
                           "prioridade": prioridade})
             return True
 
+        # Perfil e instruções precedem a memória; o limite é aplicado antes do orçamento geral.
+        if c["usar_global"] and self.perfil_global:
+            perfil = self.perfil_global()
+            texto_perfil = perfil["texto"]
+            while texto_perfil and fontes.tokens(texto_perfil) > 1200:
+                texto_perfil = texto_perfil[:max(0, len(texto_perfil) - 128)]
+            if texto_perfil:
+                por("perfil", "PERFIL.md", "Perfil global", texto_perfil,
+                    {"sha256": perfil["sha256"]}, 1)
+        for it in extras or ():
+            if it["tipo"] == "instrucoes":
+                por(it["tipo"], it["ref"], it["titulo"], it["texto"], it["fonte"], 1)
         # 1. Memória do escopo (decisões antes de fatos): sempre primeiro, com fonte.
         for m in self.memorias(escopo=escopo, conversa_id=cid, tipos=("decisao", "fato")):
             rot = "decisão" if m["tipo"] == "decisao" else "fato"
@@ -1871,7 +1884,8 @@ class Estudio:
                     cota_global -= custo
         # 1b. Instruções do projeto e skills selecionadas (G42), já adaptadas ao destino, com proveniência.
         for it in extras or ():
-            por(it["tipo"], it["ref"], it["titulo"], it["texto"], it["fonte"], 1)
+            if it["tipo"] != "instrucoes":
+                por(it["tipo"], it["ref"], it["titulo"], it["texto"], it["fonte"], 1)
         # 2. Resumo rolante + turnos recentes (até ~40% do orçamento para conversa).
         cota = restante - int(orcamento_tokens * 0.6)
         compactados = []
@@ -1948,17 +1962,24 @@ class Estudio:
         for it in pacote["itens"]:
             blocos.setdefault(it["tipo"], []).append(it)
         partes = []
-        if blocos["instrucoes"] or blocos["skill"]:
+        if blocos.get("perfil"):
+            partes.append("## Perfil global\n" + "\n\n".join(i["texto"] for i in blocos["perfil"]))
+        if blocos["instrucoes"]:
             import alfred_skills
             partes.append("## Instruções do projeto e skills\n" + alfred_skills.CABECALHO + "\n\n" +
-                          "\n\n".join(i["texto"] for i in blocos["instrucoes"] + blocos["skill"]))
-        if blocos.get("pasta"):  # Fase S: conversa sem diretório alvo — só os nomes do primeiro nível
-            partes.append("## Pasta de trabalho\n" + "\n\n".join(i["texto"] for i in blocos["pasta"]))
-        if blocos.get("memoria_global"):
-            partes.append("## Memória global (compartilhada por escolha)\n" + "\n".join("- " + i["texto"] for i in blocos["memoria_global"]))
+                          "\n\n".join(i["texto"] for i in blocos["instrucoes"]))
         if blocos["memoria"]:
             partes.append("## Memória do projeto (fatos e decisões, com fonte)\n" +
                           "\n".join("- " + i["texto"] for i in blocos["memoria"]))
+        if blocos.get("memoria_global"):
+            partes.append("## Memória global (compartilhada por escolha)\n" +
+                          "\n".join("- " + i["texto"] for i in blocos["memoria_global"]))
+        if blocos["skill"]:
+            import alfred_skills
+            partes.append("## Skills\n" + alfred_skills.CABECALHO + "\n\n" +
+                          "\n\n".join(i["texto"] for i in blocos["skill"]))
+        if blocos.get("pasta"):
+            partes.append("## Pasta de trabalho\n" + "\n\n".join(i["texto"] for i in blocos["pasta"]))
         if blocos["resumo"]:
             partes.append("## " + blocos["resumo"][0]["texto"])
         conv = sorted(blocos["turno"], key=lambda i: i["fonte"].get("turno", 0)) + blocos["mensagem"]
