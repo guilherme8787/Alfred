@@ -211,6 +211,24 @@ class NavegadorOffline(unittest.TestCase):
             with self.assertRaises(nav.ErroNavegador):
                 bloqueada.destino_publico('https://exemplo.test/', resolver('93.184.216.34'))
 
+    def test_conexao_fixa_ip_validado_sem_nova_resolucao(self):
+        p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        chamadas = []
+        def resolver(*args, **kwargs):
+            chamadas.append(args)
+            ip = '93.184.216.34' if len(chamadas) == 1 else '127.0.0.1'
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, 443))]
+        class SocketFake:
+            def __init__(self, *args): self.destino = None
+            def settimeout(self, timeout): pass
+            def connect(self, destino): self.destino = destino
+            def getpeername(self): return self.destino
+            def close(self): pass
+        conexao, dados = p.conectar_publico('https://exemplo.test/', resolver=resolver, fabrica=SocketFake)
+        self.assertEqual(len(chamadas), 1)
+        self.assertEqual(conexao.destino, ('93.184.216.34', 443))
+        self.assertEqual(dados['dominio'], 'exemplo.test')
+
     def test_taint_e_conteudo_web_injetado(self):
         p = nav.PoliticaNavegador(regime='equilibrado', permitir_web_externa=True)
         self.assertEqual(p.avaliar_acao('clicar'), 'aprovar')

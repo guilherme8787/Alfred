@@ -431,6 +431,27 @@ class PoliticaNavegador:
         except (ValueError, OSError, TypeError):
             raise ErroNavegador('URL ou resolução de domínio inválida') from None
 
+    def conectar_publico(self, url, *, resolver=socket.getaddrinfo, fabrica=socket.socket, timeout=5):
+        """Conecta ao próprio IP validado, sem uma segunda resolução DNS."""
+        import ipaddress
+        destino = self.destino_publico(url, resolver=resolver)
+        ultimo = None
+        for texto in destino['ips']:
+            ip = ipaddress.ip_address(texto)
+            familia = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+            s = fabrica(familia, socket.SOCK_STREAM)
+            try:
+                s.settimeout(timeout)
+                s.connect((texto, destino['porta']))
+                par = ipaddress.ip_address(s.getpeername()[0])
+                if par != ip:
+                    raise ErroNavegador('conexão não corresponde ao endereço validado')
+                return s, destino
+            except (OSError, ValueError, ErroNavegador) as exc:
+                ultimo = exc
+                s.close()
+        raise ErroNavegador('nenhum endereço público validado respondeu') from ultimo
+
     def avaliar_acao(self, acao, *, aprovado=False):
         if acao not in self.NIVEIS:
             return 'negar'
