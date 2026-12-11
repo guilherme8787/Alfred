@@ -94,4 +94,4 @@ A consulta de estado da conversa informa `indisponivel` e os domínios autorizad
 
 Projeto e opções da conversa oferecem configuração separada de domínios, indicando os herdados do projeto e que o navegador ainda está indisponível. As telas não abrem sessões nem implementam o handoff; esses fluxos seguem pendentes.
 
-Uma tentativa de bloquear também `bind` e `listen` pelo seccomp impediu o Chrome real de iniciar. Esses syscalls permanecem permitidos na base experimental; `connect`, `accept` e `accept4` continuam bloqueados, e o IPC interno usa `socketpair`. A criação de um socket não equivale a uma conexão autorizada, mas essa concessão permanece na auditoria de isolamento e não encerra a matriz de segurança.
+Bloquear `bind` ou `listen` individualmente pelo seccomp impediu o Chrome real de iniciar. Esses syscalls permanecem permitidos na base experimental; `connect`, `accept` e `accept4` continuam bloqueados, e o IPC interno usa `socketpair`. A criação de um socket não equivale a uma conexão autorizada, mas essa concessão permanece na auditoria de isolamento e não encerra a matriz de segurança.
