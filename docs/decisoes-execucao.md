@@ -353,3 +353,4 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 240 | 17 | A consulta de estado do navegador retorna indisponível e domínios autorizados enquanto o controlador não está integrado | oferecer leitura fiel da configuração sem prometer navegação nem abrir processos |
 | 241 | 17 | A consulta de domínios distingue listas locais e herdadas, além da união efetiva | evitar promover acidentalmente permissões de projeto para a conversa durante edição |
 | 242 | 18 | Projeto e opções da conversa editam apenas sua própria lista de domínios e mostram as permissões herdadas separadamente | permitir configuração explícita sem promover permissões entre escopos |
+| 243 | 18 | O consentimento para web externa é um controle explícito e reversível da conversa, desligado por padrão e sujeito ao modo de privacidade | permitir à pessoa autorizar ou revogar acesso sem iniciar navegação |

@@ -203,6 +203,9 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
               {conv.regime === "protegido" && <div className="nota">Obrigatório no modo Protegido.</div>}
             </Secao>
             <Secao titulo="Navegador" id="op-navegador">
+              <Interruptor ligado={!!conv.permitir_web_externa} mudar={(v) => conversa({ permitir_web_externa: v })}
+                rotulo="Permitir acesso à web externa nesta conversa" testid="op-web-externa" />
+              <p className="nota">O acesso depende do modo de privacidade e dos domínios permitidos.</p>
               <DominiosNavegador key={conv.id} escopo="conversa" id={conv.id} />
             </Secao>
             <Secao titulo="Pasta" id="op-pasta">
