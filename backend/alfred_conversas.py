@@ -990,6 +990,8 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                                 pass
                     e.apagar_projeto(pid)
                     return {"id": pid, "object": "alfred.projeto", "apagado": True}
+            if len(p) == 3 and p[2] == "navegador" and metodo == "GET":
+                return {"projeto_id": pid, "dominios": e.dominios_navegador_projeto(pid)}
             if len(p) == 3 and p[2] == "navegador" and metodo == "PUT":
                 doc = _corpo(h)
                 if not isinstance(doc, dict) or set(doc) != {"dominios"}:

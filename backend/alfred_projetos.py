@@ -1191,6 +1191,16 @@ class Estudio:
                             (_j({'dominios': validados}), time.time(), pid))
         return validados
 
+    def dominios_navegador_projeto(self, pid):
+        with self.trava_taint_navegador, self.lock:
+            politica = _l(self._projeto(pid)['navegador_politica'], None)
+            if not isinstance(politica, dict) or set(politica) - {'dominios'}:
+                raise Erro(409, 'lista de domínios de navegador inválida', 'conflict')
+            try:
+                return self._dominios_navegador_validos(politica.get('dominios', []))
+            except Erro:
+                raise Erro(409, 'lista de domínios de navegador inválida', 'conflict') from None
+
     def dominios_navegador_por_escopo(self, cid):
         """Listas distintas para editar cada concessão sem copiar a herdada."""
         with self.trava_taint_navegador, self.lock:

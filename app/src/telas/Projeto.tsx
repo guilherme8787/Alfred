@@ -7,6 +7,7 @@ import { useAlfred, useRota } from "../contexto";
 import Esteiras from "./Esteiras";
 import { Catalogo } from "./Skills";
 import { Diretorios } from "./Conversa";
+import { DominiosNavegador } from "./DominiosNavegador";
 
 const PERMS: [string, string][] = [
   ["ler_fontes", "Ler fontes dos diretórios alvo"], ["executar_sandbox", "Executar no sandbox (sem rede)"],
@@ -57,6 +58,9 @@ export default function Projeto() {
       <Cartao titulo="Diretórios padrão do projeto" id="proj-dirs">
         <p className="nota">Novas conversas herdam estes diretórios (origem "projeto"); cada conversa pode sobrescrever.</p>
         <Diretorios itens={p.diretorios} salvar={(d) => salvar({ diretorios: d }, "Diretórios do projeto salvos")} comOrigem={false} />
+      </Cartao>
+      <Cartao titulo="Navegador" id="proj-navegador">
+        <DominiosNavegador key={pid} escopo="projeto" id={pid} />
       </Cartao>
       <Cartao titulo="Índice local" id="proj-indice" acoes={<button className="sec pequeno" onClick={indexar} disabled={!p.indexacao} data-testid="proj-indexar">Indexar agora</button>}>
         <label className="opcao"><input type="checkbox" checked={p.indexacao} onChange={(e) => salvar({ indexacao: e.target.checked }, e.target.checked ? "Indexação consentida" : "Índice apagado")} data-testid="proj-consentimento" />

@@ -101,3 +101,17 @@ class DominiosNavegador(BaseConversas):
         e.definir_dominios_navegador(c['id'], corpo['dominios']['conversa'])
         e.definir_dominios_navegador_projeto(p['id'], [])
         self.assertEqual(e.dominios_navegador_autorizados(c['id']), ['conversa.test'])
+
+    def test_consulta_de_dominios_do_projeto_valida_estado(self):
+        self.sobe()
+        _, p, _ = self.pedir('POST', '/v1/projetos', {'nome': 'Projeto'})
+        rota = f"/v1/projetos/{p['id']}/navegador"
+        status, corpo, _ = self.pedir('GET', rota)
+        self.assertEqual((status, corpo['dominios']), (200, []))
+        self.pedir('PUT', rota, {'dominios': ['exemplo.test']})
+        status, corpo, _ = self.pedir('GET', rota)
+        self.assertEqual((status, corpo['dominios']), (200, ['exemplo.test']))
+        with self.ponte.estudio.lock:
+            self.ponte.estudio.db.execute('UPDATE projetos SET navegador_politica=? WHERE id=?', ('{quebrado', p['id']))
+        status, _, _ = self.pedir('GET', rota)
+        self.assertEqual(status, 409)

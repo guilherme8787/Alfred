@@ -54,6 +54,7 @@ export const REGRAS: Regra[] = [
   r("POST", "/v1/projetos/importar"),
   r("GET", `/v1/projetos/${PROJ}`),
   r("PUT", `/v1/projetos/${PROJ}`),
+  r("GET", `/v1/projetos/${PROJ}/navegador`),
   r("PUT", `/v1/projetos/${PROJ}/navegador`),
   r("DELETE", `/v1/projetos/${PROJ}`),
   r("GET", `/v1/projetos/${PROJ}/(conversas|indice)`),

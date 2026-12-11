@@ -91,3 +91,5 @@ Enquanto não houver identificação confiável de prefixos NAT64 específicos d
 Foram adicionadas duas rotas de configuração para substituir explicitamente as listas de domínios da conversa e do projeto, com validação, isolamento e allowlist IPC sem query. Elas somente alteram listas: não iniciam navegador nem habilitam navegação, e não substituem as rotas, avisos, interface e handoff ainda pendentes.
 
 A consulta de estado da conversa informa `indisponivel` e os domínios autorizados, sem URL visitada ou inicialização de processo. A resposta terá de ser integrada ao gerenciador de sessões antes de representar estados reais de navegador ou handoff.
+
+Projeto e opções da conversa oferecem configuração separada de domínios, indicando os herdados do projeto e que o navegador ainda está indisponível. As telas não abrem sessões nem implementam o handoff; esses fluxos seguem pendentes.

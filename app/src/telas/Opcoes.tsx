@@ -1,3 +1,4 @@
+import { DominiosNavegador } from "./DominiosNavegador";
 // Opções (Fase S, A2): toda a suíte num menu, já nos padrões liberados, com controles de verdade.
 // Cada mudança vale na hora e fica registrada na conversa (o backend grava o ajuste com origem "opcoes").
 // As telas completas de antes continuam aqui, em "Pastas e projetos" — nada foi removido.
@@ -200,6 +201,9 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
               <Interruptor ligado={!!conv.sandbox} desabilitado={conv.regime === "protegido"} mudar={(v) => conversa({ sandbox: v })}
                 rotulo={conv.sandbox ? "Comandos rodam isolados (sem rede, sem tocar o sistema)" : "Comandos rodam direto na pasta"} testid="op-sandbox" />
               {conv.regime === "protegido" && <div className="nota">Obrigatório no modo Protegido.</div>}
+            </Secao>
+            <Secao titulo="Navegador" id="op-navegador">
+              <DominiosNavegador key={conv.id} escopo="conversa" id={conv.id} />
             </Secao>
             <Secao titulo="Pasta" id="op-pasta">
               <div className="caminho-pasta" title={conv.pasta_efetiva}>{conv.pasta_efetiva ?? "(nenhuma)"}</div>
