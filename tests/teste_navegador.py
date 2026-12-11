@@ -1,0 +1,194 @@
+import base64
+import hashlib
+import http.server
+import json
+import os
+import socket
+import stat
+import struct
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from teste_conversas import BaseConversas  # prepara imports do backend
+import alfred_navegador as nav
+
+
+def ler_exato(sock, n):
+    out = b''
+    while len(out) < n:
+        parte = sock.recv(n - len(out))
+        if not parte:
+            raise EOFError()
+        out += parte
+    return out
+
+
+def ler_cliente(sock):
+    a, b = ler_exato(sock, 2)
+    tamanho = b & 127
+    if tamanho == 126:
+        tamanho = struct.unpack('!H', ler_exato(sock, 2))[0]
+    elif tamanho == 127:
+        tamanho = struct.unpack('!Q', ler_exato(sock, 8))[0]
+    if not b & 128:
+        raise AssertionError('quadro cliente sem máscara')
+    mascara = ler_exato(sock, 4)
+    dados = ler_exato(sock, tamanho)
+    return a & 15, bytes(x ^ mascara[i % 4] for i, x in enumerate(dados))
+
+
+def quadro(op, dados, final=True):
+    return bytes([(0x80 if final else 0) | op, len(dados)]) + dados
+
+
+class ServidorFake:
+    def __init__(self):
+        self.s = socket.socket()
+        self.s.bind(('127.0.0.1', 0))
+        self.s.listen(1)
+        self.porta = self.s.getsockname()[1]
+        self.pedido, self.erro = None, None
+        self.th = threading.Thread(target=self.rodar, daemon=True)
+        self.th.start()
+
+    def rodar(self):
+        try:
+            c, _ = self.s.accept()
+            with c:
+                cab = b''
+                while not cab.endswith(b'\r\n\r\n'):
+                    cab += ler_exato(c, 1)
+                linhas = cab.decode().split('\r\n')
+                chave = next(x.split(':', 1)[1].strip() for x in linhas if x.lower().startswith('sec-websocket-key:'))
+                aceite = base64.b64encode(hashlib.sha1((chave + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+                c.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n'
+                           f'Sec-WebSocket-Accept: {aceite}\r\n\r\n').encode())
+                _, mensagem = ler_cliente(c)
+                self.pedido = json.loads(mensagem)
+                evento = json.dumps({'method': 'Page.event', 'params': {}}).encode()
+                resposta = json.dumps({'id': self.pedido['id'], 'result': {'nodes': []}}).encode()
+                c.sendall(quadro(1, evento) + quadro(9, b'x') + quadro(1, resposta[:10], False) + quadro(0, resposta[10:]))
+                op, dado = ler_cliente(c)
+                if op != 10 or dado != b'x':
+                    raise AssertionError('pong incorreto')
+        except Exception as e:
+            self.erro = e
+        finally:
+            self.s.close()
+
+
+class NavegadorOffline(unittest.TestCase):
+    def test_cdp_loopback_handshake_evento_ping_fragmentos_e_mascara(self):
+        fake = ServidorFake()
+        c = nav.ClienteCDP(f'ws://127.0.0.1:{fake.porta}/devtools/page/teste')
+        try:
+            self.assertEqual(c.arvore(), [])
+        finally:
+            c.fechar()
+        fake.th.join(3)
+        self.assertIsNone(fake.erro)
+        self.assertEqual(fake.pedido['method'], 'Accessibility.getFullAXTree')
+
+    def test_bloqueia_enderecos_e_componentes_nao_locais(self):
+        for u in ('ws://localhost:9222/devtools/page/x', 'ws://10.0.0.1:9222/devtools/page/x',
+                  'wss://127.0.0.1:9222/devtools/page/x', 'ws://127.0.0.1:9222/devtools/page/x?token=x',
+                  'ws://usuario@127.0.0.1:9222/devtools/page/x'):
+            with self.subTest(url=u), self.assertRaises(nav.ErroNavegador):
+                nav._WebSocketLoopback(u)
+
+    def test_password_e_campos_sem_inspecao_sao_mascarados(self):
+        nos = [{'backendDOMNodeId': 1, 'role': {'value': 'textbox'}, 'name': {'value': 'Senha'},
+                'value': {'value': 'senha-real'}},
+               {'backendDOMNodeId': 2, 'role': {'value': 'textbox'}, 'name': {'value': 'Pesquisa'},
+                'value': {'value': 'valor comum'}}]
+        def descrever(i):
+            return {'attributes': ['type', 'password' if i == 1 else 'text']}
+        itens = nav.extrair_axtree_compacta(nos, descrever)
+        self.assertEqual(itens[0]['valor'], '[SENHA]')
+        self.assertNotIn('senha-real', str(itens))
+        self.assertEqual(itens[1]['valor'], 'valor comum')
+        self.assertEqual(nav.extrair_axtree_compacta(nos)[1]['valor'], '[SENHA]')
+
+    def test_url_sem_credenciais_query_ou_fragmento(self):
+        self.assertEqual(nav.redigir_url('https://nome:senha@example.org/a?token=segredo#x'), 'https://example.org/a')
+        self.assertEqual(nav.redigir_url('file:///etc/passwd'), '[URL inválida]')
+
+    def test_perfil_privado_e_sem_seguir_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            perfil = Path(tmp) / 'perfil'
+            p = nav.ProcessoNavegador('/bin/true', str(perfil))
+            self.assertEqual(stat.S_IMODE(perfil.stat().st_mode), 0o700)
+            self.assertEqual(p.perfil, str(perfil))
+            alias = Path(tmp) / 'alias'
+            alias.symlink_to(perfil, target_is_directory=True)
+            with self.assertRaises(nav.ErroNavegador):
+                nav.ProcessoNavegador('/bin/true', str(alias / 'novo'))
+            self.assertFalse((perfil / 'novo').exists())
+
+    def test_descoberta_de_pagina_rejeita_url_remota(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                porta = self.server.server_address[1]
+                corpo = json.dumps([{'type': 'page', 'webSocketDebuggerUrl': 'ws://10.0.0.2:9222/devtools/page/x'},
+                                    {'type': 'page', 'webSocketDebuggerUrl': f'ws://127.0.0.1:{porta}/devtools/page/real'}]).encode()
+                self.send_response(200); self.send_header('Content-Length', str(len(corpo))); self.end_headers(); self.wfile.write(corpo)
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                p = nav.ProcessoNavegador('/bin/true', str(Path(tmp) / 'perfil'))
+                p.processo = type('Processo', (), {'poll': lambda self: None})()
+                p.inicio_ns = time.time_ns() - 1_000_000_000
+                (Path(p.perfil) / 'DevToolsActivePort').write_text(f"{srv.server_address[1]}\n/devtools/browser/abc\n")
+                self.assertEqual(p.alvo_pagina(), f"ws://127.0.0.1:{srv.server_address[1]}/devtools/page/real")
+        finally:
+            srv.shutdown(); srv.server_close(); th.join(2)
+
+    def test_processo_tem_sinal_do_pai_e_nao_herda_segredos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'chrome-falso'
+            prova = Path(tmp) / 'prova.json'
+            exe.write_text("#!/usr/bin/env python3\nimport ctypes,json,os,time\n"
+                           "s=ctypes.c_int()\nctypes.CDLL(None).prctl(2,ctypes.byref(s),0,0,0)\n"
+                           f"open({str(prova)!r},'w').write(json.dumps({{'sinal':s.value,'segredo':os.getenv('ALFRED_TEST_SECRET')}}))\n"
+                           "time.sleep(30)\n")
+            exe.chmod(0o700)
+            p = nav.ProcessoNavegador(str(exe), str(Path(tmp) / 'perfil'))
+            try:
+                with patch.dict(os.environ, {'ALFRED_TEST_SECRET': 'segredo-de-teste'}):
+                    p.iniciar()
+                fim = time.time() + 5
+                while not prova.exists() and time.time() < fim:
+                    time.sleep(.02)
+                dados = json.loads(prova.read_text())
+                self.assertEqual(dados['sinal'], 15)
+                self.assertIsNone(dados['segredo'])
+            finally:
+                p.fechar()
+
+    def test_operacoes_usam_backend_node_id_sem_javascript(self):
+        c = nav.ClienteCDP.__new__(nav.ClienteCDP)
+        chamadas = []
+        def chamar(metodo, params=None):
+            chamadas.append((metodo, params))
+            return {'model': {'content': [0, 0, 10, 0, 10, 10, 0, 10]}} if metodo == 'DOM.getBoxModel' else {}
+        c.chamar = chamar
+        c.focar(8)
+        c.inserir_texto('abc')
+        c.clicar(8)
+        self.assertEqual(chamadas[0], ('DOM.focus', {'backendNodeId': 8}))
+        self.assertEqual(chamadas[2], ('DOM.getBoxModel', {'backendNodeId': 8}))
+        self.assertTrue(all(not m.startswith('Runtime.') for m, _ in chamadas))
+
+    def test_descoberta_nao_instala_ou_baixa(self):
+        with patch('alfred_navegador.shutil.which', return_value=None):
+            self.assertIsNone(nav.DescobertaNavegador.descobrir())
+
+if __name__ == '__main__':
+    unittest.main()
