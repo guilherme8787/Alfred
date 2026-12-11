@@ -556,6 +556,46 @@ def _duplicar_fd_alto(fd):
     return fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 10)
 
 
+
+def _filtro_seccomp_navegador():
+    """Filtro Linux obrigatório: sem conexões, aceitação ou io_uring no sandbox."""
+    arquiteturas = {
+        'x86_64': (0xc000003e, 41, (42, 43, 288, 425, 426, 427)),
+        'aarch64': (0xc00000b7, 198, (203, 202, 242, 425, 426, 427)),
+    }
+    arquitetura = os.uname().machine
+    if arquitetura not in arquiteturas or not hasattr(os, 'memfd_create'):
+        raise ErroNavegador('filtro de isolamento não suportado nesta arquitetura')
+    audit, chamada_socket, bloqueadas = arquiteturas[arquitetura]
+    negar, permitir = 0x00050001, 0x7fff0000  # EPERM / SECCOMP_RET_ALLOW
+    instrucoes = [(0x20, 0, 0, 4), (0x15, 1, 0, audit), (0x06, 0, 0, 0x80000000),
+                  (0x20, 0, 0, 0)]
+    if arquitetura == 'x86_64':
+        instrucoes += [(0x35, 0, 1, 0x40000000), (0x06, 0, 0, negar)]
+    # Chrome precisa criar socket UNIX stream para seu singleton. Conexões e
+    # accept continuam negados; socketpair permanece disponível para IPC interno.
+    instrucoes += [(0x15, 0, 8, chamada_socket), (0x20, 0, 0, 16),
+                   (0x15, 1, 0, socket.AF_UNIX), (0x06, 0, 0, negar),
+                   (0x20, 0, 0, 24), (0x54, 0, 0, 15),
+                   (0x15, 1, 0, socket.SOCK_STREAM), (0x06, 0, 0, negar),
+                   (0x06, 0, 0, permitir)]
+    for chamada in bloqueadas:
+        instrucoes += [(0x15, 0, 1, chamada), (0x06, 0, 0, negar)]
+    instrucoes.append((0x06, 0, 0, permitir))
+    dados = b''.join(struct.pack('=HBBI', *instrucao) for instrucao in instrucoes)
+    fd = os.memfd_create('alfred-seccomp', os.MFD_CLOEXEC)
+    try:
+        restante = memoryview(dados)
+        while restante:
+            escrito = os.write(fd, restante)
+            if escrito <= 0:
+                raise OSError('gravação incompleta do filtro')
+            restante = restante[escrito:]
+        os.lseek(fd, 0, os.SEEK_SET)
+        return _duplicar_fd_alto(fd)
+    finally:
+        os.close(fd)
+
 def _pipe_alto():
     leitura, escrita = os.pipe()
     leitura_alta = None
@@ -596,7 +636,7 @@ class ProcessoNavegadorIsolado:
         self.processo, self.canal = None, None
         self._lock = threading.RLock()
 
-    def _argumentos(self, perfil_fd, reserva_fd=None):
+    def _argumentos(self, perfil_fd, reserva_fd=None, filtro_fd=None):
         if _caminho_de_sistema('/usr') != '/usr':
             raise ErroNavegador('layout de runtime não suportado')
         args = [self.bwrap, '--unshare-net', '--unshare-pid', '--die-with-parent', '--cap-drop', 'ALL',
@@ -630,6 +670,8 @@ class ProcessoNavegadorIsolado:
                 args += ['--ro-bind', real, arquivo]
         if reserva_fd is not None:
             args += ['--sync-fd', str(reserva_fd)]
+        if filtro_fd is not None:
+            args += ['--seccomp', str(filtro_fd)]
         args += ['--proc', '/proc', '--dev', '/dev', '--dir', '/tmp', '--dir', '/tmp/perfil',
                  '--bind', '/proc/self/fd/' + str(perfil_fd), '/tmp/perfil', '--setenv', 'HOME', '/tmp/perfil',
                  '--setenv', 'XDG_CONFIG_HOME', '/tmp/perfil', '--setenv', 'XDG_CACHE_HOME', '/tmp/perfil',
@@ -654,7 +696,7 @@ class ProcessoNavegadorIsolado:
             except OSError:
                 os.close(ler); os.close(enviar)
                 raise
-            perfil_fd = reserva_fd = pronto_ler = pronto_escrever = None
+            perfil_fd = reserva_fd = pronto_ler = pronto_escrever = filtro_fd = None
             try:
                 perfil_original = os.open(self.perfil, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                 try:
@@ -666,10 +708,13 @@ class ProcessoNavegadorIsolado:
                 if self.reserva_fd is not None:
                     reserva_fd = _duplicar_fd_alto(self.reserva_fd)
                     pronto_ler, pronto_escrever = _pipe_alto()
-                args = self._argumentos(perfil_fd, reserva_fd)
+                filtro_fd = _filtro_seccomp_navegador()
+                args = self._argumentos(perfil_fd, reserva_fd, filtro_fd)
             except Exception:
                 for fd in (ler, enviar, receber, escrever):
                     os.close(fd)
+                if filtro_fd is not None:
+                    os.close(filtro_fd)
                 if perfil_fd is not None:
                     os.close(perfil_fd)
                 if reserva_fd is not None:
@@ -783,23 +828,23 @@ while init_vivo || grupo_vivo; do /usr/bin/sleep 0.05; done
                 with open('/proc/self/stat', encoding='ascii') as arquivo:
                     dono_inicio = arquivo.read().rsplit(') ', 1)[1].split()[19]
             except (OSError, IndexError):
-                for fd in (ler, enviar, receber, escrever, perfil_fd, reserva_fd, pronto_ler, pronto_escrever):
+                for fd in (ler, enviar, receber, escrever, perfil_fd, reserva_fd, pronto_ler, pronto_escrever, filtro_fd):
                     os.close(fd)
                 raise ErroNavegador('não foi possível preparar supervisor do sandbox') from None
             prefixo += [str(os.getpid()), dono_inicio, str(pronto_escrever)]
         try:
-            herdados = (ler, escrever, perfil_fd) + ((reserva_fd, pronto_escrever) if reserva_fd is not None else ())
+            herdados = (ler, escrever, perfil_fd, filtro_fd) + ((reserva_fd, pronto_escrever) if reserva_fd is not None else ())
             self.processo = subprocess.Popen([self.shell, '-c', shell, 'alfred', *prefixo, *args],
                                              pass_fds=herdados, close_fds=True, start_new_session=True,
                                              env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                              stderr=subprocess.DEVNULL)
         except (OSError, ValueError):
-            for fd in (ler, enviar, receber, escrever, perfil_fd, reserva_fd, pronto_ler, pronto_escrever):
+            for fd in (ler, enviar, receber, escrever, perfil_fd, reserva_fd, pronto_ler, pronto_escrever, filtro_fd):
                 if fd is not None:
                     os.close(fd)
             raise ErroNavegador('não foi possível iniciar o navegador isolado') from None
-        os.close(ler); os.close(escrever); os.close(perfil_fd)
+        os.close(ler); os.close(escrever); os.close(perfil_fd); os.close(filtro_fd)
         if reserva_fd is not None:
             os.close(reserva_fd)
             os.close(pronto_escrever)

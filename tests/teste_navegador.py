@@ -738,7 +738,7 @@ class NavegadorOffline(unittest.TestCase):
             try:
                 p = nav.ProcessoNavegadorIsolado('/bin/true', str(Path(tmp) / 'perfil'), reserva_fd=reserva)
                 antes = len(os.listdir('/proc/self/fd'))
-                def falhar(perfil_fd, reserva_fd):
+                def falhar(perfil_fd, reserva_fd, filtro_fd):
                     self.assertGreaterEqual(reserva_fd, 10)
                     self.assertEqual(os.fstat(reserva_fd).st_ino, os.fstat(reserva).st_ino)
                     raise nav.ErroNavegador('falha simulada')
