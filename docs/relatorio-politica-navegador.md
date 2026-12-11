@@ -7,3 +7,5 @@ Há também uma função de conexão que usa diretamente um dos IPs aprovados, s
 Na integração, o parâmetro `aprovado` deve ser derivado de uma aprovação explícita persistida pelo backend para a ação específica; argumentos do modelo e conteúdo da página nunca são autorização. Também faltam ciclo de vida e exclusão segura dos perfis associados, com encerramento do processo antes da remoção.
 
 Como não há inspeção confiável de formatos binários nesta etapa, o upload preparado aceita apenas texto UTF-8 sem controles binários; arquivos binários são recusados. O redator detecta padrões conhecidos e não constitui garantia de reconhecer qualquer segredo arbitrário.
+
+As marcas de taint preparadas vivem no objeto de política e ainda precisam ser persistidas e associadas ao escopo antes do uso real, para que reiniciar o processo não as apague. A aprovação e a verificação devem ser feitas novamente no backend no momento da ação.
