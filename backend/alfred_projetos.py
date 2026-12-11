@@ -1127,6 +1127,44 @@ class Estudio:
         with self.lock:
             self.db.execute("INSERT OR REPLACE INTO preferencias VALUES (?,?,?)", (chave, _j(valor), time.time()))
 
+    @staticmethod
+    def _taint_lido(linha):
+        if linha is None:
+            return {'local': False, 'web': False}
+        dados = _l(linha[0], None)
+        if (not isinstance(dados, dict) or set(dados) != {'local', 'web'}
+                or any(type(dados[k]) is not bool for k in ('local', 'web'))):
+            return {'local': True, 'web': True}  # estado danificado nunca reduz proteção
+        return dados
+
+    def taint_navegador(self, cid):
+        """Marcas monotônicas da conversa; não guarda conteúdo ou caminhos."""
+        with self.lock:
+            self._conversa(cid)
+            linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?',
+                                    ('taint_navegador:' + cid,)).fetchone()
+            return self._taint_lido(linha)
+
+    def marcar_taint_navegador(self, cid, tipo):
+        if tipo not in ('local', 'web'):
+            raise Erro(400, 'tipo de taint inválido')
+        with self.lock:
+            self._conversa(cid)
+            chave = 'taint_navegador:' + cid
+            linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?', (chave,)).fetchone()
+            dados = self._taint_lido(linha)
+            if not dados[tipo]:
+                dados[tipo] = True
+                self.db.execute('INSERT OR REPLACE INTO preferencias VALUES (?,?,?)',
+                                (chave, _j(dados), time.time()))
+        return True
+
+    def marcar_taint_contexto(self, cid, pacote):
+        """Marca quando um pacote enviado ao modelo contém fonte local real."""
+        locais = {'perfil', 'instrucoes', 'skill', 'pasta', 'arquivo', 'trecho'}
+        if any(i.get('tipo') in locais for i in pacote.get('itens', ()) if isinstance(i, dict)):
+            self.marcar_taint_navegador(cid, 'local')
+
     def resolver_pasta(self, caminho):
         """Pasta de trabalho da conversa: qualquer diretório da pessoa, inclusive a pasta pessoal; nunca a
         raiz do sistema nem os dados do próprio Alfred (que continuam protegidos dentro dela)."""
@@ -1345,7 +1383,8 @@ class Estudio:
                 self.db.execute("DELETE FROM conversas WHERE id=?", (cid,))
                 self.db.execute("DELETE FROM mensagens WHERE conversa_id=?", (cid,))
                 self.db.execute("DELETE FROM chamadas WHERE conversa_id=?", (cid,))
-                self.db.execute("DELETE FROM preferencias WHERE chave=?", ("limites_liberados:" + cid,))
+                self.db.execute("DELETE FROM preferencias WHERE chave IN (?,?)",
+                                ("limites_liberados:" + cid, "taint_navegador:" + cid))
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")

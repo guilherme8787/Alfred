@@ -59,6 +59,8 @@ class NavegadorControlado(unittest.TestCase):
             self.assertEqual(p.validar_url('https://exemplo.test/a')['dominio'], 'exemplo.test')
             with self.assertRaises(nav.ErroNavegador):
                 p.validar_url('http://127.0.0.1/')
+            with self.assertRaises(nav.ErroNavegador):
+                p.validar_url('https://exemplo.test/?api_key=sk-canaryAAAA1111BBBB2222CCCC')
 
     def test_nenhuma_busca_antes_de_acao_de_navegar(self):
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])

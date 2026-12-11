@@ -858,6 +858,9 @@ class PoliticaNavegador:
         if self.modo != 'normal' or self.destino == 'local' or not self.permitir_web_externa:
             raise ErroNavegador('navegador bloqueado pelo modo ou sem consentimento de web externa')
         try:
+            from alfred_projetos import limpar
+            if not isinstance(url, str) or limpar(url)[1]:
+                raise ErroNavegador('URL contém segredo detectado ou é inválida')
             u = urlsplit(url)
             if (u.scheme not in ('http', 'https') or not u.hostname or u.username is not None or
                     u.password is not None or u.port not in (None, 80, 443)):

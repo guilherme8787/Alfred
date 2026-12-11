@@ -1393,6 +1393,8 @@ class Agente:
                 recusados.append(rel)
                 continue
             lidos.append({"arquivo": rel, "linhas": texto.count("\n") + 1, "texto": texto[:8000]})
+        if lidos or listados:
+            self.e.marcar_taint_navegador(conv["id"], 'local')
         self.e.atualizar_trabalho(t["id"], arquivos_lidos=[x["arquivo"] for x in lidos])
         conteudo = {x["arquivo"]: x["texto"] for x in lidos}
         for x in listados:
@@ -1424,6 +1426,7 @@ class Agente:
         pacote = self.e.montar_contexto(conv["id"], p["descricao"] + " " + json.dumps(p["args"], ensure_ascii=False),
                                         turno_id=t["id"], orcamento_tokens=pap["tokens"],
                                         recuperar=self.ex.recuperador())
+        self.e.marcar_taint_contexto(conv["id"], pacote)
         return self.e.texto_do_contexto(pacote) + "\n\n## Passos anteriores\n" + self._acumulado(p["plano_id"])
 
     @staticmethod
@@ -1446,6 +1449,7 @@ class Agente:
         return {"resposta": resp[:8000], **({"evidencia": evidencia} if evidencia else {})}
 
     def _passo_sandbox(self, conv, t, p):
+        self.e.marcar_taint_navegador(conv["id"], 'local')
         argv = p["args"].get("comando")
         if isinstance(argv, str):
             argv = shlex.split(argv)
@@ -2092,6 +2096,7 @@ class Agente:
         ponto = None if so_consulta else self.checkpoint_pasta(conv, t, self.pasta(conv))
         novos = tarefa.saidas_possiveis(argv, self.pasta(conv)) if imagem else []
         inicio = time.time()
+        self.e.marcar_taint_navegador(conv["id"], 'local')
         r = self.rodar_host(conv, argv)
         if ponto:
             self._fechar_checkpoint(ponto)

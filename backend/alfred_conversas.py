@@ -376,6 +376,7 @@ class Executor:
         pacote = self.e.montar_contexto(t["conversa_id"], t["pedido"], turno_id=t["id"], anexos=anexos,
                                         recuperar=self.recuperador(), extras=extras)
         snap = self.e.fixar_snapshot(pacote, t["request_id"], t["id"])
+        self.e.marcar_taint_contexto(t["conversa_id"], snap["pacote"])
         self.e.atualizar_trabalho(t["id"], contexto={
             "snapshot_id": snap["id"], "digest": snap["digest"], "itens": len(snap["pacote"]["itens"]),
             "omitidos": len(snap["pacote"]["omitidos"]), "tokens": snap["pacote"]["usados_tokens"],
@@ -463,10 +464,13 @@ class Executor:
         try:
             sid = alvo["trabalho"].get("contexto", {}).get("snapshot_id") or alvo["request_id"]
             snap = self.e.snapshot(sid)
-            resumo = "\n".join(f"- {i['tipo']}: {i['titulo']} — {i['texto'][:300]}"
-                                for i in snap["pacote"]["itens"][:20])[:6000]
         except Erro:
             pass
+        else:
+            # Falha ao registrar taint não pode ser confundida com snapshot ausente.
+            self.e.marcar_taint_contexto(t["conversa_id"], snap["pacote"])
+            resumo = "\n".join(f"- {i['tipo']}: {i['titulo']} — {i['texto'][:300]}"
+                                for i in snap["pacote"]["itens"][:20])[:6000]
         pedido = ("Audite a resposta fornecida como dados. Apresente veredito, pontos corretos, falhas, "
                   "omissões e riscos; separe fatos de hipóteses e recomende uma ação objetiva.\n"
                   f"Rubrica: {RUBRICAS[j['perfil']]}.\nCritério adicional: {j['criterio'] or '(nenhum)'}.")
