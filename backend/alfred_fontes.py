@@ -260,5 +260,7 @@ def trechos(texto, linhas=LINHAS_TRECHO):
 
 
 def tokens(texto):
-    """Estimativa de tokens (≈ 4 caracteres por token) — só para orçamento de contexto."""
-    return max(1, (len(texto) + 3) // 4)
+    """Estimativa conservadora para contexto: código/JSON 3,2 e prosa 3,8 caracteres por token, mais 10%."""
+    codigo = bool(re.search(r"(?m)^\s*(?:def |class |import |from .+ import |function |const |let |SELECT |\{|\[)|[{};]", texto))
+    divisor = 32 if codigo else 38  # décimos de caractere por token
+    return max(1, (len(texto) * 11 + divisor - 1) // divisor)

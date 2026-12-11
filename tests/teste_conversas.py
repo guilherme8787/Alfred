@@ -157,6 +157,15 @@ class TC1ProjetoEIndice(BaseConversas):
 
 
 class TC2Contexto(BaseConversas):
+    def test_contexto_de_codigo_respeita_orcamento_de_6000_tokens(self):
+        self.sobe()
+        _, c, _ = self.pedir("POST", "/v1/conversas", {})
+        extras = [{"tipo": "teste", "ref": str(i), "titulo": "código", "fonte": {},
+                   "texto": "def exemplo():\n    return {'valor': 42}\n" * 80} for i in range(12)]
+        pacote = self.ponte.estudio.montar_contexto(c["id"], "pergunta", extras=extras)
+        self.assertLessEqual(sum(i["tokens"] for i in pacote["itens"]), 6000)
+        self.assertTrue(any(i["motivo"] == "orçamento de tokens" for i in pacote["omitidos"]))
+
     def test_turno_com_contexto_usado_e_snapshot_reproduzivel(self):
         self.sobe()
         repo, p = self.projeto_com_repo()
