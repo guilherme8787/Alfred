@@ -127,6 +127,10 @@ def e_investigativa(texto):
     if not isinstance(texto, str):
         return False
     t = texto.strip()
+    # Pedidos mistos que incluem alteração devem continuar no fluxo de agente.
+    partes = re.split(r"\b(?:e|depois|ent[aã]o|and|then)\b|[;,]", t, flags=re.I)
+    if any(parece_acao(parte.strip()) for parte in partes[1:]):
+        return False
     return bool(re.match(r"^(?:investigue|investigar|analise|analisa|analisar|explique como funciona|como funciona|por que|por quê|quais)\b", t, re.I)
                 and re.search(r"\b(?:c[oó]digo|reposit[oó]rio|projeto|arquivos?|c[oó]digo-fonte)\b", t, re.I))
 

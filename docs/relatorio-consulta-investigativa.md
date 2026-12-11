@@ -2,8 +2,10 @@
 
 A implementação em desenvolvimento lê arquivos e trechos autorizados, registra evidências no snapshot reproduzível e limita o plano a quatro passos. Comandos de consulta explícitos são restritos a uma lista pequena e executados somente no sandbox sem rede, sobre cópias dos arquivos autorizados. Na ausência de evidência incluída no contexto, não chama o modelo nem inventa resposta. A interface mostra as fontes e avisa quando o sandbox está indisponível.
 
-Validação local: `python3 -m unittest discover -s tests -p 'teste_investigacao.py'` — 6 testes aprovados. Em teste manual com a imagem de sandbox já existente e sem download, `cat` leu a cópia e a tentativa de criar arquivo em `/work` falhou por sistema de arquivos somente leitura.
+Validação local: `python3 -m unittest discover -s tests -p 'teste_investigacao.py'` — 7 testes aprovados. Em teste manual com a imagem de sandbox já existente e sem download, `cat` leu a cópia e a tentativa de criar arquivo em `/work` falhou por sistema de arquivos somente leitura.
 
 Ainda pendente para fechar a TASK-10: ações L1 do navegador somente após aplicação efetiva das proteções da TASK-15; validação integrada final após incorporar o navegador. Não considerar a tarefa concluída antes dessas etapas e da suíte integrada.
 
 As citações de arquivo e linha são conferidas contra as linhas efetivamente incluídas no snapshot; a resposta não é exibida se houver referência reconhecida inválida ou não houver nenhuma referência verificável. Essa verificação não comprova que as afirmações do modelo sejam semanticamente sustentadas pela fonte.
+
+A suíte integrada anterior identificou conflito com pedido misto de análise e implementação. A classificação foi corrigida para manter esse pedido no fluxo do agente; os cinco testes de recuperação passaram novamente. Uma suíte completa nova ainda é necessária.

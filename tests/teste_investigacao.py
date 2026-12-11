@@ -8,6 +8,11 @@ import alfred_projetos as ap
 
 
 class ConsultaInvestigativa(BaseConversas):
+    def test_pedido_misto_nao_rouba_fluxo_do_agente(self):
+        self.assertFalse(inv.atalhos.e_investigativa('Analise o arquivo e implemente uma verificação'))
+        self.assertFalse(inv.atalhos.e_investigativa('Analise o código, depois corrija o erro'))
+        self.assertTrue(inv.atalhos.e_investigativa('Analise o código e explique o resultado'))
+
     def test_arquivo_real_citado_e_nenhuma_alteracao(self):
         self.sobe()
         repo = repo_exemplo(self.dados)
