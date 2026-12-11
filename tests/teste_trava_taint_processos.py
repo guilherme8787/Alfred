@@ -64,3 +64,23 @@ class TravaTaintProcessos(BaseConversas):
             e.marcar_taint_navegador(conversa['id'], 'local')
         with open(alvo) as f:
             self.assertEqual(f.read(), 'intacto')
+
+    def test_trava_ocupada_por_outro_processo_tem_prazo(self):
+        self.sobe()
+        self.pedir('POST', '/v1/conversas', {})
+        trava = self.ponte.estudio.trava_taint_navegador
+        codigo = """import sys, alfred_trava
+t = alfred_trava.trava_do_banco(sys.argv[1])
+t.PRAZO_S = .2
+try:
+    with t:
+        pass
+except TimeoutError:
+    print('tempo esgotado')
+"""
+        with trava:
+            r = subprocess.run([sys.executable, '-c', codigo, self.db], capture_output=True,
+                               text=True, timeout=3,
+                               env={**os.environ, 'PYTHONPATH': os.path.abspath('backend')})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), 'tempo esgotado')

@@ -7,12 +7,15 @@ import fcntl
 import os
 import stat
 import threading
+import time
 
 _registro_lock = threading.Lock()
 _registro = {}
 
 
 class TravaBanco:
+    PRAZO_S = 15.0
+
     def __init__(self, caminho, identidade):
         self.caminho = caminho
         self.identidade = identidade
@@ -21,7 +24,9 @@ class TravaBanco:
         self._fd = None
 
     def __enter__(self):
-        self._lock.acquire()
+        fim = time.monotonic() + self.PRAZO_S
+        if not self._lock.acquire(timeout=self.PRAZO_S):
+            raise TimeoutError('tempo esgotado aguardando trava de privacidade')
         try:
             if self._profundidade == 0:
                 fd = os.open(self.caminho, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
@@ -29,7 +34,15 @@ class TravaBanco:
                     st = os.fstat(fd)
                     if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != self.identidade:
                         raise OSError('banco alterado durante a aquisição da trava')
-                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    while True:
+                        try:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            restante = fim - time.monotonic()
+                            if restante <= 0:
+                                raise TimeoutError('tempo esgotado aguardando trava de privacidade') from None
+                            time.sleep(min(.05, restante))
                     atual = os.stat(self.caminho, follow_symlinks=False)
                     if (atual.st_dev, atual.st_ino) != self.identidade:
                         raise OSError('banco alterado durante a aquisição da trava')
