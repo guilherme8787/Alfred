@@ -73,6 +73,8 @@ jobs:
         run: npm run test:markdown
       - name: Allowlist de domínios de navegador
         run: npm run test:allowlist-navegador
+      - name: Notificação de navegador
+        run: npm run test:notificacao-navegador
       - name: Build (main, preload e renderer)
         run: npm run build
       - name: T10 — smoke do Electron com fakes (sem chamada real)

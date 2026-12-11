@@ -5,7 +5,7 @@ type Ponte = {
   pedir(metodo: string, rota: string, corpo?: unknown): Promise<Resposta>;
   estado(): Promise<EstadoApp>;
   reiniciar(forcar?: boolean): Promise<{ ok: boolean; jobs?: number }>;
-  sair(forcar?: boolean): Promise<{ ok: boolean; jobs?: number }>;
+  sair(forcar?: boolean): Promise<{ ok: boolean; jobs?: number; handoffs?: number }>;
   esconder(): Promise<{ ok: boolean; visivel: boolean; sidecar: string }>;
   copiarToken(): Promise<{ ok: boolean; limpaEm: number }>;
   copiar(texto: string): Promise<{ ok: boolean }>;

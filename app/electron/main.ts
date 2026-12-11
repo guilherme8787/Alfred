@@ -10,6 +10,7 @@ import path from "node:path";
 import { autoUpdater } from "electron-updater";
 import { LIMITE_CORPO, permitido } from "./allowlist";
 import { Sidecar } from "./sidecar";
+import { avisoSaida, HandoffsNavegador } from "./navegador-eventos";
 
 const TESTE = process.env.ALFRED_APP_TESTE === "1";
 const ESCONDIDO = TESTE || process.argv.includes("--hidden");
@@ -38,6 +39,7 @@ let saindo = false;
 let pararEventos: (() => void) | null = null;
 let decisoesPendentes = 0;
 let aprovacoesPendentes = 0;
+const handoffsNavegador = new HandoffsNavegador();
 const notificacoes: { tipo: string; titulo: string; em: number }[] = [];
 let atualizacao: { estado: string; versao?: string; erro?: string; progresso?: number } = { estado: "desligada" };
 let instalarAoSair: (() => void) | null = null;
@@ -108,6 +110,15 @@ async function atualizarDecisoes() {
 }
 
 function aoEvento(tipo: string, dados: any) {
+  if (tipo === "navegador") {
+    const evento = handoffsNavegador.atualizar(dados);
+    if (!evento) return;
+    enviar("app:evento", { tipo, dados });
+    if (evento.novo) notificar(tipo, "Alfred: navegador precisa de atenção",
+      "Abra a conversa para continuar.", `conversa:${evento.conversa}`);
+    if (evento.alterado) montarBandeja();
+    return;
+  }
   enviar("app:evento", { tipo, dados });
   if (tipo === "decisao_nova") {
     notificar(tipo, "Alfred: decisão pendente", "Um provedor recusou. Escolha o que fazer na Caixa de decisões.");
@@ -135,6 +146,8 @@ sidecar.on("estado", (e) => {
   montarBandeja();
 });
 sidecar.on("reiniciado", (d) => {
+  handoffsNavegador.limpar();
+  montarBandeja();
   enviar("app:evento", { tipo: "sidecar_reiniciado", dados: d });
   if (d?.motivo === "queda") notificar("sidecar_reiniciado", "Alfred reiniciado", "O serviço local caiu e foi reiniciado.");
 });
@@ -188,11 +201,14 @@ function montarBandeja() {
   const e = sidecar.estado;
   const status = e.fase === "rodando" ? "rodando" : e.fase;
   bandeja.setToolTip(`Alfred — ${status}${decisoesPendentes ? ` · ${decisoesPendentes} decisão(ões)` : ""}` +
-    `${aprovacoesPendentes ? ` · ${aprovacoesPendentes} aprovação(ões)` : ""}`);
+    `${aprovacoesPendentes ? ` · ${aprovacoesPendentes} aprovação(ões)` : ""}` +
+    `${handoffsNavegador.quantidade ? ` · ${handoffsNavegador.quantidade} navegador(es)` : ""}`);
   bandeja.setContextMenu(Menu.buildFromTemplate([
     { label: "Abrir Alfred", click: () => mostrar() },
     { label: `Decisões pendentes: ${decisoesPendentes}`, click: () => mostrar("decisoes") },
     { label: `Aprovações pendentes: ${aprovacoesPendentes}`, click: () => mostrar("decisoes") },
+    { label: `Navegadores aguardando: ${handoffsNavegador.quantidade}`, enabled: handoffsNavegador.quantidade > 0,
+      click: () => { const id = handoffsNavegador.primeira; if (id) mostrar(`conversa:${id}`); } },
     { label: `Serviço local: ${status}`, enabled: false },
     { type: "separator" },
     { label: "Sair", click: () => sairComAviso() },
@@ -222,9 +238,10 @@ function criarJanela() {
   janela.loadURL(`${ORIGEM}/index.html`);
 }
 
-async function sair(forcar: boolean): Promise<{ ok: boolean; jobs?: number }> {
+async function sair(forcar: boolean): Promise<{ ok: boolean; jobs?: number; handoffs?: number }> {
   const n = await jobsAtivos();
-  if (n > 0 && !forcar) return { ok: false, jobs: n };
+  const handoffs = handoffsNavegador.quantidade;
+  if ((n > 0 || handoffs > 0) && !forcar) return { ok: false, jobs: n, handoffs };
   saindo = true;
   pararEventos?.();
   await sidecar.parar();
@@ -236,11 +253,11 @@ async function sair(forcar: boolean): Promise<{ ok: boolean; jobs?: number }> {
 
 async function sairComAviso() {
   const n = await jobsAtivos();
-  if (n > 0) {
+  const aviso = avisoSaida(n, handoffsNavegador.quantidade);
+  if (aviso) {
     const r = await dialog.showMessageBox({
       type: "warning", buttons: ["Cancelar", "Sair mesmo assim"], defaultId: 0, cancelId: 0,
-      message: `Há ${n} trabalho(s) em andamento.`,
-      detail: "Sair encerra o serviço local e cancela esses trabalhos. Resultados já gravados continuam no histórico.",
+      ...aviso,
     });
     if (r.response !== 1) return;
   }

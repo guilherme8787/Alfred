@@ -161,8 +161,8 @@ function Moldura() {
   const { app, tela, irPara, degradacoes, avisos, recarregar, recarregarLateral, params, aviso, opcoes, abrirOpcoes } = ctx;
   const [ajuda, setAjuda] = useState(false);
   const setOpcoes = abrirOpcoes;
-  const [sairJobs, setSairJobs] = useState<number | null>(null);
-  const sair = async () => { const r = await ponte().sair(false); if (!r.ok) setSairJobs(r.jobs ?? 1); };
+  const [sairPendente, setSairPendente] = useState<{ jobs: number; handoffs: number } | null>(null);
+  const sair = async () => { const r = await ponte().sair(false); if (!r.ok) setSairPendente({ jobs: r.jobs ?? 0, handoffs: r.handoffs ?? 0 }); };
   const novaConversa = async () => {
     try { const c = await api.post("/v1/conversas", { command_id: novoId("nova") }); await recarregarLateral(); irPara("conversa", { id: c.id }); }
     catch (e) { aviso((e as Error).message, "erro"); }
@@ -222,13 +222,14 @@ function Moldura() {
       <Modal titulo="Atalhos de teclado" aberto={ajuda} fechar={() => setAjuda(false)}>
         <table className="tabela"><tbody>{ATALHOS.map(([k, v]) => <tr key={k}><td><kbd>{k}</kbd></td><td>{v}</td></tr>)}</tbody></table>
       </Modal>
-      <Modal titulo="Há trabalho em andamento" aberto={sairJobs !== null} fechar={() => setSairJobs(null)}
+      <Modal titulo="Há atividade em andamento" aberto={sairPendente !== null} fechar={() => setSairPendente(null)}
         rodape={<>
-          <button className="sec" onClick={() => setSairJobs(null)}>Cancelar</button>
+          <button className="sec" onClick={() => setSairPendente(null)}>Cancelar</button>
           <button className="perigo" onClick={() => ponte().sair(true)}>Sair mesmo assim</button>
         </>}>
-        <p>{sairJobs} trabalho(s) em execução (jobs ou turnos). Sair encerra o serviço local; turnos em execução
-          continuam do mesmo ponto quando o Alfred abrir de novo. Para manter tudo rodando, feche a janela (fica na bandeja).</p>
+        {!!sairPendente?.jobs && <p>{sairPendente.jobs} trabalho(s) em execução (jobs ou turnos) serão interrompidos.</p>}
+        {!!sairPendente?.handoffs && <p>{sairPendente.handoffs} navegador(es) aguardando sua atenção serão fechados.</p>}
+        <p>Sair encerra o serviço local. Para manter tudo rodando, feche a janela (fica na bandeja).</p>
       </Modal>
     </div>
   );
