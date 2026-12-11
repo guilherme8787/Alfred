@@ -1429,7 +1429,9 @@ class NavegadorLeituraExperimental:
         return estado
 
     def iniciar(self):
-        with self._lock:
+        # Mesma ordem de aquisição usada em observação e buscas: a política
+        # não pode mudar entre sua validação e a preparação do processo.
+        with self.trava_taint, self._lock:
             if self.canal is not None or self._parar.is_set():
                 raise ErroNavegador('controlador já iniciado ou encerrado')
             try:

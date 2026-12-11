@@ -59,6 +59,48 @@ class NavegadorControlado(unittest.TestCase):
         return {'method': 'Fetch.requestPaused', 'sessionId': 'sessao',
                 'params': {'requestId': 'r1', 'resourceType': 'Document', 'request': {'url': url, 'method': metodo}}}
 
+    def test_mudanca_de_modo_aguarda_preparacao_do_navegador(self):
+        trava = threading.RLock()
+        iniciou, liberar, alterou = threading.Event(), threading.Event(), threading.Event()
+        modo = {'valor': 'normal'}
+        processo = ProcessoFake()
+        original = processo.iniciar
+        def iniciar(timeout=10):
+            iniciou.set()
+            if not liberar.wait(4):
+                raise RuntimeError('teste não liberou inicialização')
+            return original(timeout)
+        processo.iniciar = iniciar
+        politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        controle = nav.NavegadorLeituraExperimental(processo, politica, lambda: True,
+                    lambda: {'local': False, 'web': False}, trava,
+                    validar_estado=lambda: modo['valor'] == 'normal')
+        falhas = []
+        def abrir():
+            try:
+                controle.iniciar()
+            except Exception as e:
+                falhas.append(e)
+        def mudar():
+            with trava:
+                modo['valor'] = 'privado'
+                alterou.set()
+        abertura = threading.Thread(target=abrir)
+        abertura.start()
+        self.assertTrue(iniciou.wait(2))
+        mudanca = threading.Thread(target=mudar)
+        mudanca.start()
+        try:
+            self.assertFalse(alterou.wait(.1))
+        finally:
+            liberar.set()
+            abertura.join(5); mudanca.join(5)
+            self.addCleanup(controle.fechar)
+        self.assertFalse(falhas)
+        self.assertTrue(alterou.is_set())
+        with self.assertRaises(nav.ErroNavegador):
+            controle.navegar('https://exemplo.test/')
+
     def test_url_analisa_sem_resolver_dns_e_bloqueia_local(self):
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test', '127.0.0.1'])
         with patch('alfred_navegador.socket.getaddrinfo', side_effect=AssertionError('não deve resolver')):
