@@ -1458,7 +1458,7 @@ class Agente:
         return {"resposta": resp[:8000], **({"evidencia": evidencia} if evidencia else {})}
 
     def _passo_sandbox(self, conv, t, p):
-        self.e.marcar_taint_navegador(conv["id"], 'local')
+        self._autorizar_execucao_local_sem_web(conv)
         argv = p["args"].get("comando")
         if isinstance(argv, str):
             argv = shlex.split(argv)
@@ -2042,6 +2042,7 @@ class Agente:
                 "dur_ms": int((time.time() - inicio) * 1000), "rede": True}
 
     def _passo_comando(self, conv, t, p):
+        self._autorizar_execucao_local_sem_web(conv)
         argv = p["args"].get("comando")
         if isinstance(argv, str):
             argv = shlex.split(argv)
