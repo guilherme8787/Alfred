@@ -137,6 +137,9 @@ try {
   if (!(await win.getByTestId("op-juiz").locator("option[value=codex]").isDisabled())) throw new Error("juiz Codex habilitado em Só local");
   await win.getByTestId("op-juiz").selectOption("local");
   await esperar(async () => (await conv()).supervisora.juiz === "local", 5000);
+  await win.getByTestId("op-juiz-local").waitFor();
+  await win.getByTestId("op-perfil-juiz").selectOption("auditor_financeiro");
+  await esperar(async () => (await conv()).supervisora.perfil === "auditor_financeiro", 5000);
   await win.getByTestId("sec-rag").getByText("Transformar").waitFor();
   // N3: classificador de recusa ligado por padrão com o modelo local (sem harness.json); um toque desliga
   await esperar(async () => (await win.getByTestId("op-classificador-estado").innerText()).includes("Ligado com o modelo local qwen2.5:7b"), 10000)
@@ -156,7 +159,7 @@ try {
   for (const c of ["destino", "regime", "sandbox", "teto_usd", "skills_ligadas", "supervisora"])
     if (!ajustes.includes(c)) throw new Error(`ajuste ${c} não registrado: ${ajustes}`);
   // volta aos padrões liberados
-  await ponte("pedir", "PUT", `/v1/conversas/${conv1.id}`, { destino: "auto", regime: "livre", sandbox: false, teto_usd: null, skills_ligadas: true, supervisora: { ligada: false, juiz: "auto" } });
+  await ponte("pedir", "PUT", `/v1/conversas/${conv1.id}`, { destino: "auto", regime: "livre", sandbox: false, teto_usd: null, skills_ligadas: true, supervisora: { ligada: false, juiz: "auto", perfil: "padrao", modelo_juiz_local: null } });
   await win.getByTestId("opcoes-fechar").click();
   ok(`TS7: Opções mudou modelo, modo, sandbox, teto, skills, supervisora e juiz na hora (ajustes registrados: ${ajustes.length}); modelo local "${local.trim()}"; classificador de recusa escolhido em tela (modelo, desligado, automático); modelo local do destino escolhido`);
 
@@ -484,7 +487,7 @@ try {
   const idsLimite = new Set((await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data.map((c) => c.id));
   await win.getByTestId("nova-conversa").click();
   const cidLimite = await esperar(async () => (await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data.map((c) => c.id).find((id) => !idsLimite.has(id)), 10000);
-  await ponte("pedir", "PUT", `/v1/conversas/${cidLimite}`, { destino: "claude", supervisora: { ligada: false, juiz: "auto" } });
+  await ponte("pedir", "PUT", `/v1/conversas/${cidLimite}`, { destino: "claude", supervisora: { ligada: false, juiz: "auto", perfil: "padrao", modelo_juiz_local: null } });
   await esperar(async () => (await win.getByTestId("composer-destino").inputValue()) === "claude", 10000);
   fila([{ kind: "ok", text: "Primeira resposta do teste de limite." }]);
   await win.getByTestId("composer-texto").fill("Por que a lua brilha?");

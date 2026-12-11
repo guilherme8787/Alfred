@@ -133,6 +133,59 @@ class F1JulgamentoIncompleto(BaseSup):
         self.assertEqual(len(s["rodadas"][1]["julgamento"]["incompleto"]), 2)
 
 
+class SupervisoraDualLocal(BaseSup):
+    def test_dois_modelos_e_rubrica_do_perfil(self):
+        self.preparar()
+        self.ollama.models = ['qwen2.5:7b', 'llama3.2:3b']
+        self.ponte.harness_http().modo = 'privado'
+        st, conv, _ = self.pedir('PUT', f'/v1/conversas/{self.cid}', {'supervisora': {
+            'ligada': True, 'juiz': 'local', 'perfil': 'auditor_financeiro', 'modelo_juiz_local': 'llama3.2:3b'}})
+        self.assertEqual(st, 200)
+        self.assertEqual(conv['supervisora']['perfil'], 'auditor_financeiro')
+        self.ollama.enqueue({'text': 'Entrega para auditoria.'}, {'text': json.dumps({
+            'aprovado': True, 'feedback': '', 'criterios': [{'criterio': c, 'ok': True, 'motivo': 'ok'} for c in CRITERIOS]})})
+        s = self.supervisionar('dual-local')
+        fim = self.esperar_estado(s['id'], 'concluida')
+        chamadas = self.ollama.chat_calls()
+        self.assertEqual([r['body']['model'] for r in chamadas], ['qwen2.5:7b', 'llama3.2:3b'])
+        self.assertIn('reconciliação', json.dumps(chamadas[1]['body'], ensure_ascii=False))
+        self.assertFalse(fim['gasto']['autoavaliacao'])
+        reservas = self.ponte.harness_http().deps(self.ponte.executor.ator(), frontier=False).selector.reservations
+        self.assertEqual(reservas.active(), [])
+        self.assertGreaterEqual(len(reservas.released), 2)
+        self.assertEqual((self.claude.calls(), self.codex.calls()), ([], []))
+
+    def test_automatico_prefere_segundo_modelo_local(self):
+        self.preparar()
+        self.ollama.models = ['qwen2.5:7b', 'llama3.2:3b']
+        self.ponte.harness_http().modo = 'privado'
+        self.ollama.enqueue({'text': 'Entrega.'}, {'text': json.dumps({
+            'aprovado': True, 'feedback': '', 'criterios': [{'criterio': c, 'ok': True, 'motivo': 'ok'} for c in CRITERIOS]})})
+        fim = self.esperar_estado(self.supervisionar('auto-dois')['id'], 'concluida')
+        self.assertEqual([r['body']['model'] for r in self.ollama.chat_calls()], ['qwen2.5:7b', 'llama3.2:3b'])
+        self.assertFalse(fim['gasto']['autoavaliacao'])
+
+    def test_aliases_do_mesmo_digest_sinalizam_autoavaliacao(self):
+        self.preparar()
+        self.ollama.models = ['qwen2.5:7b', 'apelido:latest']
+        self.ollama.digests = {'qwen2.5:7b': 'sha256:igual', 'apelido:latest': 'sha256:igual'}
+        self.ponte.harness_http().modo = 'privado'
+        self.ollama.enqueue({'text': 'Entrega.'}, {'text': json.dumps({
+            'aprovado': True, 'feedback': '', 'criterios': [{'criterio': c, 'ok': True, 'motivo': 'ok'} for c in CRITERIOS]})})
+        fim = self.esperar_estado(self.supervisionar('alias-dois')['id'], 'concluida')
+        self.assertTrue(fim['gasto']['autoavaliacao'])
+
+    def test_um_modelo_registra_autoavaliacao(self):
+        self.preparar()
+        self.ponte.harness_http().modo = 'privado'
+        self.ollama.enqueue({'text': 'Entrega.'}, {'text': json.dumps({
+            'aprovado': True, 'feedback': '', 'criterios': [{'criterio': c, 'ok': True, 'motivo': 'ok'} for c in CRITERIOS]})})
+        s = self.supervisionar('auto-local')
+        fim = self.esperar_estado(s['id'], 'concluida')
+        self.assertTrue(fim['gasto']['autoavaliacao'])
+        self.assertEqual(fim['gasto']['modelo_trabalhador'], fim['gasto']['modelo_juiz'])
+
+
 class TD6Privado(BaseSup):
     def test_modo_privado_so_local_e_juiz_mesmo_modelo_sinalizado(self):
         self.preparar()

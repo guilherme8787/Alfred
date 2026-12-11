@@ -925,7 +925,9 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                                 sup, novo = h.ponte.supervisora.criar(cid, {
                                     "command_id": doc.get("command_id"), "objetivo": texto,
                                     "criterios": CRITERIOS_PADRAO, "trabalhador": doc.get("destino") or conv["destino"],
-                                    "juiz": conv["supervisora"].get("juiz") or "auto"})
+                                    "juiz": conv["supervisora"].get("juiz") or "auto",
+                                    "perfil": conv["supervisora"].get("perfil") or "padrao",
+                                    "modelo_juiz_local": conv["supervisora"].get("modelo_juiz_local")})
                             except Erro as err:
                                 if err.tipo != "supervisao_invalida" and not str(err.tipo).startswith("local_"):
                                     raise

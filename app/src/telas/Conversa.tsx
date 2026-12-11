@@ -332,7 +332,7 @@ function Supervisao({ sid, recarregar }: { sid: string; recarregar: () => void }
   return (
     <div className="cartao-acao" data-testid="supervisao">
       <div><Selo tipo="info">supervisão</Selo> <b>{s.estado}</b> · trabalhador {s.trabalhador} · juiz {s.juiz}
-        {g.juiz_mesmo_modelo && <Selo tipo="aviso">juiz = trabalhador (sem alternativa)</Selo>}</div>
+        {(g.autoavaliacao ?? g.juiz_mesmo_modelo) && <Selo tipo="aviso">Autoavaliação: mesmo modelo do trabalhador</Selo>}</div>
       <div className="nota">rodada {s.rodada}/{s.max_rodadas} · {g.chamadas ?? 0} chamada(s){s.teto_chamadas ? ` de ${s.teto_chamadas}` : ""} ·
         {" "}{fmtCusto(g.sem_custo ? null : g.usd_conhecido ?? 0, g.usd_conhecido, g.sem_custo)}{s.teto_usd ? ` (teto US$ ${s.teto_usd})` : ""} · orçamento da conversa compartilhado</div>
       <details><summary>Critérios de aceite ({s.criterios.length})</summary><ol>{s.criterios.map((c: string) => <li key={c}>{c}</li>)}</ol></details>

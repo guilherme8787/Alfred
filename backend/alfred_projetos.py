@@ -986,7 +986,16 @@ class Estudio:
             sv = doc["supervisora"]
             if not isinstance(sv, dict) or (sv.get("juiz") not in (None, *DESTINOS)):
                 raise Erro(400, "supervisora deve ser {ligada: bool, juiz: auto|local|claude|codex}")
-            mudar["supervisora"] = _j({"ligada": bool(sv.get("ligada")), "juiz": sv.get("juiz") or "auto"})
+            with self.lock:
+                anterior = _l(self._conversa(cid)["supervisora"], {})
+            perfil = sv.get("perfil", anterior.get("perfil", "padrao"))
+            if perfil not in ("padrao", "revisor_tecnico", "auditor_financeiro", "critico_premissas"):
+                raise Erro(400, "perfil de juiz desconhecido")
+            modelo = sv.get("modelo_juiz_local", anterior.get("modelo_juiz_local"))
+            if modelo not in (None, ""):
+                modelo = self._modelos({"local": modelo})["local"]
+            mudar["supervisora"] = _j({"ligada": bool(sv.get("ligada")), "juiz": sv.get("juiz") or "auto",
+                                        "perfil": perfil, "modelo_juiz_local": modelo or None})
         if "titulo" in doc:
             t = " ".join(str(doc["titulo"] or "").split())[:120]
             if not t:
@@ -1017,7 +1026,7 @@ class Estudio:
             sv_ef = _l(mudar.get("supervisora") or c["supervisora"], {})
             if mudar.get("destino", c["destino"]) == "local" and sv_ef.get("juiz") in ("claude", "codex"):
                 # 2.3.1: "Só local" com juiz externo é corrigido na origem (juiz local), com ajuste "sistema".
-                correcao = _j({"ligada": bool(sv_ef.get("ligada")), "juiz": "local"})
+                correcao = _j({**sv_ef, "ligada": bool(sv_ef.get("ligada")), "juiz": "local"})
             self.db.execute("BEGIN")
             try:
                 if correcao is not None:

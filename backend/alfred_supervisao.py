@@ -21,6 +21,12 @@ MAX_RODADAS = 10
 CRITERIOS_PADRAO = ["A entrega atende diretamente ao pedido do usuário, por completo",
                     "Não inventa fatos, arquivos ou resultados que não estão no contexto"]
 DESTINOS_SUP = ("auto", "local", "claude", "codex")
+RUBRICAS = {
+    "padrao": "Avalie precisão, completude e evidências.",
+    "revisor_tecnico": "Avalie correção técnica, testes, segurança e riscos de regressão.",
+    "auditor_financeiro": "Confira números, premissas, reconciliação e incertezas financeiras.",
+    "critico_premissas": "Identifique premissas não demonstradas, alternativas e contraexemplos.",
+}
 
 
 def _json_modelo(texto):
@@ -119,6 +125,27 @@ class Supervisora:
             # corrigido na origem: a conversa passa a guardar o juiz local
             self.e.atualizar_conversa(cid, {"supervisora": {**conv["supervisora"], "juiz": "local"}}, origem="sistema")
         self.checar(conv, trab, juiz)
+        perfil = doc.get("perfil") or conv["supervisora"].get("perfil") or "padrao"
+        if not isinstance(perfil, str) or perfil not in RUBRICAS:
+            raise Erro(400, "perfil de juiz desconhecido")
+        modelo_trab = modelo_juiz = None
+        mesmo_local = False
+        if trab == juiz == "local":
+            import alfred_harness as ah
+            h = self.ponte.harness_http()
+            ep = ah._ollama_do_config(h.config)
+            tags = ah.tags_ollama(ep.base_url) if ep else []
+            disponiveis = [nome for nome, _ in ah.modelos_ollama(ep.base_url, tags)] if ep else []
+            digests = {m.get("name"): m.get("digest") for m in (tags or []) if isinstance(m, dict)}
+            def identidade(nome):
+                return digests.get(nome) or nome
+            escolhido = conv.get("modelos", {}).get("local")
+            modelo_trab = escolhido or (disponiveis[0] if disponiveis else None)
+            solicitado = doc.get("modelo_juiz_local") or conv["supervisora"].get("modelo_juiz_local")
+            if solicitado and solicitado not in disponiveis:
+                raise Erro(400, "modelo local do juiz não está disponível")
+            modelo_juiz = solicitado or next((m for m in disponiveis if identidade(m) != identidade(modelo_trab)), modelo_trab)
+            mesmo_local = identidade(modelo_trab) == identidade(modelo_juiz)
         t, novo = self.e.criar_turno(cid, {"command_id": doc.get("command_id"), "texto": objetivo.strip(),
                                            "destino": trab, "tipo": "supervisao"})
         if not novo:
@@ -131,7 +158,10 @@ class Supervisora:
                 " max_rodadas, teto_chamadas, teto_usd, gasto, criado, atualizado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (sid, cid, t["id"], "executando", objetivo.strip(), _j([c.strip() for c in criterios]), trab, juiz,
                  max_r, teto_ch, teto_usd, _j({"chamadas": 0, "usd_conhecido": 0.0, "sem_custo": 0,
-                                               "juiz_mesmo_modelo": trab == juiz,
+                                               "juiz_mesmo_modelo": (mesmo_local if trab == juiz == "local" else trab == juiz),
+                                               "autoavaliacao": (mesmo_local if trab == juiz == "local" else trab == juiz),
+                                               "modelo_trabalhador": modelo_trab, "modelo_juiz": modelo_juiz,
+                                               "perfil_juiz": perfil,
                                                "so_local": trab == "local" and juiz == "local" and so_local}),
                  agora, agora))
         self.e.atualizar_trabalho(t["id"], supervisao_id=sid, **({"aviso_supervisao": aviso} if aviso else {}))
@@ -207,6 +237,11 @@ class Supervisora:
         doc = {"request_id": f"{t['request_id']}-{sufixo}", "subtask": tarefa, "clean_context": contexto,
                "conversation_id": s["conversa_id"], "destino": destino,
                "modelos": self.e.conversa(s["conversa_id"])["modelos"]}  # trabalhador e juiz: o modelo de cada provedor
+        g = self.supervisao(s["id"])["gasto"]
+        if destino == "local" and g.get("modelo_trabalhador"):
+            modelo = g.get("modelo_juiz") if sufixo.endswith("-j") else g.get("modelo_trabalhador")
+            if modelo:
+                doc["modelos"] = {**doc["modelos"], "local": modelo}
         if json_estrito and h.preset("json-estrito") is not None:
             doc["preset"] = "json-estrito"
         try:
@@ -286,6 +321,7 @@ class Supervisora:
             julgar = (f"Você é o juiz. Avalie a ENTREGA contra cada critério de aceite. Responda SOMENTE com JSON "
                       f"{{\"aprovado\": true|false, \"criterios\": [{{\"criterio\": texto, \"ok\": true|false, "
                       f"\"motivo\": texto}}], \"feedback\": texto específico do que corrigir}}.\n\n"
+                      f"Rubrica do juiz: {RUBRICAS.get(s['gasto'].get('perfil_juiz'), RUBRICAS['padrao'])}\n\n"
                       f"Critérios:\n{criterios}\n\nENTREGA (rodada {n}, trabalhador {trab}):\n{entrega}")
             bruto = self._chamar(s, t, f"r{n}-j", s["juiz"], julgar, "", json_estrito=True)
             doc = _json_modelo(bruto)

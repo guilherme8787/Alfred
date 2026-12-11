@@ -76,6 +76,7 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
   const [limitesCarregados, setLimitesCarregados] = useState(false);
   const [limitesPendentes, setLimitesPendentes] = useState(false);
   const [rag, setRag] = useState<any>(null);
+  const [modelosJuiz, setModelosJuiz] = useState<string[]>([]);
   const proj = conv ? projetos.find((p) => p.id === conv.projeto_id) : null;
   const local = estadoLocal(provedores);
   const privado = (config?.modo ?? "normal") !== "normal";
@@ -84,6 +85,7 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
     if (!aberto) return;
     recarregar();  // N5: abrir as Opções redetecta o modelo local (e o classificador) sem reiniciar
     api.get("/v1/preferencias").then(setPrefs).catch(() => null);
+    api.get("/v1/modelos").then((r) => setModelosJuiz(r.destinos?.local?.opcoes ?? [])).catch(() => setModelosJuiz([]));
     setTetoDia(config?.app?.orcamento_diario_usd ?? "");
     setTetoConv(conv?.teto_usd ?? "");
     if (conv?.projeto_id) api.get(`/v1/projetos/${conv.projeto_id}/indice`).then(setRag).catch(() => setRag(null));
@@ -247,6 +249,16 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
               <label>Juiz
                 <select value={sv.juiz ?? "auto"} onChange={(e) => conversa({ supervisora: { ...sv, juiz: e.target.value } })} data-testid="op-juiz">
                   {Object.entries(MODELOS).map(([k, v]) => <option key={k} value={k} disabled={(privado || conv.destino === "local") && (k === "claude" || k === "codex")}>{v}</option>)}
+                </select></label>
+              {(conv.destino === "local" || privado || sv.juiz === "local") && <label>Modelo local do juiz
+                <select value={sv.modelo_juiz_local ?? ""} onChange={(e) => conversa({ supervisora: { ...sv, modelo_juiz_local: e.target.value || null } })} data-testid="op-juiz-local">
+                  <option value="">Automático (outro modelo quando disponível)</option>
+                  {modelosJuiz.map((m) => <option key={m} value={m}>{m}</option>)}
+                </select></label>}
+              <label>Perfil do juiz
+                <select value={sv.perfil ?? "padrao"} onChange={(e) => conversa({ supervisora: { ...sv, perfil: e.target.value } })} data-testid="op-perfil-juiz">
+                  <option value="padrao">Padrão</option><option value="revisor_tecnico">Revisor técnico</option>
+                  <option value="auditor_financeiro">Auditor financeiro</option><option value="critico_premissas">Crítico de premissas</option>
                 </select></label>
             </Secao>
           </>}
