@@ -608,6 +608,26 @@ class NavegadorOffline(unittest.TestCase):
             self.assertEqual(list(alvo.iterdir()), [])
             self.assertIsNone(p.processo)
 
+    def test_isolamento_recusa_recurso_de_runtime_fora_de_etc(self):
+        if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
+            self.skipTest('bubblewrap não está instalado')
+        with tempfile.TemporaryDirectory() as tmp:
+            p = nav.ProcessoNavegadorIsolado('/bin/true', str(Path(tmp) / 'perfil'))
+            caminho = nav._caminho_de_sistema
+            existe = os.path.exists
+            def resolver(nome):
+                return '/home/alguem/privado' if nome == '/etc/fonts' else caminho(nome)
+            def presente(nome):
+                return True if nome == '/etc/fonts' else existe(nome)
+            antes = len(os.listdir('/proc/self/fd'))
+            with patch.object(nav, '_caminho_de_sistema', side_effect=resolver), \
+                 patch('alfred_navegador.os.path.exists', side_effect=presente), \
+                 patch('alfred_navegador.subprocess.Popen') as iniciar:
+                with self.assertRaises(nav.ErroNavegador):
+                    p.iniciar(timeout=1)
+            self.assertEqual(len(os.listdir('/proc/self/fd')), antes)
+            iniciar.assert_not_called()
+
     def test_isolamento_limpa_descritores_quando_preparacao_falha(self):
         if not (os.path.isfile('/usr/bin/bwrap') or os.path.isfile('/bin/bwrap')):
             self.skipTest('bubblewrap não está instalado')

@@ -518,26 +518,31 @@ class CanalCDP:
             self._leitor.join(timeout=1)
 
 
-def _executavel_de_sistema(caminho):
-    """Só aceita executáveis e ancestrais não graváveis por usuários comuns."""
+def _caminho_de_sistema(caminho):
+    """Só aceita caminhos e ancestrais não graváveis por usuários comuns."""
     import stat
     if not isinstance(caminho, str) or not os.path.isabs(caminho):
-        raise ErroNavegador('executável de sistema inválido')
+        raise ErroNavegador('caminho de sistema inválido')
     real = os.path.realpath(caminho)
-    if not os.path.isfile(real) or not os.access(real, os.X_OK):
-        raise ErroNavegador('executável de sistema indisponível')
     atual = real
     while True:
         try:
             st = os.stat(atual)
         except OSError:
-            raise ErroNavegador('executável de sistema indisponível') from None
+            raise ErroNavegador('recurso de sistema indisponível') from None
         if st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            raise ErroNavegador('executável de sistema ou diretório não confiável')
+            raise ErroNavegador('caminho de sistema ou diretório não confiável')
         pai = os.path.dirname(atual)
         if pai == atual:
             return real
         atual = pai
+
+
+def _executavel_de_sistema(caminho):
+    real = _caminho_de_sistema(caminho)
+    if not os.path.isfile(real) or not os.access(real, os.X_OK):
+        raise ErroNavegador('executável de sistema indisponível')
+    return real
 
 
 def _duplicar_fd_alto(fd):
@@ -584,6 +589,8 @@ class ProcessoNavegadorIsolado:
         self._lock = threading.RLock()
 
     def _argumentos(self, perfil_fd):
+        if _caminho_de_sistema('/usr') != '/usr':
+            raise ErroNavegador('layout de runtime não suportado')
         args = [self.bwrap, '--unshare-net', '--unshare-pid', '--die-with-parent', '--cap-drop', 'ALL',
                 '--tmpfs', '/', '--dir', '/usr', '--ro-bind', '/usr', '/usr']
         if os.path.isdir('/usr/local'):
@@ -596,6 +603,7 @@ class ProcessoNavegadorIsolado:
                     raise ErroNavegador('layout de runtime não suportado')
                 args += ['--symlink', alvo, origem]
             elif os.path.isdir(origem):
+                _caminho_de_sistema(origem)
                 args += ['--ro-bind', origem, origem]
         if self.executavel.startswith('/opt/'):
             pasta = os.path.dirname(self.executavel)
@@ -608,7 +616,10 @@ class ProcessoNavegadorIsolado:
         args += ['--dir', '/etc']
         for arquivo in ('/etc/ld.so.cache', '/etc/fonts'):
             if os.path.exists(arquivo):
-                args += ['--ro-bind', arquivo, arquivo]
+                real = _caminho_de_sistema(arquivo)
+                if not real.startswith('/etc/'):
+                    raise ErroNavegador('recurso de runtime fora de /etc')
+                args += ['--ro-bind', real, arquivo]
         args += ['--proc', '/proc', '--dev', '/dev', '--dir', '/tmp', '--dir', '/tmp/perfil',
                  '--bind', '/proc/self/fd/' + str(perfil_fd), '/tmp/perfil', '--setenv', 'HOME', '/tmp/perfil',
                  '--setenv', 'XDG_CONFIG_HOME', '/tmp/perfil', '--setenv', 'XDG_CACHE_HOME', '/tmp/perfil',
