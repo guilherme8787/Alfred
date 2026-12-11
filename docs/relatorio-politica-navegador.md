@@ -25,3 +25,5 @@ Um experimento adicional lançou o Chrome com `--remote-debugging-pipe` dentro d
 Outra prova local iniciou o Chrome por pipe em `bwrap` com raiz temporária, `/usr` e o diretório do navegador montados somente para leitura, sem montar a pasta pessoal, com `/proc` próprio, sem capacidades e sem rede. `Browser.getVersion` respondeu. A montagem de raiz temporária e a seleção das bibliotecas foram testadas apenas nesta máquina; não há ainda implementação portátil, fluxo visual ou validação de todas as superfícies de arquivos e sockets.
 
 A suíte completa da árvore com o canal e o tratamento de ping passou com 365 testes de backend. A política continua preparatória e não está ligada ao agente.
+
+A passagem dos descritores foi repetida com `subprocess.Popen(close_fds=True, pass_fds=...)` e comando de shell fixo, sem interpolar dados, mantendo Chrome em raiz temporária e rede isolada. Ainda é necessário definir e testar o conjunto mínimo de arquivos de runtime, impedir acesso a caminhos sensíveis mesmo sob `/usr`, validar encerramento e suportar o handoff visível sem montar sockets desnecessários. A prova não altera a política de execução do produto.
