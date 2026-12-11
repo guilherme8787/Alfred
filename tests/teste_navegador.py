@@ -3,6 +3,7 @@ import hashlib
 import http.server
 import json
 import os
+import queue
 import socket
 import stat
 import struct
@@ -46,7 +47,9 @@ def quadro(op, dados, final=True):
 
 
 class ServidorFake:
-    def __init__(self):
+    def __init__(self, aguardar_fecho=False, sessao_incorreta=False):
+        self.aguardar_fecho = aguardar_fecho
+        self.sessao_incorreta = sessao_incorreta
         self.s = socket.socket()
         self.s.bind(('127.0.0.1', 0))
         self.s.listen(1)
@@ -70,11 +73,13 @@ class ServidorFake:
                 _, mensagem = ler_cliente(c)
                 self.pedido = json.loads(mensagem)
                 evento = json.dumps({'method': 'Page.event', 'params': {}}).encode()
-                resposta = json.dumps({'id': self.pedido['id'], 'result': {'nodes': []}}).encode()
+                resposta = json.dumps({'id': self.pedido['id'], 'result': {'nodes': []}, **({'sessionId': ('outra' if self.sessao_incorreta else self.pedido['sessionId'])} if self.pedido.get('sessionId') else {})}).encode()
                 c.sendall(quadro(1, evento) + quadro(9, b'x') + quadro(1, resposta[:10], False) + quadro(0, resposta[10:]))
                 op, dado = ler_cliente(c)
                 if op != 10 or dado != b'x':
                     raise AssertionError('pong incorreto')
+                if self.aguardar_fecho:
+                    c.recv(1)
         except Exception as e:
             self.erro = e
         finally:
@@ -92,6 +97,95 @@ class NavegadorOffline(unittest.TestCase):
         fake.th.join(3)
         self.assertIsNone(fake.erro)
         self.assertEqual(fake.pedido['method'], 'Accessibility.getFullAXTree')
+
+    def test_canal_preserva_evento_e_sessao_sem_misturar_resposta(self):
+        fake = ServidorFake(aguardar_fecho=True)
+        c = nav.CanalCDP(f'ws://127.0.0.1:{fake.porta}/devtools/page/teste')
+        try:
+            self.assertEqual(c.chamar('Accessibility.getFullAXTree', sessao='sessao-1'), {'nodes': []})
+            self.assertEqual(c.proximo_evento(timeout=2)['method'], 'Page.event')
+        finally:
+            c.fechar()
+        fake.th.join(3)
+        self.assertIsNone(fake.erro)
+        self.assertEqual(fake.pedido['sessionId'], 'sessao-1')
+
+    def test_canal_recusa_resposta_de_outra_sessao(self):
+        fake = ServidorFake(aguardar_fecho=True, sessao_incorreta=True)
+        c = nav.CanalCDP(f'ws://127.0.0.1:{fake.porta}/devtools/page/teste')
+        try:
+            with self.assertRaises(nav.ErroNavegador):
+                c.chamar('Accessibility.getFullAXTree', sessao='sessao-1')
+            with self.assertRaises(nav.ErroNavegador):
+                c.chamar('Page.navigate')
+        finally:
+            c.fechar()
+        fake.th.join(3)
+        self.assertIsNone(fake.erro)
+
+    def test_canal_correlaciona_respostas_fora_de_ordem(self):
+        class WebSocketFake:
+            def __init__(self, url, timeout):
+                self.sock, self.outro = socket.socketpair()
+                self.timeout, self.deadline = timeout, 0
+                self.enviados = queue.Queue()
+            def receber(self):
+                tamanho = int.from_bytes(ler_exato(self.sock, 2), 'big')
+                return ler_exato(self.sock, tamanho).decode()
+            def enviar(self, texto):
+                self.enviados.put(json.loads(texto))
+            def fechar(self):
+                self.sock.close()
+        with patch.object(nav, '_WebSocketLoopback', WebSocketFake):
+            c = nav.CanalCDP('ignorado', timeout=2)
+            resultados = {}
+            def fazer(nome):
+                resultados[nome] = c.chamar(nome)
+            threads = [threading.Thread(target=fazer, args=(nome,)) for nome in ('Primeiro', 'Segundo')]
+            try:
+                for t in threads:
+                    t.start()
+                pedidos = [c.ws.enviados.get(timeout=1), c.ws.enviados.get(timeout=1)]
+                for p in reversed(pedidos):
+                    msg = json.dumps({'id': p['id'], 'result': {'metodo': p['method']}}).encode()
+                    c.ws.outro.sendall(len(msg).to_bytes(2, 'big') + msg)
+                for t in threads:
+                    t.join(2)
+                self.assertEqual(resultados, {'Primeiro': {'metodo': 'Primeiro'}, 'Segundo': {'metodo': 'Segundo'}})
+            finally:
+                c.fechar()
+                c.ws.outro.close()
+
+    def test_canal_falha_fechado_quando_fila_de_eventos_lota(self):
+        class WebSocketFake:
+            def __init__(self, url, timeout):
+                self.sock, self.outro = socket.socketpair()
+                self.timeout = timeout
+                self.deadline = 0
+            def receber(self):
+                tamanho = int.from_bytes(ler_exato(self.sock, 2), 'big')
+                return ler_exato(self.sock, tamanho).decode()
+            def enviar(self, texto):
+                pass
+            def fechar(self):
+                self.sock.close()
+        with patch.object(nav, '_WebSocketLoopback', WebSocketFake):
+            c = nav.CanalCDP('ignorado', timeout=1, max_eventos=1)
+            try:
+                evento = json.dumps({'method': 'Fetch.requestPaused'}).encode()
+                quadro = len(evento).to_bytes(2, 'big') + evento
+                c.ws.outro.sendall(quadro + quadro)
+                prazo = time.monotonic() + 2
+                while c._erro is None and time.monotonic() < prazo:
+                    time.sleep(.01)
+                self.assertIsNotNone(c._erro)
+                with self.assertRaises(nav.ErroNavegador):
+                    c.chamar('Page.navigate')
+                with self.assertRaises(nav.ErroNavegador):
+                    c.proximo_evento(timeout=0)
+            finally:
+                c.fechar()
+                c.ws.outro.close()
 
     def test_bloqueia_enderecos_e_componentes_nao_locais(self):
         for u in ('ws://localhost:9222/devtools/page/x', 'ws://10.0.0.1:9222/devtools/page/x',

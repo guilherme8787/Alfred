@@ -9,6 +9,8 @@ import hashlib
 import json
 import os
 import re
+import queue
+import select
 import shutil
 import signal
 import socket
@@ -261,6 +263,143 @@ class _WebSocketLoopback:
 
     def fechar(self):
         self.sock.close()
+
+
+class CanalCDP:
+    """Multiplexa respostas e eventos locais sem executar nem autorizar ações.
+
+    A fila é limitada e o canal falha fechado em caso de excesso ou protocolo
+    inválido. O consumidor é responsável por tratar eventos antes de navegar.
+    """
+    def __init__(self, url, timeout=10, max_eventos=16):
+        if isinstance(max_eventos, bool) or not isinstance(max_eventos, int) or not 1 <= max_eventos <= 128:
+            raise ErroNavegador('limite de eventos inválido')
+        self.ws = _WebSocketLoopback(url, timeout)
+        self.timeout = timeout
+        self.eventos = queue.Queue(max_eventos)
+        self._lock = threading.Lock()
+        self._pendentes = {}
+        self._seq = 0
+        self._erro = None
+        self._leitor = threading.Thread(target=self._ler_mensagens, daemon=True)
+        self._leitor.start()
+
+    def _falhar(self, mensagem):
+        with self._lock:
+            if self._erro is not None:
+                return
+            self._erro = mensagem
+            pendentes = list(self._pendentes.values())
+        try:
+            self.ws.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.ws.fechar()
+        except OSError:
+            pass
+        for fila in pendentes:
+            try:
+                fila.put_nowait({'_erro_canal': mensagem})
+            except queue.Full:
+                pass
+        try:
+            self.eventos.put_nowait({'_erro_canal': mensagem})
+        except queue.Full:
+            pass
+
+    def _ler_mensagens(self):
+        try:
+            while True:
+                with self._lock:
+                    if self._erro is not None:
+                        return
+                pronto, _, _ = select.select([self.ws.sock], [], [], .2)
+                if not pronto:
+                    continue
+                self.ws.deadline = time.monotonic() + self.timeout
+                msg = json.loads(self.ws.receber())
+                if not isinstance(msg, dict):
+                    raise ErroNavegador('mensagem CDP inválida')
+                ident = msg.get('id')
+                if isinstance(ident, int) and not isinstance(ident, bool):
+                    with self._lock:
+                        fila = self._pendentes.get(ident)
+                    if fila is not None:
+                        try:
+                            fila.put_nowait(msg)
+                        except queue.Full:
+                            raise ErroNavegador('resposta CDP duplicada') from None
+                elif isinstance(msg.get('method'), str) and msg['method']:
+                    try:
+                        self.eventos.put_nowait(msg)
+                    except queue.Full:
+                        raise ErroNavegador('fila de eventos CDP excedida') from None
+                else:
+                    raise ErroNavegador('mensagem CDP inválida')
+        except (OSError, EOFError, ValueError, ErroNavegador):
+            self._falhar('canal CDP indisponível ou inválido')
+
+    def chamar(self, metodo, params=None, *, sessao=None):
+        if not isinstance(metodo, str) or not metodo or len(metodo) > 120:
+            raise ErroNavegador('método CDP inválido')
+        if sessao is not None and (not isinstance(sessao, str) or not sessao or len(sessao) > 256):
+            raise ErroNavegador('sessão CDP inválida')
+        fila = queue.Queue(1)
+        with self._lock:
+            if self._erro is not None:
+                raise ErroNavegador(self._erro)
+            if len(self._pendentes) >= 64:
+                raise ErroNavegador('excesso de comandos CDP pendentes')
+            self._seq += 1
+            ident = self._seq
+            self._pendentes[ident] = fila
+        doc = {'id': ident, 'method': metodo, 'params': params or {}}
+        if sessao is not None:
+            doc['sessionId'] = sessao
+        try:
+            try:
+                self.ws.enviar(json.dumps(doc, ensure_ascii=False))
+                resposta = fila.get(timeout=self.timeout)
+            except (OSError, queue.Empty):
+                self._falhar('tempo esgotado ou conexão CDP encerrada')
+                raise ErroNavegador('tempo esgotado ou conexão CDP encerrada') from None
+            if '_erro_canal' in resposta:
+                raise ErroNavegador(resposta['_erro_canal'])
+            if resposta.get('sessionId') != sessao:
+                self._falhar('resposta CDP pertence a outra sessão')
+                raise ErroNavegador('resposta CDP pertence a outra sessão')
+            if 'error' in resposta:
+                raise ErroNavegador('comando CDP recusado')
+            return resposta.get('result') or {}
+        finally:
+            with self._lock:
+                self._pendentes.pop(ident, None)
+
+    def proximo_evento(self, timeout=None):
+        """Consumidor único; falha fechada quando o leitor termina ou a fila transborda."""
+        with self._lock:
+            erro = self._erro
+        if erro:
+            raise ErroNavegador(erro)
+        try:
+            evento = self.eventos.get(timeout=timeout)
+        except queue.Empty:
+            with self._lock:
+                erro = self._erro
+            if erro:
+                raise ErroNavegador(erro) from None
+            return None
+        with self._lock:
+            erro = self._erro
+        if erro or '_erro_canal' in evento:
+            raise ErroNavegador(erro or evento['_erro_canal'])
+        return evento
+
+    def fechar(self):
+        self._falhar('canal CDP fechado')
+        if threading.current_thread() is not self._leitor:
+            self._leitor.join(timeout=1)
 
 
 class ClienteCDP:
