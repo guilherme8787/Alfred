@@ -43,7 +43,13 @@ class NavegadorControlado(unittest.TestCase):
     def preparar(self, *, taint=lambda: True):
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         processo = ProcessoFake()
-        controle = nav.NavegadorLeituraExperimental(processo, p, taint).iniciar()
+        estado = {'local': False, 'web': False}
+        def registrar():
+            resultado = taint()
+            if resultado is True:
+                estado['web'] = True
+            return resultado
+        controle = nav.NavegadorLeituraExperimental(processo, p, registrar, lambda: dict(estado)).iniciar()
         controle.navegar('https://exemplo.test/a')
         self.addCleanup(controle.fechar)
         return p, processo, controle
@@ -65,7 +71,7 @@ class NavegadorControlado(unittest.TestCase):
     def test_nenhuma_busca_antes_de_acao_de_navegar(self):
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         proc = ProcessoFake()
-        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True).iniciar()
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, lambda: {'local': False, 'web': False}).iniciar()
         self.addCleanup(controle.fechar)
         with patch.object(p, 'obter_publico') as obter:
             proc.canal.eventos.put(self.evento())
@@ -87,6 +93,74 @@ class NavegadorControlado(unittest.TestCase):
             self.assertIn('errorText', controle.navegar('https://exemplo.test/a'))
         with self.assertRaises(nav.ErroNavegador):
             controle.observar()
+
+    def test_taint_local_atualizado_apos_inicio_bloqueia_navegacao(self):
+        estado = {'local': False, 'web': False}
+        p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        proc = ProcessoFake()
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, lambda: dict(estado)).iniciar()
+        self.addCleanup(controle.fechar)
+        estado['local'] = True
+        with self.assertRaises(nav.ErroNavegador):
+            controle.navegar('https://exemplo.test/a')
+        self.assertFalse(any(x[0] == 'Page.navigate' for x in proc.canal.chamadas))
+
+    def test_taint_local_persistido_durante_busca_impede_entrega(self):
+        estado = {'local': False, 'web': False}
+        p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        proc = ProcessoFake()
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, lambda: dict(estado)).iniciar()
+        self.addCleanup(controle.fechar)
+        controle.navegar('https://exemplo.test/a')
+        def buscar(url, timeout, cancelar):
+            estado['local'] = True
+            return {'status': 200, 'cabecalhos': [], 'corpo': b'nao entregar'}
+        with patch.object(p, 'obter_publico', side_effect=buscar):
+            proc.canal.eventos.put(self.evento())
+            self.assertTrue(proc.canal.concluido.wait(2))
+        self.assertTrue(p.leu_arquivo_sensivel_ou_local)
+        self.assertTrue(any(x[0] == 'Fetch.failRequest' for x in proc.canal.chamadas))
+        self.assertFalse(any(x[0] == 'Fetch.fulfillRequest' for x in proc.canal.chamadas))
+
+    def test_taint_inacessivel_durante_acao_fecha_processo(self):
+        estado = {'local': False, 'web': False}
+        p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        proc = ProcessoFake()
+        def consultar():
+            if estado is None:
+                raise RuntimeError('falha simulada')
+            return dict(estado)
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True, consultar).iniciar()
+        self.addCleanup(controle.fechar)
+        controle.navegar('https://exemplo.test/a')
+        estado = None
+        with patch.object(p, 'obter_publico') as obter:
+            proc.canal.eventos.put(self.evento())
+            self.assertTrue(proc.fechado.wait(2))
+        obter.assert_not_called()
+
+    def test_registro_sem_confirmacao_persistida_nao_libera_resposta(self):
+        p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        proc = ProcessoFake()
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True,
+                                                     lambda: {'local': False, 'web': False}).iniciar()
+        self.addCleanup(controle.fechar)
+        controle.navegar('https://exemplo.test/a')
+        p.leu_conteudo_web_externo = True  # marca anterior em memória não comprova persistência atual
+        with patch.object(p, 'obter_publico', return_value={'status': 200, 'cabecalhos': [], 'corpo': b'ok'}):
+            proc.canal.eventos.put(self.evento())
+            self.assertTrue(proc.fechado.wait(2))
+        self.assertFalse(any(x[0] == 'Fetch.fulfillRequest' for x in proc.canal.chamadas))
+
+    def test_taint_invalido_impede_iniciar_processo(self):
+        p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        proc = ProcessoFake()
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: True,
+                                                     lambda: {'local': 'falso', 'web': False})
+        with patch.object(proc, 'iniciar') as iniciar, self.assertRaises(nav.ErroNavegador):
+            controle.iniciar()
+        iniciar.assert_not_called()
+        self.assertTrue(proc.fechado.is_set())
 
     def test_get_so_libera_texto_inerte_apos_persistir_taint(self):
         chamadas = []
@@ -127,9 +201,8 @@ class NavegadorControlado(unittest.TestCase):
         p, proc, controle = self.preparar(taint=lambda: False)
         with patch.object(p, 'obter_publico', return_value={'status': 200, 'cabecalhos': [], 'corpo': b'ok'}):
             proc.canal.eventos.put(self.evento())
-            self.assertTrue(proc.canal.concluido.wait(2))
+            self.assertTrue(proc.fechado.wait(2))
         self.assertFalse(p.leu_conteudo_web_externo)
-        self.assertTrue(any(x[0] == 'Fetch.failRequest' for x in proc.canal.chamadas))
         self.assertFalse(any(x[0] == 'Fetch.fulfillRequest' for x in proc.canal.chamadas))
 
     def test_privacidade_mudada_durante_busca_impede_entrega(self):

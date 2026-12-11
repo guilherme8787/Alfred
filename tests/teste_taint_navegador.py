@@ -16,8 +16,13 @@ class TaintNavegador(BaseConversas):
         _, c1, _ = self.pedir('POST', '/v1/conversas', {})
         _, c2, _ = self.pedir('POST', '/v1/conversas', {})
         e = self.ponte.estudio
-        self.assertEqual(e.taint_navegador(c1['id']), {'local': False, 'web': False})
-        threads = [threading.Thread(target=e.marcar_taint_navegador, args=(c1['id'], tipo)) for tipo in ('local', 'web')]
+        identidade = e.identidade_navegador(c1['id'])
+        self.assertEqual(e.identidade_navegador(c1['id']), identidade)
+        self.assertEqual(e.taint_navegador(c1['id'], identidade), {'local': False, 'web': False})
+        with self.assertRaises(ap.Erro):
+            e.marcar_taint_navegador(c1['id'], 'web')
+        threads = [threading.Thread(target=e.marcar_taint_navegador, args=(c1['id'], tipo, identidade))
+                   for tipo in ('local', 'web')]
         for t in threads: t.start()
         for t in threads: t.join(2)
         self.assertTrue(all(not t.is_alive() for t in threads))
@@ -26,13 +31,16 @@ class TaintNavegador(BaseConversas):
         memoria = alfred.Memoria(self.db)
         try:
             reiniciado = ap.Estudio(memoria)
-            self.assertEqual(reiniciado.taint_navegador(c1['id']), {'local': True, 'web': True})
+            self.assertEqual(reiniciado.identidade_navegador(c1['id']), identidade)
+            self.assertEqual(reiniciado.taint_navegador(c1['id'], identidade), {'local': True, 'web': True})
         finally:
             memoria.db.close()
         self.assertEqual(self.pedir('DELETE', f"/v1/conversas/{c1['id']}")[0], 200)
         with sqlite3.connect(self.db) as db:
             self.assertIsNone(db.execute('SELECT valor FROM preferencias WHERE chave=?',
                                          ('taint_navegador:' + c1['id'],)).fetchone())
+            self.assertIsNone(db.execute('SELECT valor FROM preferencias WHERE chave=?',
+                                         ('identidade_navegador:' + c1['id'],)).fetchone())
         self.assertEqual(e.taint_navegador(c2['id']), {'local': False, 'web': False})
 
     def test_estado_corrompido_nao_relaxa_taint(self):
@@ -68,7 +76,9 @@ class TaintNavegador(BaseConversas):
         e = self.ponte.estudio
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         proc = ProcessoFake()
-        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: e.marcar_taint_navegador(c['id'], 'web')).iniciar()
+        identidade = e.identidade_navegador(c['id'])
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: e.marcar_taint_navegador(c['id'], 'web', identidade),
+                                                        lambda: e.taint_navegador(c['id'], identidade)).iniciar()
         self.addCleanup(controle.fechar)
         controle.navegar('https://exemplo.test/a')
         evento = {'method': 'Fetch.requestPaused', 'sessionId': 'sessao',
@@ -86,7 +96,9 @@ class TaintNavegador(BaseConversas):
         e = self.ponte.estudio
         p = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
         proc = ProcessoFake()
-        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: e.marcar_taint_navegador(c['id'], 'web')).iniciar()
+        identidade = e.identidade_navegador(c['id'])
+        controle = nav.NavegadorLeituraExperimental(proc, p, lambda: e.marcar_taint_navegador(c['id'], 'web', identidade),
+                                                        lambda: e.taint_navegador(c['id'], identidade)).iniciar()
         self.addCleanup(controle.fechar)
         controle.navegar('https://exemplo.test/a')
         evento = {'method': 'Fetch.requestPaused', 'sessionId': 'sessao',
@@ -94,6 +106,8 @@ class TaintNavegador(BaseConversas):
                              'request': {'url': 'https://exemplo.test/a', 'method': 'GET'}}}
         def buscar(url, timeout, cancelar):
             self.assertTrue(e.apagar_conversa(c['id']))
+            nova = e.criar_conversa({'id': c['id']})
+            self.assertNotEqual(e.identidade_navegador(nova['id']), identidade)
             return {'status': 200, 'cabecalhos': [], 'corpo': b'ok'}
         with patch.object(p, 'obter_publico', side_effect=buscar):
             proc.canal.eventos.put(evento)

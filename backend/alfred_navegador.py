@@ -26,6 +26,10 @@ class ErroNavegador(Exception):
     pass
 
 
+class _ErroTaint(ErroNavegador):
+    """Falha de estado persistente exige encerrar o navegador."""
+
+
 class DescobertaNavegador:
     NOMES = ('chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome')
 
@@ -1179,12 +1183,13 @@ class NavegadorLeituraExperimental:
     """
     MAX_REQUISICOES = 64
 
-    def __init__(self, processo, politica, registrar_taint):
+    def __init__(self, processo, politica, registrar_taint, consultar_taint):
         if not isinstance(processo, ProcessoNavegadorIsolado) or not isinstance(politica, PoliticaNavegador):
             raise ErroNavegador('processo isolado e política são obrigatórios')
-        if not callable(registrar_taint):
-            raise ErroNavegador('registro persistente de taint é obrigatório')
-        self.processo, self.politica, self.registrar_taint = processo, politica, registrar_taint
+        if not callable(registrar_taint) or not callable(consultar_taint):
+            raise ErroNavegador('registro e consulta persistente de taint são obrigatórios')
+        self.processo, self.politica = processo, politica
+        self.registrar_taint, self.consultar_taint = registrar_taint, consultar_taint
         self.canal, self.sessao, self._thread = None, None, None
         self._parar = threading.Event()
         self._lock = threading.RLock()
@@ -1197,11 +1202,27 @@ class NavegadorLeituraExperimental:
         self._pagina_url = None
         self.erro = None
 
+    def _sincronizar_taint(self):
+        try:
+            estado = self.consultar_taint()
+        except Exception:  # noqa: BLE001 — falha de armazenamento fecha o gate
+            raise _ErroTaint('não foi possível consultar taint') from None
+        if (not isinstance(estado, dict) or set(estado) != {'local', 'web'}
+                or any(type(estado[k]) is not bool for k in ('local', 'web'))):
+            raise _ErroTaint('estado de taint inválido')
+        # Marcas só avançam; nunca escrever False pode apagar um True concorrente.
+        if estado['local']:
+            self.politica.leu_arquivo_sensivel_ou_local = True
+        if estado['web']:
+            self.politica.leu_conteudo_web_externo = True
+        return estado
+
     def iniciar(self):
         with self._lock:
             if self.canal is not None or self._parar.is_set():
                 raise ErroNavegador('controlador já iniciado ou encerrado')
             try:
+                self._sincronizar_taint()
                 c = self.processo.iniciar(timeout=20)
                 self.canal = c
                 alvos = c.chamar('Target.getTargets').get('targetInfos', [])
@@ -1251,11 +1272,13 @@ class NavegadorLeituraExperimental:
             return
         try:
             url = req.get('url')
+            self._sincronizar_taint()
             self.politica.validar_url(url)
             if self.politica.leu_arquivo_sensivel_ou_local:
                 raise ErroNavegador('envio após leitura local bloqueado')
             resposta = self.politica.obter_publico(url, timeout=8, cancelar=self._parar)
-            # A privacidade pode ter mudado enquanto a busca estava em curso.
+            # A privacidade ou o taint podem ter mudado durante a busca.
+            self._sincronizar_taint()
             self.politica.validar_url(url)
             if self.politica.leu_arquivo_sensivel_ou_local or self._parar.is_set():
                 raise ErroNavegador('envio após leitura local bloqueado')
@@ -1272,8 +1295,10 @@ class NavegadorLeituraExperimental:
                 # a conexão seguinte ainda resolve e verifica todos os IPs.
                 self.politica.validar_url(urljoin(url, destinos[0]))
             if self.registrar_taint() is not True:
-                raise ErroNavegador('não foi possível registrar taint')
-            self.politica.leu_conteudo_web_externo = True
+                raise _ErroTaint('não foi possível registrar taint')
+            estado_persistido = self._sincronizar_taint()
+            if not estado_persistido['web']:
+                raise _ErroTaint('taint web não foi persistido')
             headers = [{'name': 'Content-Type', 'value': 'text/plain; charset=utf-8'},
                        {'name': 'Content-Length', 'value': str(len(corpo))}]
             if destinos and 300 <= codigo < 400:
@@ -1288,6 +1313,8 @@ class NavegadorLeituraExperimental:
                     if geracao == self._geracao and self._geracao_falhou != geracao:
                         self._pagina_confiavel = True
                         self._pagina_url = url
+        except _ErroTaint:
+            raise
         except (ErroNavegador, UnicodeError, KeyError, TypeError, ValueError):
             self._bloquear(request_id)
 
@@ -1313,6 +1340,7 @@ class NavegadorLeituraExperimental:
             self.processo.fechar()
 
     def navegar(self, url):
+        self._sincronizar_taint()
         self.politica.validar_url(url)
         if not self._navegacao_lock.acquire(blocking=False):
             raise ErroNavegador('navegador ocupado')
@@ -1352,6 +1380,7 @@ class NavegadorLeituraExperimental:
                     or not self._pagina_confiavel or not self.politica.leu_conteudo_web_externo):
                 raise ErroNavegador('nenhuma página externa validada está disponível')
             canal, sessao, geracao, url = self.canal, self.sessao, self._geracao, self._pagina_url
+            self._sincronizar_taint()
             self.politica.validar_url(url)
             if self.politica.leu_arquivo_sensivel_ou_local:
                 raise ErroNavegador('conteúdo externo bloqueado após leitura local')
@@ -1363,6 +1392,7 @@ class NavegadorLeituraExperimental:
             if (self._parar.is_set() or self._navegacao_lock.locked() or self._geracao != geracao
                     or not self._pagina_confiavel or self._pagina_url != url):
                 raise ErroNavegador('página mudou durante a observação')
+            self._sincronizar_taint()
             self.politica.validar_url(url)
             if self.politica.leu_arquivo_sensivel_ou_local:
                 raise ErroNavegador('conteúdo externo bloqueado após leitura local')

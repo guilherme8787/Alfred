@@ -1137,19 +1137,49 @@ class Estudio:
             return {'local': True, 'web': True}  # estado danificado nunca reduz proteção
         return dados
 
-    def taint_navegador(self, cid):
+    def identidade_navegador(self, cid):
+        """Identifica esta existência da conversa, mesmo se o id for reutilizado."""
+        with self.lock:
+            self._conversa(cid)
+            chave = 'identidade_navegador:' + cid
+            linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?', (chave,)).fetchone()
+            if linha is None:
+                identidade = uuid.uuid4().hex
+                self.db.execute('INSERT INTO preferencias VALUES (?,?,?)', (chave, _j(identidade), time.time()))
+                return identidade
+            identidade = _l(linha[0], None)
+            if not isinstance(identidade, str) or not re.fullmatch(r'[0-9a-f]{32}', identidade):
+                raise Erro(409, 'identidade de navegador inválida', 'conflict')
+            return identidade
+
+    def _verificar_identidade_navegador(self, cid, identidade):
+        # Chamado sob self.lock. Uma identidade ausente só é permitida para
+        # marcações locais sem uma sessão de navegador associada.
+        if identidade is None:
+            return
+        linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?',
+                                ('identidade_navegador:' + cid,)).fetchone()
+        atual = _l(linha[0], None) if linha is not None else None
+        if not isinstance(identidade, str) or not re.fullmatch(r'[0-9a-f]{32}', identidade) or atual != identidade:
+            raise Erro(409, 'sessão de navegador pertence a outra existência da conversa', 'conflict')
+
+    def taint_navegador(self, cid, identidade=None):
         """Marcas monotônicas da conversa; não guarda conteúdo ou caminhos."""
         with self.lock:
             self._conversa(cid)
+            self._verificar_identidade_navegador(cid, identidade)
             linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?',
                                     ('taint_navegador:' + cid,)).fetchone()
             return self._taint_lido(linha)
 
-    def marcar_taint_navegador(self, cid, tipo):
+    def marcar_taint_navegador(self, cid, tipo, identidade=None):
         if tipo not in ('local', 'web'):
             raise Erro(400, 'tipo de taint inválido')
+        if tipo == 'web' and identidade is None:
+            raise Erro(400, 'identidade da sessão de navegador é obrigatória')
         with self.lock:
             self._conversa(cid)
+            self._verificar_identidade_navegador(cid, identidade)
             chave = 'taint_navegador:' + cid
             linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?', (chave,)).fetchone()
             dados = self._taint_lido(linha)
@@ -1383,8 +1413,9 @@ class Estudio:
                 self.db.execute("DELETE FROM conversas WHERE id=?", (cid,))
                 self.db.execute("DELETE FROM mensagens WHERE conversa_id=?", (cid,))
                 self.db.execute("DELETE FROM chamadas WHERE conversa_id=?", (cid,))
-                self.db.execute("DELETE FROM preferencias WHERE chave IN (?,?)",
-                                ("limites_liberados:" + cid, "taint_navegador:" + cid))
+                self.db.execute("DELETE FROM preferencias WHERE chave IN (?,?,?)",
+                                ("limites_liberados:" + cid, "taint_navegador:" + cid,
+                                 "identidade_navegador:" + cid))
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")
