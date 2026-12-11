@@ -716,7 +716,9 @@ class ProcessoNavegadorIsolado:
                 os.killpg(p.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            p.wait()
+            # Mesmo após SIGKILL o processo pode ficar preso no kernel; não
+            # bloquear indefinidamente nem afirmar que o perfil está livre.
+            p.wait(timeout=3)
         self.processo = None
 
 

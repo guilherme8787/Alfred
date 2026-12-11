@@ -740,6 +740,23 @@ class NavegadorOffline(unittest.TestCase):
         p.fechar()
         self.assertIsNone(p.processo)
 
+    def test_fechamento_preserva_processo_se_termino_excede_prazo(self):
+        import subprocess
+        p = nav.ProcessoNavegadorIsolado.__new__(nav.ProcessoNavegadorIsolado)
+        p._lock, p.canal = threading.RLock(), None
+        processo = unittest.mock.Mock(pid=12345)
+        processo.poll.return_value = None
+        processo.wait.side_effect = [subprocess.TimeoutExpired('chrome', 3),
+                                     subprocess.TimeoutExpired('chrome', 3), None]
+        p.processo = processo
+        with patch('alfred_navegador.os.killpg') as sinal:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                p.fechar()
+            self.assertIs(p.processo, processo)
+            self.assertEqual(sinal.call_count, 2)
+            p.fechar()
+        self.assertIsNone(p.processo)
+
     def test_descoberta_nao_instala_ou_baixa(self):
         with patch('alfred_navegador.shutil.which', return_value=None):
             self.assertIsNone(nav.DescobertaNavegador.descobrir())
