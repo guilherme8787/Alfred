@@ -635,7 +635,6 @@ class ProcessoNavegadorIsolado:
                  '--bind', '/proc/self/fd/' + str(perfil_fd), '/tmp/perfil', '--setenv', 'HOME', '/tmp/perfil',
                  '--setenv', 'XDG_CONFIG_HOME', '/tmp/perfil', '--setenv', 'XDG_CACHE_HOME', '/tmp/perfil',
                  self.executavel, '--headless=new', '--disable-extensions', '--disable-background-networking',
-                 '--disable-breakpad', '--disable-crash-reporter', '--disable-crashpad-for-testing',
                  '--disable-component-update', '--disable-sync', '--no-first-run', '--no-default-browser-check',
                  '--user-data-dir=/tmp/perfil', '--remote-debugging-pipe', 'about:blank']
         return args
