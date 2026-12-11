@@ -75,3 +75,5 @@ Chamadas: 4 / 5; tempo observado: 0.006 s; tempo debitado: 0.005696531989087816 
 - TASK-05: o harness só decide recusa, política e validação depois de receber o artefato; publicar deltas antes dessa decisão poderia expor conteúdo de um resultado que o contrato não permite entregar. O redator também reconhece padrões que atravessam fragmentos, incluindo chaves privadas multilinha. É necessário um contrato de streaming que preserve essas garantias antes de emitir texto ao renderer.
 
 Uma dica adicional, dispensável, informa quando um arquivo de configuração antigo contém limites sem origem comprovada; os valores são preservados e o local de revisão é indicado. Dois testes cobrem a preservação e o caso com origem explícita. Isso não elimina a ambiguidade histórica nem completa a migração automática exigida pela TASK-00B.
+
+A exclusão também remove os registros de `ajustes` associados à conversa dentro da transação, com teste de isolamento entre conversas. As cópias de pontos de retorno e a associação dos arquivos legados do harness continuam pendentes; a exclusão completa ainda não foi declarada.
