@@ -8,9 +8,10 @@ import os
 import stat
 import threading
 import time
+import weakref
 
 _registro_lock = threading.Lock()
-_registro = {}
+_registro = weakref.WeakValueDictionary()
 
 
 class TravaBanco:
