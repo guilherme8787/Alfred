@@ -342,7 +342,7 @@ class DecisionRequest(_Record):
     last_artifact: Optional[Artifact]
     errors: Tuple[ErrorInfo, ...]
     attempts: int
-    remaining_budget_s: float
+    remaining_budget_s: Optional[float]
     policy_decision: PolicyDecision
 
     def __post_init__(self) -> None:
@@ -461,6 +461,7 @@ class AttemptRecord(_Record):
     error_code: Optional[str] = None
     validation_errors: Tuple[str, ...] = ()
     duration_ms: int = 0
+    cost_usd: Optional[float] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "source", ResultSource(self.source))
@@ -468,6 +469,7 @@ class AttemptRecord(_Record):
         if self.outcome not in ("artifact", "error", "refusal", "validated", "rejected", "unchecked"):
             raise ValueError("outcome inválido")
         _nonneg("duration_ms", self.duration_ms)
+        _nonneg("cost_usd", self.cost_usd)
 
 
 # ---------------------------------------------------------------------------

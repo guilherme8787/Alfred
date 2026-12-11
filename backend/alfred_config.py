@@ -2,6 +2,7 @@
 #
 #   <config>/app.json        modo, orçamento diário, política do sandbox, esteiras
 #   <config>/harness.json    HarnessConfig v2 (contrato do harness)
+#   <config>/origem-limites-harness.json  valores explicitamente escolhidos em Opções
 #   <config>/presets.json    presets de execução definidos pelo operador local
 #   <config>/perfis/<n>.json perfis de configuração (app + harness + presets)
 #   <estado>/diario/<data>.json  orçamento diário consumido
@@ -13,6 +14,7 @@
 import dataclasses
 import fcntl
 import json
+import math
 import os
 import re
 import tempfile
@@ -113,7 +115,7 @@ def _ler(caminho, padrao):
 def _num(nome, v, *, inteiro=False, minimo=0, nulo=True):
     if v is None and nulo:
         return None
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or (inteiro and not isinstance(v, int)) or v < minimo:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or (isinstance(v, float) and not math.isfinite(v)) or (inteiro and not isinstance(v, int)) or v < minimo:
         raise ErroConfig(f"{nome} deve ser {'inteiro' if inteiro else 'número'} >= {minimo}")
     return v
 
@@ -206,7 +208,8 @@ def aplicar_preset(config, preset, modo):
         mudar["validator_id"] = preset.get("validator_id")
     for k in ("max_retries", "timeout_s", "total_budget_s", "max_calls"):
         if preset.get(k) is not None:
-            mudar[k] = min(getattr(config, k), preset[k])
+            base = getattr(config, k)
+            mudar[k] = preset[k] if base is None else min(base, preset[k])
     if preset.get("max_cost_usd") is not None:
         base = config.max_cost_usd
         mudar["max_cost_usd"] = preset["max_cost_usd"] if base is None else min(base, preset["max_cost_usd"])
@@ -359,14 +362,24 @@ class OrcamentoDiario:
             finally:
                 fcntl.flock(trava, fcntl.LOCK_UN)
 
-    def registrar(self, chamadas, custo):
+    def registrar(self, chamadas, custo, chamadas_debitadas=None, custo_debitado=None, custo_conhecido=None):
         def fn(d):
+            # Saldo antigo não distingue tentativas: preserva a contagem anterior.
+            d.setdefault("chamadas_limite", d["chamadas"])
+            d.setdefault("custo_limite", d["custo_conhecido"])
             d["chamadas"] += int(chamadas)
+            debitadas = int(chamadas if chamadas_debitadas is None else chamadas_debitadas)
+            d["chamadas_limite"] += debitadas
             if chamadas:
                 if custo is None:
                     d["sem_custo"] += 1
+                    if custo_conhecido is not None:
+                        d["custo_conhecido"] = round(d["custo_conhecido"] + float(custo_conhecido), 6)
                 else:
                     d["custo_conhecido"] = round(d["custo_conhecido"] + float(custo), 6)
+            debitado = custo_debitado if custo_debitado is not None else (custo if debitadas else 0)
+            if debitado is not None:
+                d["custo_limite"] = round(d["custo_limite"] + float(debitado), 6)
             return d
         return self._com_trava(fn)
 
@@ -375,11 +388,12 @@ class OrcamentoDiario:
         lim_usd, lim_ch = app.get("orcamento_diario_usd"), app.get("orcamento_diario_chamadas")
         fracoes = []
         if lim_usd:
-            fracoes.append(d["custo_conhecido"] / lim_usd)
+            fracoes.append(d.get("custo_limite", d["custo_conhecido"]) / lim_usd)
         if lim_ch:
-            fracoes.append(d["chamadas"] / lim_ch)
+            fracoes.append(d.get("chamadas_limite", d["chamadas"]) / lim_ch)
         pct = max(fracoes) if fracoes else None
         return {"dia": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "chamadas": d["chamadas"],
+                "chamadas_debitadas": d.get("chamadas_limite", d["chamadas"]),
                 "custo_usd": None if d["sem_custo"] else round(d["custo_conhecido"], 6),
                 "custo_usd_conhecido": round(d["custo_conhecido"], 6), "chamadas_sem_custo": d["sem_custo"],
                 "limite_usd": lim_usd, "limite_chamadas": lim_ch,

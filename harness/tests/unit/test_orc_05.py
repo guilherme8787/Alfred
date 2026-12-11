@@ -241,6 +241,18 @@ class StoreTest(unittest.TestCase):
             a.record_cost(None)
             self.assertEqual(b.snapshot().unknown_cost_calls, 1)
 
+    def test_debitos_separados_sobrevivem_a_reabertura(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = HarnessConfig(total_budget_s=2, max_cost_usd=0.01)
+            a = FileBudgetLedger(Path(tmp)).budget_for("conv", cfg)
+            a.charge_time(3, debit=False)
+            a.record_cost(0.02, debit=False)
+            b = FileBudgetLedger(Path(tmp)).budget_for("conv", cfg)
+            snap = b.snapshot()
+            self.assertEqual((snap.seconds_used, snap.seconds_debited, snap.cost_usd_known, snap.cost_usd_debited),
+                             (3, 0, 0.02, 0))
+            self.assertTrue(b.try_start_call("local"))
+
 
 class CompositionTest(unittest.TestCase):
     def test_build_real_dependencies_without_side_effects(self):

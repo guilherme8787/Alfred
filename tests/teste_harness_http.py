@@ -140,6 +140,9 @@ class RotaHarness(BaseHarness):
         st, doc, _ = self.run_()
         self.assertEqual((st, doc["error"]["type"], doc["error"]["code"]), (504, "timeout_error", "timeout"))
         self.assertEqual(doc["alfred_harness"]["status"], "failed")
+        diario = self.ponte.harness_http().diario.estado(self.ponte.harness_http().app)
+        self.assertGreater(diario["chamadas"], 0)
+        self.assertEqual(diario["chamadas_debitadas"], 0)
 
     def test_rate_limit_classificado(self):
         self.sobe()

@@ -40,7 +40,7 @@ class ConfigTest(unittest.TestCase):
     def test_explicit_defaults(self):
         c = HarnessConfig()
         self.assertEqual((c.schema_version, c.cli, c.tier, c.max_retries, c.timeout_s, c.total_budget_s,
-                          c.max_calls, c.max_output_bytes), (2, CliKind.CLAUDE, Tier.AUTO, 2, 120.0, 300.0, 5,
+                          c.max_calls, c.max_output_bytes), (2, CliKind.CLAUDE, Tier.AUTO, 2, 120.0, None, None,
                                                              1048576))
         self.assertTrue(c.permissions.generation)
         self.assertFalse(c.permissions.tools)

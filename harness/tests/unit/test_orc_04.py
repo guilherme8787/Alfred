@@ -238,6 +238,8 @@ class ExecuteTest(unittest.TestCase):
         self.assertEqual(r.tier_used, "tier_1_8gb")
         self.assertEqual(r.free_vram_mib, 10000)
         self.assertEqual(env.executor.calls[0].previous_error.code, ErrorCode.TIMEOUT)
+        self.assertIsNone(r.attempt_log[0].cost_usd)
+        self.assertEqual(r.attempt_log[1].cost_usd, 0.0)
 
     def test_refusal_waits_with_zero_alternative_generation(self):
         for maker in (refusal_response(True), refusal_response(None), ok_response(REFUSAL_TEXT)):
@@ -310,11 +312,44 @@ class ExecuteTest(unittest.TestCase):
                          (HarnessStatus.SUCCESS, ResultSource.DECISION_ENGINE, 3, 1, 5))
         self.assertEqual(hook.calls, 1)
         self.assertEqual(env.clock.sleeps, [0.5, 1.0])  # backoff entre as 3 locais
-        env = Env(Frontier(err_response(ErrorCode.TIMEOUT)), Executor('{"x":1}'),
+        env = Env(Frontier(err_response(ErrorCode.UNAVAILABLE)), Executor('{"x":1}'),
                   config=dataclasses.replace(CFG, max_calls=1))
         r = env.run()
         self.assertEqual((r.status, r.local_attempts), (HarnessStatus.FAILED, 0))
         self.assertEqual(r.errors[-1].code, ErrorCode.BUDGET_EXHAUSTED)
+
+    def test_timeout_sem_artefato_libera_reserva_de_chamada(self):
+        env = Env(Frontier(err_response(ErrorCode.TIMEOUT)), Executor('{"x":1}'),
+                  config=dataclasses.replace(CFG, max_calls=1))
+        r = env.run()
+        self.assertEqual((r.status, r.local_attempts, r.attempts), (HarnessStatus.SUCCESS, 1, 2))
+
+    def test_falha_de_autenticacao_nao_consume_limite(self):
+        env = Env(Frontier(err_response(ErrorCode.AUTH_FAILED)), config=dataclasses.replace(CFG, max_calls=1))
+        r = env.run()
+        self.assertEqual(r.status, HarnessStatus.FAILED)
+        saldo = env.deps.budget_ledger.budget_for("conv-1", env.config).snapshot()
+        self.assertEqual(saldo.calls_used, 0)
+
+    def test_timeout_com_custo_reportado_nao_debita_limite_monetario(self):
+        falha = lambda c: FrontierResponse(None, ErrorInfo.of(ErrorCode.TIMEOUT), PolicyDecision.CLEAR,
+                                           None, {}, cost_usd=0.02)
+        env = Env(Frontier(falha), Executor('{"x":1}'), config=dataclasses.replace(CFG, max_cost_usd=0.01))
+        r = env.run()
+        self.assertEqual(r.status, HarnessStatus.SUCCESS)
+        saldo = env.deps.budget_ledger.budget_for("conv-1", env.config).snapshot()
+        self.assertEqual((saldo.cost_usd_known, saldo.cost_usd_debited), (0.02, 0.0))
+
+    def test_tempo_de_timeout_fica_visivel_sem_esgotar_saldo(self):
+        env = Env(Frontier(), Executor('{"x":1}'), config=dataclasses.replace(CFG, total_budget_s=2))
+        def falha(c):
+            env.clock.advance(3)
+            return err_response(ErrorCode.TIMEOUT)(c)
+        env.frontier.responses.append(falha)
+        r = env.run()
+        self.assertEqual(r.status, HarnessStatus.SUCCESS)
+        saldo = env.deps.budget_ledger.budget_for("conv-1", env.config).snapshot()
+        self.assertEqual((saldo.seconds_used, saldo.seconds_debited), (3, 0))
 
     def test_product_policy(self):
         env = Env(Frontier(ok_response()), policy_evaluator=Policy(PolicyDecision.BLOCKED))

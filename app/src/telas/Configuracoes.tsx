@@ -127,8 +127,8 @@ function Harness() {
           {campos.validator_mode === "custom" && <label>Identificador do validador<input value={campos.validator_id ?? ""} onChange={(e) => mudar("validator_id", e.target.value || null)} placeholder="validador registrado" /></label>}
           {!validadores.includes(campos.validator_mode) && <p className="nota">O valor de validação não é reconhecido; escolha uma opção válida antes de gravar.</p>}
           <label>Reparos (max_retries)<input type="number" min={0} value={campos.max_retries} onChange={(e) => mudar("max_retries", Number(e.target.value))} /></label>
-          <label>Chamadas por conversa<input type="number" min={1} value={campos.max_calls} onChange={(e) => mudar("max_calls", Number(e.target.value))} /></label>
-          <label>Tempo por conversa (s)<input type="number" min={1} value={campos.total_budget_s} onChange={(e) => mudar("total_budget_s", Number(e.target.value))} data-testid="cfg-tempo-conversa" /></label>
+          <label>Chamadas por conversa<input type="number" min={1} value={campos.max_calls ?? ""} placeholder="sem limite" onChange={(e) => mudar("max_calls", e.target.value === "" ? null : Number(e.target.value))} /></label>
+          <label>Tempo por conversa (s)<input type="number" min={1} value={campos.total_budget_s ?? ""} placeholder="sem limite" onChange={(e) => mudar("total_budget_s", e.target.value === "" ? null : Number(e.target.value))} data-testid="cfg-tempo-conversa" /></label>
           <label>US$ por conversa<input value={campos.max_cost_usd ?? ""} onChange={(e) => mudar("max_cost_usd", e.target.value === "" ? null : Number(e.target.value))} placeholder="sem teto" /></label>
           <label>Timeout por chamada (s)<input type="number" min={1} value={campos.timeout_s} onChange={(e) => mudar("timeout_s", Number(e.target.value))} /></label>
         </div>

@@ -6,10 +6,10 @@
 set -euo pipefail
 VELHO=$(realpath "$1"); NOVO_DIR=$(realpath "$2")
 T=$(mktemp -d)
-trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$T" /tmp/appimage_extracted_* 2>/dev/null || true' EXIT
+trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf -- "$T"' EXIT
 PORTA=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 
-mkdir -p "$T/bom" "$T/ruim"
+mkdir -p "$T/bom" "$T/ruim" "$T/tmp"
 for f in latest-linux.yml "$(basename "$NOVO_DIR"/*.AppImage)"; do ln -s "$NOVO_DIR/$f" "$T/bom/$f"; done
 cp "$NOVO_DIR/latest-linux.yml" "$T/ruim/"
 cp "$NOVO_DIR"/*.AppImage "$T/ruim/"
@@ -24,7 +24,7 @@ sleep 1
 rodar() { # $1 = subpasta servida, $2 = rótulo
   local app="$T/$2/Alfred.AppImage" dados="$T/$2/dados"
   mkdir -p "$T/$2"; cp "$VELHO" "$app"; chmod +x "$app"
-  APPIMAGE_EXTRACT_AND_RUN=1 ALFRED_APP_TESTE=1 ALFRED_APP_USERDATA="$dados" \
+  TMPDIR="$T/tmp" APPIMAGE_EXTRACT_AND_RUN=1 ALFRED_APP_TESTE=1 ALFRED_APP_USERDATA="$dados" \
     ALFRED_APP_UPDATE_URL="http://127.0.0.1:$PORTA/$1/" "$app" >"$T/$2/saida.log" 2>&1 &
   local pid=$!
   for _ in $(seq 1 240); do
@@ -33,7 +33,7 @@ rodar() { # $1 = subpasta servida, $2 = rótulo
   done
   echo "--- $2: registro de atualização"; cat "$dados/atualizacao.log" 2>/dev/null | cut -c1-220 || true
   local principal
-  principal=$(pgrep -f "appimage_extracted_[^ ]*/alfred$" | head -1 || true)
+  principal=$(ps -eo pid=,args= | awk -v prefix="$T/tmp/appimage_extracted_" 'index($0, prefix) && $0 ~ /\/alfred$/ {print $1; exit}')
   kill -TERM "${principal:-$pid}" 2>/dev/null || true
   for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
   sleep 3

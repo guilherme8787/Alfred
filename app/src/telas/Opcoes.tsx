@@ -72,6 +72,9 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
   const [prefs, setPrefs] = useState<any>(null);
   const [tetoDia, setTetoDia] = useState("");
   const [tetoConv, setTetoConv] = useState("");
+  const [limites, setLimites] = useState({ chamadas: "", tempo: "", gasto: "" });
+  const [limitesCarregados, setLimitesCarregados] = useState(false);
+  const [limitesPendentes, setLimitesPendentes] = useState(false);
   const [rag, setRag] = useState<any>(null);
   const proj = conv ? projetos.find((p) => p.id === conv.projeto_id) : null;
   const local = estadoLocal(provedores);
@@ -86,6 +89,20 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
     if (conv?.projeto_id) api.get(`/v1/projetos/${conv.projeto_id}/indice`).then(setRag).catch(() => setRag(null));
   }, [aberto, conv?.id, conv?.projeto_id, conv?.teto_usd, config?.app?.orcamento_diario_usd]);
 
+  useEffect(() => {
+    if (!aberto) return;
+    let ativo = true;
+    setLimitesCarregados(false);
+    api.get("/v1/config").then((c) => {
+      if (!ativo) return;
+      const h = c.limites_harness_gravados ?? c.harness ?? {};
+      setLimites({ chamadas: String(h.max_calls ?? ""), tempo: String(h.total_budget_s ?? ""), gasto: String(h.max_cost_usd ?? "") });
+      setLimitesPendentes(["max_calls", "total_budget_s", "max_cost_usd"].some((k) => (h[k] ?? null) !== (c.harness?.[k] ?? null)));
+      setLimitesCarregados(true);
+    }).catch((e) => { if (ativo) setErro((e as ErroApi).message); });
+    return () => { ativo = false; };
+  }, [aberto, conv?.id]);
+
   const conversa = async (m: any) => {
     setErro(null);
     try { await api.put(`/v1/conversas/${conv.id}`, m); mudou?.(); } catch (e) { setErro((e as ErroApi).message); }
@@ -98,9 +115,33 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
     setErro(null);
     try { await api.put("/v1/config", { app: m }); await recarregar(); aviso("Salvo"); } catch (e) { setErro((e as ErroApi).message); }
   };
+  const salvarTeto = (valor: string, diario: boolean) => {
+    const numero = valor.trim() === "" ? null : Number(valor.replace(",", "."));
+    if (numero !== null && (!Number.isFinite(numero) || numero <= 0)) {
+      setErro("Informe um teto de gasto maior que zero ou deixe o campo vazio para remover o teto.");
+      return;
+    }
+    if (diario) void app({ orcamento_diario_usd: numero });
+    else void conversa({ teto_usd: numero });
+  };
   const trocarPasta = async () => {
     const r = await ponte().escolher("diretorio");
     if (r.ok && r.caminhos[0]) conversa({ pasta: r.caminhos[0] });
+  };
+  const salvarLimites = async () => {
+    setErro(null);
+    const numero = (s: string) => s.trim() === "" ? null : Number(s.replace(",", "."));
+    try {
+      const chamadas = numero(limites.chamadas), tempo = numero(limites.tempo), gasto = numero(limites.gasto);
+      if ((chamadas !== null && (!Number.isSafeInteger(chamadas) || chamadas < 1)) ||
+          (tempo !== null && (!Number.isFinite(tempo) || tempo < 1)) ||
+          (gasto !== null && (!Number.isFinite(gasto) || gasto < 0))) {
+        throw new Error("Informe chamadas inteiras a partir de 1, tempo a partir de 1 segundo e gasto não negativo.");
+      }
+      await api.put("/v1/config", { limites_harness: { max_calls: chamadas, total_budget_s: tempo, max_cost_usd: gasto } });
+      setLimitesPendentes(true);
+      aviso("Limites gravados");
+    } catch (e) { setErro((e as ErroApi).message); }
   };
   const ir = (t: string, p: Record<string, any> = {}) => { fechar(); irPara(t, p); };
   if (!aberto) return null;
@@ -169,14 +210,21 @@ export default function Opcoes({ conv, aberto, fechar, mudou }: { conv?: any; ab
           </>}
           <Secao titulo="Custo" id="op-custo">
             <div data-testid="op-gasto">Hoje: <b>{diario ? fmtCusto(diario.custo_usd, diario.custo_usd_conhecido, diario.chamadas_sem_custo) : "—"}</b>
-              {diario ? ` em ${diario.chamadas} chamada(s)` : ""}{conv ? ` · esta conversa: ${fmtCusto(conv.gasto_usd ?? 0)}` : ""}</div>
+              {diario ? ` em ${diario.chamadas} chamada(s)` : ""}{conv ? ` · esta conversa: ${conv.turnos_sem_custo ? (conv.gasto_usd_conhecido > 0 ? `${fmtCusto(conv.gasto_usd_conhecido)} + custo desconhecido` : "custo desconhecido") : fmtCusto(conv.gasto_usd)}` : ""}</div>
             <div className="grade2">
               <label>Teto diário (US$, vazio = nenhum)
-                <input value={tetoDia} onChange={(e) => setTetoDia(e.target.value)} onBlur={() => app({ orcamento_diario_usd: tetoDia === "" ? null : Number(String(tetoDia).replace(",", ".")) })} inputMode="decimal" data-testid="op-teto-dia" /></label>
+                <input value={tetoDia} onChange={(e) => setTetoDia(e.target.value)} onBlur={() => salvarTeto(String(tetoDia), true)} inputMode="decimal" data-testid="op-teto-dia" /></label>
               {conv && <label>Teto desta conversa (US$, vazio = nenhum)
-                <input value={tetoConv} onChange={(e) => setTetoConv(e.target.value)} onBlur={() => conversa({ teto_usd: tetoConv === "" ? null : Number(String(tetoConv).replace(",", ".")) })} inputMode="decimal" data-testid="op-teto-conversa" /></label>}
+                <input value={tetoConv} onChange={(e) => setTetoConv(e.target.value)} onBlur={() => salvarTeto(String(tetoConv), false)} inputMode="decimal" data-testid="op-teto-conversa" /></label>}
             </div>
             <div className="nota">Nada bloqueia por padrão; o teto só vale se você definir.</div>
+            <div className="limites-orcamento" data-testid="op-limites">
+              <label>Chamadas por conversa<input type="number" min={1} disabled={!limitesCarregados} value={limites.chamadas} placeholder="sem limite" onChange={(e) => setLimites({ ...limites, chamadas: e.target.value })} data-testid="op-limite-chamadas" /></label>
+              <label>Tempo por conversa (segundos)<input type="number" min={1} disabled={!limitesCarregados} value={limites.tempo} placeholder="sem limite" onChange={(e) => setLimites({ ...limites, tempo: e.target.value })} data-testid="op-limite-tempo" /></label>
+              <label>Gasto por conversa (US$)<input inputMode="decimal" disabled={!limitesCarregados} value={limites.gasto} placeholder="sem limite" onChange={(e) => setLimites({ ...limites, gasto: e.target.value })} data-testid="op-limite-gasto" /></label>
+            </div>
+            <button className="sec pequeno" disabled={!limitesCarregados} onClick={salvarLimites}>Gravar limites</button>
+            {limitesPendentes && <div className="nota">Limites gravados. Reinicie o serviço local em Configurações para aplicá-los.</div>}
           </Secao>
           {conv && <>
             <Secao titulo="Skills e agentes" id="op-skills">

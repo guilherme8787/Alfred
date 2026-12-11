@@ -34,6 +34,8 @@ from harness.orchestration.retry import ExecutionBudget, error_fingerprint, wait
 from harness.orchestration.state_machine import HarnessStateMachine, Phase
 
 DETECTOR_FALLBACK_VERSION = "orc04-guard"
+FALHAS_SEM_GERACAO = frozenset({ErrorCode.TIMEOUT, ErrorCode.AUTH_FAILED, ErrorCode.SETUP_REQUIRED,
+                                ErrorCode.MODEL_NOT_FOUND, ErrorCode.INVALID_CONFIG})
 
 
 def choice_digests(ctx: SubtaskContext) -> Tuple[str, str, str]:
@@ -92,22 +94,26 @@ class _Run:
     def call_deadline(self) -> float:
         return self.clock.monotonic() + min(self.config.timeout_s, self.remaining())
 
-    def charge(self, since: float) -> None:
-        self.budget.charge_time(max(0.0, self.clock.monotonic() - since))
+    def charge(self, since: float, *, debit: bool = True) -> None:
+        self.budget.charge_time(max(0.0, self.clock.monotonic() - since), debit=debit)
+        if not debit:
+            self.deadline = self.clock.monotonic() + self.budget.remaining_s()
 
     def go(self, phase: Phase, **guards: Any) -> None:
         self.sm.transition(phase, policy_decision=self.ctx.policy_decision, **guards)
         self.log("phase_change", kind="phase", phase=phase.value)
 
     def attempt(self, source: ResultSource, model: Optional[str], since: float, *,
-                artifact: Optional[Artifact] = None, error: Optional[ErrorInfo] = None) -> None:
+                artifact: Optional[Artifact] = None, error: Optional[ErrorInfo] = None,
+                cost_usd: Optional[float] = None) -> None:
         """Registra uma chamada de geração; a validação atualiza o resultado depois."""
         outcome = "artifact" if artifact is not None else (
             "refusal" if error is not None and error.code in (ErrorCode.PROVIDER_REFUSAL,
                                                               ErrorCode.REFUSAL_UNCERTAIN) else "error")
         self.attempts.append({"source": source, "model": model, "outcome": outcome,
                               "error_code": error.code.value if error is not None else None,
-                              "validation_errors": (), "duration_ms": int(max(0.0, self.clock.monotonic() - since) * 1000)})
+                              "validation_errors": (), "duration_ms": int(max(0.0, self.clock.monotonic() - since) * 1000),
+                              "cost_usd": cost_usd})
         self.log("attempt", kind="generation", source=source.value, model=model, error_code=outcome)
 
     def mark_last(self, outcome: str, validation_errors: Any = ()) -> None:
@@ -344,11 +350,14 @@ def _execute(subtask: str, clean_context: str, config: HarnessConfig, deps: Harn
     except Exception as exc:
         response = FrontierResponse(None, ErrorInfo.of(ErrorCode.UNKNOWN, f"falha no frontier: {type(exc).__name__}"),
                                     PolicyDecision.CLEAR, None, {})
-    run.charge(t0)
+    sem_geracao = bool(response.artifact is None and response.error and response.error.code in FALHAS_SEM_GERACAO)
+    run.charge(t0, debit=not sem_geracao)
+    if sem_geracao:
+        run.budget.refund_call()
     run.attempt(ResultSource.FRONTIER_CLI, response.artifact.model if response.artifact else None, t0,
-                artifact=response.artifact, error=response.error)
+                artifact=response.artifact, error=response.error, cost_usd=response.cost_usd)
     run.costs.append(response.cost_usd)
-    run.budget.record_cost(response.cost_usd)
+    run.budget.record_cost(response.cost_usd, debit=not sem_geracao)
     provider = config.cli.value
     terminal, artifact = run.classify(response, provider, ResultSource.FRONTIER_CLI)
     if terminal is not None:
@@ -451,8 +460,11 @@ def _local_loop(run: _Run, selection: Selection, inventory: Any, models: list,
             error = exc.info
         except Exception as exc:
             error = ErrorInfo.of(ErrorCode.UNKNOWN, f"falha local: {type(exc).__name__}")
-        run.charge(t0)
-        run.attempt(ResultSource.LOCAL_SUBAGENT, selection.model.model_id, t0, artifact=artifact, error=error)
+        sem_geracao = bool(artifact is None and error and error.code in FALHAS_SEM_GERACAO)
+        run.charge(t0, debit=not sem_geracao)
+        if sem_geracao:
+            run.budget.refund_call()
+        run.attempt(ResultSource.LOCAL_SUBAGENT, selection.model.model_id, t0, artifact=artifact, error=error, cost_usd=0.0)
         run.costs.append(0.0)  # runtime local: sem custo monetário
         if run.cancel.cancelled or (error and error.code is ErrorCode.CANCELLED):
             return run.cancelled(ResultSource.LOCAL_SUBAGENT)
@@ -524,8 +536,9 @@ def _decision_path(run: _Run, last_artifact: Optional[Artifact]) -> HarnessResul
         return run.result(HarnessStatus.FAILED, ResultSource.LOCAL_SUBAGENT)
     run.go(Phase.DECISION)
     validator = deps.validator_registry.resolve(run.config.validator_mode, run.config.validator_id)
+    restante = run.remaining()
     request = DecisionRequest(run.ctx, last_artifact, tuple(run.errors), run.frontier + run.local,
-                              run.remaining(), run.ctx.policy_decision)
+                              None if restante == float("inf") else restante, run.ctx.policy_decision)
     runner = DecisionHookRunner(deps.decision_engine_hook, clock=run.clock, logger=deps.logger)
     try:
         outcome = runner.invoke(request, validator=validator, budget=run.budget, refusal_signal=RefusalSignal.NONE,
@@ -727,12 +740,15 @@ def _child_consult(choice: UserChoice, stored: StoredChoice, target: ChoiceTarge
     except Exception as exc:
         response = FrontierResponse(None, ErrorInfo.of(ErrorCode.UNKNOWN, f"falha no destino: {type(exc).__name__}"),
                                     PolicyDecision.CLEAR, None, {})
-    run.charge(t0)
-    run.attempt(source, response.artifact.model if response.artifact else target.model_id, t0,
-                artifact=response.artifact, error=response.error)
+    sem_geracao = bool(response.artifact is None and response.error and response.error.code in FALHAS_SEM_GERACAO)
+    run.charge(t0, debit=not sem_geracao)
+    if sem_geracao:
+        run.budget.refund_call()
     cost = response.cost_usd if response.cost_usd is not None else target.cost_per_call_usd
+    run.attempt(source, response.artifact.model if response.artifact else target.model_id, t0,
+                artifact=response.artifact, error=response.error, cost_usd=cost)
     run.costs.append(cost)
-    run.budget.record_cost(cost)
+    run.budget.record_cost(cost, debit=not sem_geracao)
     terminal, artifact = run.classify(response, provider, source)
     if terminal is not None:
         return terminal

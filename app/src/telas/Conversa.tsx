@@ -76,6 +76,7 @@ function etapaPt(e: string): string {
 
 function linhaTrabalho(t: any): string {
   const w = t.trabalho ?? {};
+  if (w.tentou_executar === false) return "Não enviado";
   const partes = [`Trabalhou por ${fmtDur(t.dur_ms ?? w.duracao_ms ?? 0)}`];
   const lidos = (w.arquivos_lidos ?? []).length, editados = new Set(w.arquivos_editados ?? []).size, cmds = (w.comandos ?? []).length;
   const det = [lidos && `leu ${lidos} arquivo(s)`, editados && `editou ${editados}`, cmds && `rodou ${cmds} comando(s)`].filter(Boolean);
@@ -92,7 +93,7 @@ function versaoTexto(v: any): string {
 function logTexto(t: any): string {
   const w = t.trabalho ?? {};
   const l: string[] = [`${versaoTexto(w.versao)}`, `Turno ${t.n} · ${t.estado} · destino ${DESTINOS_PT[t.destino] ?? t.destino} · ` +
-    `tempo ${fmtDur(t.dur_ms ?? w.duracao_ms ?? 0)} · custo ${t.custo_conhecido === false ? "desconhecido" : `US$ ${(t.custo_usd ?? 0).toFixed(4)}`}`,
+    `${w.tentou_executar === false ? "não enviado" : `tempo ${fmtDur(t.dur_ms ?? w.duracao_ms ?? 0)}`} · custo ${t.custo_conhecido === false ? "desconhecido" : `US$ ${(t.custo_usd ?? 0).toFixed(4)}`}`,
     `Pedido: ${t.pedido}`];
   if (w.objetivo) l.push(`Objetivo do plano: ${w.objetivo}`);
   for (const p of w.passos_log ?? []) {
@@ -125,7 +126,7 @@ function Trabalho({ t }: { t: any }) {
         <div className="linha"><span className="nota" data-testid={`versao-turno-${t.n}`}>{versaoTexto(w.versao)}</span>
           <button className="fantasma pequeno" data-testid={`copiar-log-${t.n}`}
             onClick={async () => { await ponte().copiar(logTexto(t)); setCopiado(true); setTimeout(() => setCopiado(false), 1500); }}>{copiado ? "Log copiado" : "Copiar log"}</button></div>
-        <div>Destino {DESTINOS_PT[t.destino] ?? t.destino}{t.modelo ? ` · modelo ${t.modelo}` : ""} · custo {t.custo_conhecido === false ? fmtCusto(null, t.custo_usd, 1) : fmtCusto(t.custo_usd ?? 0)} · tempo {fmtDur(t.dur_ms ?? w.duracao_ms ?? 0)}</div>
+        <div>Destino {DESTINOS_PT[t.destino] ?? t.destino}{t.modelo ? ` · modelo ${t.modelo}` : ""} · custo {t.custo_conhecido === false ? fmtCusto(null, t.custo_usd, 1) : fmtCusto(t.custo_usd ?? 0)} · {w.tentou_executar === false ? "não enviado" : `tempo ${fmtDur(t.dur_ms ?? w.duracao_ms ?? 0)}`}</div>
         {(w.passos_log ?? []).length > 0 && <ol className="passos-log" data-testid={`passos-${t.n}`}>
           {(w.passos_log ?? []).map((p: any) => (
             <li key={p.n} className={p.falha ? "passo-falha" : ""} data-testid={`passo-${t.n}-${p.n}`}>
@@ -671,7 +672,7 @@ export default function Conversa() {
               </div>
             ) : (
               <div key={t.id} style={{ display: "grid", gap: 10 }} data-testid={`turno-${t.n}`}>
-                {t.pai ? <div className="filho-rotulo nota">↳ {t.trabalho?.origem_recusa?.acao === "reformular" ? "reformulado e reenviado" : `respondido por ${MODELOS[t.destino] ?? t.destino}`} depois da recusa no turno {t.trabalho?.origem_recusa?.turno}</div>
+                {t.pai ? <div className="filho-rotulo nota">↳ {t.trabalho?.origem_limite ? "continuação após remover o limite" : <>{t.trabalho?.origem_recusa?.acao === "reformular" ? "reformulado e reenviado" : `respondido por ${MODELOS[t.destino] ?? t.destino}`} depois da recusa no turno {t.trabalho?.origem_recusa?.turno}</>}</div>
                   : <div className="msg-usuario">{t.pedido}</div>}
                 <div className="msg-alfred">
                   <Logo tamanho={26} />
@@ -679,16 +680,28 @@ export default function Conversa() {
                     <Trabalho t={t} />
                     {t.estado === "executando" && !t.resposta && <span className="nota">…</span>}
                     {t.resposta && <Markdown texto={t.resposta} testid={`resposta-${t.n}`} />}
+                    {t.resposta && t.trabalho?.aviso_saude && <span className="nota" data-testid={`aviso-saude-${t.n}`}>{t.trabalho.aviso_saude}</span>}
                     {t.resposta && t.estado !== "executando" && <CopiarResposta texto={t.resposta} n={t.n} />}
                     {t.estado === "falhou" && <AvisoFalha t={t} acao={async (sd) => {
                       if (sd.conversa) await salvarConversa(sd.conversa);
                       if (sd.id === "pasta" && !(await trocarPasta())) return;
                       if (sd.retomar) return retomar(sd.retomar);
+                      if (sd.id === "continuar_limite") {
+                        try { await api.post(`/v1/conversas/${cid}/turnos/${t.id}/continuar-limite`, { command_id: `limite-${t.id}` }); await carregar(); }
+                        catch (e) { setErro((e as ErroApi).message); }
+                        return;
+                      }
                       if (sd.conversa || sd.id === "pasta") return;
                       if (sd.id === "opcoes") abrirOpcoes(true);
                       else if (sd.id === "tentar") enviar(t.pedido);
                     }} />}
                     {t.trabalho?.aviso_supervisao && <span className="nota" data-testid={`aviso-supervisao-${t.n}`}>{t.trabalho.aviso_supervisao}</span>}
+                    {t.trabalho?.handoff_limite && <div className="linha"><span className="nota">Handoff salvo em {t.trabalho.handoff_limite.caminho}</span>
+                      <button className="sec pequeno" onClick={async () => {
+                        try { const a = await api.get(`/v1/artefatos/${t.trabalho.handoff_limite.artefato_id}`); await ponte().copiar(a.conteudo); aviso("Handoff copiado"); }
+                        catch (e) { setErro((e as ErroApi).message); }
+                      }}>Copiar handoff</button></div>}
+                    {t.trabalho?.handoff_erro && <span className="nota">{t.trabalho.handoff_erro}</span>}
                     {t.trabalho?.oferta_delegar && t.estado === "concluido" && conv.supervisora?.ligada &&
                       <div className="linha"><span className="nota">Respondi direto. Quer que a supervisora trabalhe nisso com critérios?</span>
                         <button className="sec pequeno" data-testid={`delegar-${t.n}`} onClick={async () => {

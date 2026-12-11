@@ -41,7 +41,7 @@ from harness.contracts.result import HarnessResult, UserChoice  # noqa: E402
 from harness.integration.bridge import present  # noqa: E402
 from harness.integration.composition import build_dependencies  # noqa: E402
 from harness.integration.store import FileChoiceStore  # noqa: E402
-from harness.orchestration.harness import cancel_choice, execute_harness, resume_with_choice  # noqa: E402
+from harness.orchestration.harness import FALHAS_SEM_GERACAO, cancel_choice, execute_harness, resume_with_choice  # noqa: E402
 from alfred_config import (  # noqa: E402
     CEM_ANOS_S, POLITICAS_SANDBOX, ConfigLocal, ErroConfig, OrcamentoDiario, aplicar_preset, depende_reparo_local, gravar_atomico,
 )
@@ -236,7 +236,7 @@ def carregar_config(cfg, harness_doc=None, modo=None, app=None):
             # HarnessHttp.deps). O harness continua somando KV cache + margem e conferindo a memória livre.
             modelo, _ = _modelo_local_padrao(cfg.ollama)
             endpoints = (RuntimeEndpoint("ollama-local", "ollama", cfg.ollama.rstrip("/")),)
-        config = HarnessConfig(runtime_endpoints=endpoints)
+        config = HarnessConfig(runtime_endpoints=endpoints, max_calls=None, total_budget_s=None)
         if req is not None:
             config = dataclasses.replace(config, model_requirements=req)
         if endpoints and modelo and (app or {}).get("classificador_recusa", True):
@@ -412,6 +412,7 @@ class HarnessHTTP:
         self.sandbox_factory = None  # testes injetam um sandbox falso
         self._deps = {}
         self._lock = threading.Lock()
+        self._config_lock = threading.Lock()
         self._locais = None  # 2.3.1: [(nome, MiB)] do Ollama na última checagem (muda → dependências refeitas)
 
     def recarregar(self):
@@ -625,7 +626,16 @@ class HarnessHTTP:
         except FileExistsError:
             return
         antes = self.diario.estado(self.app)["percentual"]
-        depois = self.diario.registrar(res.attempts, res.cost_usd)
+        codigos = {c.value for c in FALHAS_SEM_GERACAO}
+        nao_debitadas = sum(1 for a in res.attempt_log if a.outcome == "error" and a.error_code in codigos)
+        debitadas = max(0, res.attempts - nao_debitadas)
+        custos_gerados = [a.cost_usd for a in res.attempt_log
+                          if not (a.outcome == "error" and a.error_code in codigos) and a.cost_usd is not None]
+        custo_limite = (0.0 if not debitadas else
+                        (sum(custos_gerados) if custos_gerados else res.cost_usd) if nao_debitadas else res.cost_usd)
+        conhecidos = [a.cost_usd for a in res.attempt_log if a.cost_usd is not None]
+        depois = self.diario.registrar(res.attempts, res.cost_usd, debitadas, custo_limite,
+                                      sum(conhecidos) if conhecidos else None)
         est = self.diario.estado(self.app)
         if self.barramento is not None and est["percentual"] is not None:
             for limiar in (80, 100):
@@ -644,8 +654,9 @@ class HarnessHTTP:
                 raise ErroPedido(400, f"preset desconhecido: {doc['preset']}")
         testes = self.testes_do_pedido(doc)
         self.verificar_diario()
-        config, frontier = (aplicar_preset(self.config, preset, self.modo) if preset
-                            else (self.config, self.modo == "normal"))
+        base = self.config_conversa(conversa)
+        config, frontier = (aplicar_preset(base, preset, self.modo) if preset
+                            else (base, self.modo == "normal"))
         if self.conversa_so_local(conversa):
             # 2.3.1: "Só local" é teto rígido — trabalhador, juiz, reparo, fallback, troca: nada sai da máquina.
             if (doc.get("destino") or "auto") not in ("auto", "local"):
@@ -654,6 +665,14 @@ class HarnessHTTP:
             doc = {**doc, "destino": "local"}
         destino, frontier, cli = self.destino_do_pedido(doc, frontier)
         if destino == "local":
+            # Não diagnosticar ausência de modelo com prazo/saldo já esgotado:
+            # nesse caso nenhuma descoberta pode provar que o modelo sumiu.
+            saldo = self.deps(ator, frontier, cli).budget_ledger.budget_for(conversa or rid, config).snapshot()
+            if ((saldo.max_calls is not None and saldo.calls_used >= saldo.max_calls) or
+                    (saldo.total_budget_s is not None and (saldo.seconds_debited if saldo.seconds_debited is not None else saldo.seconds_used) >= saldo.total_budget_s) or
+                    (saldo.max_cost_usd is not None and (saldo.cost_usd_debited if saldo.cost_usd_debited is not None else saldo.cost_usd_known) >= saldo.max_cost_usd)):
+                raise ErroPedido(429, "budget_exhausted: limite desta conversa atingido; nada foi enviado",
+                                 "insufficient_quota")
             prob = self.problema_local(self.modelos_do_pedido(doc))
             if prob is not None:
                 raise ErroPedido(503, prob["msg"], "local_" + prob["tipo"])
@@ -687,6 +706,13 @@ class HarnessHTTP:
             self.barramento.publicar("decisao_nova", {"choice_id": res.user_choice_request.choice_id,
                                                       "request_id": rid})
         return res, extras
+
+    def config_conversa(self, conversa):
+        """Limites removidos por escolha explícita nesta conversa; presets ainda restringem."""
+        e = getattr(self.ponte, "estudio", None)
+        if conversa and e is not None and e.pref("limites_liberados:" + conversa, False):
+            return dataclasses.replace(self.config, max_calls=None, total_budget_s=None, max_cost_usd=None)
+        return self.config
 
     # --------------------------------------------------- extras persistidos
     def _arq_extras(self, rid):
@@ -804,7 +830,15 @@ class HarnessHTTP:
     def config_efetiva(self):
         """G07: configuração efetiva, sem segredos."""
         chaves = getattr(self.cfg, "chaves", None) or {}
+        campos = ("max_calls", "total_budget_s", "max_cost_usd")
+        try:
+            salvo = self.local.harness_doc() if not getattr(self.cfg, "harness_config", "") else None
+            gravada = HarnessConfig.from_dict(salvo) if isinstance(salvo, dict) else self.config
+        except (HarnessError, ErroConfig, ValueError, TypeError):
+            gravada = self.config
+        limites = {k: getattr(gravada, k) for k in campos}
         return {"object": "alfred.config", "modo": self.modo, "app": self.app, "harness": self.config.to_dict(),
+                "limites_harness_gravados": limites,
                 "presets": self.presets, "perfis": self.local.perfis(),
                 "token_configurado": bool(getattr(self.cfg, "token", "")),
                 "chaves_api": {k: bool(v) for k, v in chaves.items()},
@@ -815,8 +849,30 @@ class HarnessHTTP:
 
     def salvar_config(self, doc):
         """G08: grava tudo ou nada. Modo e harness exigem reiniciar o sidecar."""
+        limites_escolhidos = None
         try:
-            mudou, reiniciar = self.local.salvar(doc, HarnessConfig.from_dict)
+            with self._config_lock:
+                if isinstance(doc, dict) and "limites_harness" in doc:
+                    limites = doc["limites_harness"]
+                    campos = {"max_calls", "total_budget_s", "max_cost_usd"}
+                    if set(doc) != {"limites_harness"} or not isinstance(limites, dict) or set(limites) != campos:
+                        raise ErroConfig("envie apenas os três limites do harness")
+                    if getattr(self.cfg, "harness_config", ""):
+                        raise ErroConfig("os limites são controlados pelo arquivo indicado em --harness-config; altere esse arquivo")
+                    limites_escolhidos = dict(limites)
+                    # Preservar inclusive alterações já gravadas que aguardam reinício.
+                    base = self.local.harness_doc()
+                    if base is None:
+                        # Não gravar como padrão permanente as restrições temporárias do modo privado.
+                        base = carregar_config(self.cfg, None, "normal", self.app).to_dict()
+                    doc = {"harness": {**base, **limites}}
+                mudou, reiniciar = self.local.salvar(doc, HarnessConfig.from_dict)
+                if limites_escolhidos is not None:
+                    try:
+                        gravar_atomico(os.path.join(self.local.pasta, "origem-limites-harness.json"), {
+                            k: {"origem": "explicito", "valor": v} for k, v in limites_escolhidos.items()})
+                    except Exception:  # noqa: BLE001 — na ausência de origem, futuras migrações preservam o valor
+                        self.log("não foi possível registrar a origem dos limites")
         except ErroConfig as e:
             raise ErroPedido(400, str(e)) from None
         except HarnessError as e:
@@ -985,13 +1041,16 @@ def orcamento(h, ator, conversa):
         return {"object": "list", "data": sorted(itens, key=lambda d: d["conversa"]), "diario": h.diario.estado(h.app)}
     if len(conversa) > 128:
         raise ErroPedido(400, "conversa inválida")
-    snap = h.deps(ator).budget_ledger.budget_for(conversa, h.config).snapshot()
+    snap = h.deps(ator).budget_ledger.budget_for(conversa, h.config_conversa(conversa)).snapshot()
     return {"object": "alfred.harness.orcamento", "conversa": conversa,
             "chamadas": {"usadas": snap.calls_used, "maximo": snap.max_calls,
-                         "restantes": max(0, snap.max_calls - snap.calls_used)},
-            "tempo_s": {"usado": round(snap.seconds_used, 3), "total": snap.total_budget_s,
-                        "restante": round(max(0.0, snap.total_budget_s - snap.seconds_used), 3)},
-            **_custo(snap.cost_usd_known, snap.unknown_cost_calls), "teto_custo_usd": snap.max_cost_usd}
+                         "restantes": max(0, snap.max_calls - snap.calls_used) if snap.max_calls is not None else None},
+            "tempo_s": {"usado": round(snap.seconds_used, 3),
+                        "debitado": round(snap.seconds_debited if snap.seconds_debited is not None else snap.seconds_used, 3),
+                        "total": snap.total_budget_s,
+                        "restante": round(max(0.0, snap.total_budget_s - (snap.seconds_debited if snap.seconds_debited is not None else snap.seconds_used)), 3) if snap.total_budget_s is not None else None},
+            **_custo(snap.cost_usd_known, snap.unknown_cost_calls), "teto_custo_usd": snap.max_cost_usd,
+            "custo_debitado_conhecido_usd": snap.cost_usd_debited if snap.cost_usd_debited is not None else snap.cost_usd_known}
 
 
 def decisoes(h, ator):

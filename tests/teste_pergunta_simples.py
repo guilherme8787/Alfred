@@ -327,6 +327,134 @@ class PS4SemModeloLocal(BasePS):
 class PS5ErroEmLinguagemDeGente(BasePS):
     """Cenário 5: nenhum erro cru na conversa; aprovação só com entrega real; detalhe técnico preservado."""
 
+    def test_aviso_saude_apenas_para_resposta_local_sobre_medicacao(self):
+        from alfred_conversas import aviso_saude_local
+        self.assertIn("dose", aviso_saude_local("local_subagent", "A dose é 10 mg."))
+        self.assertIsNone(aviso_saude_local("frontier_cli", "A dose é 10 mg."))
+        self.assertIsNone(aviso_saude_local("local_subagent", "O céu é azul."))
+        self.assertIsNone(aviso_saude_local("local_subagent", "A amostra de metal pesa 10 mg."))
+        self.assertIsNotNone(aviso_saude_local("local_subagent", "Ibuprofeno: 200 mg."))
+        self.assertIsNotNone(aviso_saude_local("local_subagent", "200 mg.", "Qual é a dose?"))
+
+    def test_resposta_local_sobre_dose_inclui_aviso_sem_bloqueio(self):
+        self.sobe_app(None)
+        _, c, _ = self.pedir("POST", "/v1/conversas", {"destino": "local"})
+        self.ollama.enqueue({"text": "A dose descrita é 10 mg."})
+        t = self.turno(c["id"], "Explique o que significa esta dose", "aviso-saude")
+        self.assertEqual(t["estado"], "concluido")
+        self.assertIn("10 mg", t["resposta"])
+        self.assertIn("profissional de saúde", t["trabalho"]["aviso_saude"])
+
+    def test_causa_estruturada_prevalece_sobre_destino_e_diagnosticos_anteriores(self):
+        import alfred_avisos
+        for causa, tipo in (("budget_exhausted", "limite_gasto"), ("timeout", "tempo"), ("unavailable", "indisponivel")):
+            avisos = []
+            for destino in ("auto", "claude", "codex", "local"):
+                erro = ("unavailable: frontier desligado pelo modo privado/offline; nada foi enviado; "
+                        "setup_required: nenhum runtime/modelo local; "
+                        f"codex falhou com o modelo escolhido 'x': {causa}")
+                a = alfred_avisos.aviso(erro, {"trabalho": {"causa_erro": causa}}, {"destino": destino})
+                self.assertEqual(a["tipo"], tipo)
+                self.assertNotIn("modelo", a["texto"].lower())
+                self.assertNotIn("comando", a)
+                avisos.append(a["texto"])
+            self.assertEqual(len(set(avisos)), 1)
+
+    def test_prefixo_legado_nao_inventa_recusa_do_modelo(self):
+        import alfred_avisos
+        erro = "codex falhou com o modelo escolhido 'x': unavailable: serviço indisponível"
+        for destino in ("auto", "claude", "codex", "local"):
+            aviso = alfred_avisos.aviso(erro, {"trabalho": {"causa_erro": "unavailable"}}, {"destino": destino})
+            self.assertNotIn(aviso["tipo"], ("modelo_recusado", "modelo_inexistente"))
+
+    def test_causas_estruturadas_restantes_independem_do_destino(self):
+        import alfred_avisos
+        for causa, tipo in (("model_not_found", "modelo_inexistente"), ("auth_failed", "login"),
+                            ("rate_limit", "ocupado"), ("resource_exhausted", "sem_memoria")):
+            avisos = [alfred_avisos.aviso("setup_required: sem fallback", {"trabalho": {"causa_erro": causa}},
+                                          {"destino": destino}) for destino in ("auto", "claude", "codex", "local")]
+            self.assertEqual({a["tipo"] for a in avisos}, {tipo})
+            self.assertEqual(len({a["texto"] for a in avisos}), 1)
+
+    def test_runtime_parado_sugere_iniciar_sem_baixar_modelo(self):
+        import alfred_avisos
+        avisos = [alfred_avisos.aviso("runtime parado", {"trabalho": {"causa_erro": "runtime_unavailable"}},
+                                      {"destino": destino}) for destino in ("auto", "claude", "codex", "local")]
+        self.assertEqual({a["tipo"] for a in avisos}, {"sem_ollama"})
+        self.assertEqual({a["comando"] for a in avisos}, {"ollama serve"})
+        self.assertEqual(len({a["texto"] for a in avisos}), 1)
+
+    def test_timeout_real_com_fakes_nao_vira_modelo_recusado(self):
+        config = {**HARNESS_OPERADOR, "timeout_s": 1, "max_retries": 0, "max_calls": None, "total_budget_s": None}
+        self.sobe_app(config)
+        mensagens = []
+        for destino in ("claude", "codex", "local"):
+            self.ollama.fora = destino != "local"
+            _, c, _ = self.pedir("POST", "/v1/conversas", {"destino": destino})
+            if destino == "local":
+                self.ollama.enqueue({"kind": "sleep", "seconds": 3})
+            else:
+                getattr(self, destino).queue({"kind": "sleep", "seconds": 3})
+            turno = self.turno(c["id"], CEU, "timeout-" + destino)
+            self.assertEqual(turno["aviso"]["tipo"], "tempo", turno)
+            self.assertNotIn("comando", turno["aviso"])
+            mensagens.append(turno["aviso"]["texto"])
+        self.assertEqual(len(set(mensagens)), 1)
+
+    def test_fallback_ausente_nao_oculta_causa_da_tentativa_externa(self):
+        from types import SimpleNamespace
+        from alfred_conversas import causa_conversa
+        from harness.contracts.errors import ErrorCode, ErrorInfo, ResultSource
+        from harness.contracts.result import AttemptRecord, HarnessStatus
+        for causa in (ErrorCode.TIMEOUT, ErrorCode.AUTH_FAILED, ErrorCode.RATE_LIMIT, ErrorCode.MODEL_NOT_FOUND):
+            resultado = SimpleNamespace(status=HarnessStatus.FAILED, frontier_attempts=1,
+                errors=(ErrorInfo.of(causa, "falha"), ErrorInfo.of(ErrorCode.SETUP_REQUIRED, "sem fallback")),
+                attempt_log=(AttemptRecord(ResultSource.FRONTIER_CLI, None, "error", causa.value),))
+            self.assertEqual(causa_conversa(resultado), causa)
+
+    def test_saldo_esgotado_e_reportado_antes_da_descoberta_local(self):
+        self.sobe_app(HARNESS_OPERADOR)
+        _, c, _ = self.pedir("POST", "/v1/conversas", {"destino": "local"})
+        h = self.ponte.harness_http()
+        b = h.deps("local").budget_ledger.budget_for(c["id"], h.config)
+        for _ in range(5):
+            self.assertTrue(b.try_start_call("local"))
+        self.ollama.fora = True
+        t = self.turno(c["id"], CEU, "sem-saldo")
+        self.assertEqual(t["aviso"]["tipo"], "limite_gasto")
+        self.assertFalse(t["trabalho"]["tentou_executar"])
+        self.assertEqual(self.chats(), [])
+        self.ollama.fora = False
+        self.ollama.enqueue({"text": "Resposta depois do limite."})
+        rota = f"/v1/conversas/{c['id']}/turnos/{t['id']}/continuar-limite"
+        st, filho, _ = self.pedir("POST", rota, {"command_id": "continuar-1"})
+        self.assertEqual(st, 202, filho)
+        filho = self.estado_final(c["id"], filho["id"], "concluido", "falhou")
+        self.assertEqual((filho["estado"], filho["resposta"], filho["pai"]),
+                         ("concluido", "Resposta depois do limite.", t["id"]))
+        st, repetido, _ = self.pedir("POST", rota, {"command_id": "continuar-1"})
+        self.assertEqual((st, repetido["id"], len(self.chats())), (200, filho["id"], 1))
+        invalida = f"/v1/conversas/{c['id']}/turnos/{filho['id']}/continuar-limite"
+        self.assertEqual(self.pedir("POST", invalida, {"command_id": "continuar-2"})[0], 409)
+        self.assertEqual(self.externas(), 0)
+
+    def test_limite_esgotado_e_a_mesma_causa_nos_quatro_destinos(self):
+        self.sobe_app(HARNESS_OPERADOR)
+        h = self.ponte.harness_http()
+        mensagens = []
+        for destino in ("auto", "claude", "codex", "local"):
+            _, c, _ = self.pedir("POST", "/v1/conversas", {"destino": destino})
+            saldo = h.deps("local").budget_ledger.budget_for(c["id"], h.config)
+            for _ in range(5):
+                self.assertTrue(saldo.try_start_call("teste"))
+            t = self.turno(c["id"], CEU, "limite-" + destino)
+            self.assertEqual(t["aviso"]["tipo"], "limite_gasto", t)
+            self.assertFalse(t["trabalho"]["tentou_executar"])
+            self.sem_erro_cru(t)
+            mensagens.append(t["aviso"]["texto"])
+        self.assertEqual(len(set(mensagens)), 1)
+        self.assertEqual((self.chats(), self.externas()), ([], 0))
+
     def test_falha_da_supervisao_antes_da_entrega_nao_pede_aprovacao(self):
         self.sobe_app(None)
         st, c, _ = self.pedir("POST", "/v1/conversas", {"destino": "claude"})
@@ -347,6 +475,7 @@ class PS5ErroEmLinguagemDeGente(BasePS):
             "falha: unavailable: frontier desligado pelo modo privado/offline; nada foi enviado; setup_required: "
             "nenhum modelo compatível com requisitos e estimativa de memória": "sem_modelo",
             "unavailable: o Ollama não respondeu em http://127.0.0.1:11434": "sem_ollama",
+            "o Ollama não responde no endereço local": "sem_ollama",
             "resource_exhausted: nenhum dispositivo com memória livre suficiente": "sem_memoria",
             "modo privado: destino externo (claude) recusado; nada foi enviado": "externo_bloqueado",
             "budget_exhausted: budget da conversa esgotado": "limite_gasto",
@@ -365,6 +494,25 @@ class PS5ErroEmLinguagemDeGente(BasePS):
 class InstalacaoNovaEPadroes(BasePS):
     """Adendo: instalação nova responde a primeira pergunta simples sem supervisão, plano ou aprovação; e a
     auditoria dos padrões que poderiam sequestrar a conversa (tudo desligado até escolha explícita)."""
+
+    def test_instalacao_nova_tem_saldo_sem_limites(self):
+        self.sobe_app(None)
+        st, c, _ = self.pedir("POST", "/v1/conversas", {})
+        import alfred_harness
+        o = alfred_harness.orcamento(self.ponte.harness_http(), "local", c["id"])
+        self.assertIsNone(o["chamadas"]["maximo"])
+        self.assertIsNone(o["tempo_s"]["total"])
+        self.assertIsNone(o["teto_custo_usd"])
+        self.assertFalse(self.ponte.executor.agente._saldo_esgotado(c["id"]))
+
+    def test_instalacao_nova_responde_mais_de_cinco_turnos(self):
+        self.sobe_app(None)
+        _, c, _ = self.pedir("POST", "/v1/conversas", {"destino": "local"})
+        for n in range(6):
+            self.ollama.enqueue({"text": f"Resposta {n}."})
+            t = self.turno(c["id"], CEU, f"sem-limite-{n}")
+            self.assertEqual(t["estado"], "concluido", t)
+        self.assertEqual(len(self.chats()), 6)
 
     def test_primeira_pergunta_da_instalacao_nova(self):
         self.sobe_app(None)

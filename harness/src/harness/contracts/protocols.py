@@ -390,20 +390,23 @@ class Sandbox(Protocol):
 @dataclasses.dataclass(frozen=True)
 class BudgetSnapshot:
     calls_used: int
-    max_calls: int
+    max_calls: Optional[int]
     seconds_used: float
-    total_budget_s: float
+    total_budget_s: Optional[float]
     cost_usd_known: float
     unknown_cost_calls: int
     max_cost_usd: Optional[float]
+    cost_usd_debited: Optional[float] = None
+    seconds_debited: Optional[float] = None
 
 
 @runtime_checkable
 class Budget(Protocol):
     def remaining_s(self) -> float: ...
     def try_start_call(self, kind: str, *, expected_cost_usd: Optional[float] = None) -> bool: ...
-    def charge_time(self, seconds: float) -> None: ...
-    def record_cost(self, usd: Optional[float]) -> None: ...
+    def refund_call(self) -> None: ...
+    def charge_time(self, seconds: float, *, debit: bool = True) -> None: ...
+    def record_cost(self, usd: Optional[float], *, debit: bool = True) -> None: ...
     def snapshot(self) -> BudgetSnapshot: ...
 
 

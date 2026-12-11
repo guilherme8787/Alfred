@@ -246,7 +246,7 @@ export default function Onboarding() {
             ["Modo", modo],
             ["Destinos", sugeridos.filter((t) => destinos[t.target_id] && (modo === "normal" || !t.external_send)).map((t) => t.label).join(", ") || "nenhum"],
             ["Teto diário", pulouOrc ? "sem teto (pulado)" : `${usd || "—"} US$ · ${chamadas || "—"} chamadas`],
-            ["Por conversa", pulouOrc ? "padrão" : `${convChamadas || config?.harness?.max_calls} chamadas · ${convUsd || "sem teto"} US$`],
+            ["Por conversa", pulouOrc ? "sem novos limites" : `${convChamadas || config?.harness?.max_calls || "sem limite"} chamadas · ${convUsd || (config?.harness?.max_cost_usd ?? "sem teto")} US$`],
             ["Onde", "pasta de dados do app (sem conta, sem servidor)"],
           ]} />
           <p className="nota">Gravar reinicia o serviço local para aplicar modo e destinos.</p>

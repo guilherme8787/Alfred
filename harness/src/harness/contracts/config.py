@@ -233,8 +233,8 @@ class HarnessConfig:
     tier: Tier = Tier.AUTO
     max_retries: int = 2
     timeout_s: float = 120.0
-    total_budget_s: float = 300.0
-    max_calls: int = 5
+    total_budget_s: Optional[float] = None
+    max_calls: Optional[int] = None
     max_output_bytes: int = 1_048_576
     max_cost_usd: Optional[float] = None
     validator_mode: ValidatorMode = ValidatorMode.NONE
@@ -260,8 +260,10 @@ class HarnessConfig:
             _fail(str(exc))
         _check_int("max_retries", self.max_retries, 0)
         _check_positive("timeout_s", self.timeout_s)
-        _check_positive("total_budget_s", self.total_budget_s)
-        _check_int("max_calls", self.max_calls, 1)
+        if self.total_budget_s is not None:
+            _check_positive("total_budget_s", self.total_budget_s)
+        if self.max_calls is not None:
+            _check_int("max_calls", self.max_calls, 1)
         _check_int("max_output_bytes", self.max_output_bytes, 1)
         if self.max_cost_usd is not None:
             _check_positive("max_cost_usd", self.max_cost_usd, allow_zero=True)

@@ -325,6 +325,14 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 
 | # | Item | Decisão | Motivo |
 |---|---|---|---|
+| 215 | 00A | Guardar o código principal do harness no trabalho e preservar o nome escolhido apenas como contexto técnico; timeout externo não vira ausência do fallback local | o prefixo anterior classificava qualquer falha como rejeição do modelo |
+| 216 | 00B | Chamadas e tempo por conversa são ilimitados (`null`) quando não configurados; presets continuam podendo impor limites menores | liberar o padrão sem enfraquecer um preset escolhido |
+| 217 | 00B | Timeout sem artefato libera a reserva de chamada; a tentativa e o custo informado continuam registrados | distinguir tentativa de consumo do limite sem inventar custo zero |
+| 218 | 00B | Campos omitidos em configurações antigas ficam sem limite e geram dica dispensável; valores gravados sem informação de origem são preservados | os mesmos valores podem ter sido escolhidos explicitamente ou herdados; é preciso preservar escolhas |
 | 219 | 01 | Seletor acompanha `ValidatorMode`, inclusive `custom` com identificador explícito; valor desconhecido é exibido como inválido | `schema` é nível de validação, não modo de validador |
+| 220 | 00C | Ação explícita remove o limite apenas da conversa e retoma consulta não enviada ou passo interrompido; presets seguem restritivos | continuidade sem trocar destino nem repetir passos concluídos |
+| 221 | 00C | Ao aproximar-se do limite, agente pausa antes de análise/escrita e antes de nova tentativa de geração, grava Markdown redigido e artefato local | reservar margem sem nova chamada de modelo |
+| 222 | 00B | O saldo distingue tempo e custo observados dos valores debitados; snapshots antigos usam os valores observados como débito conservador | manter histórico visível e não debitar falha comprovada antes da geração |
 | 223 | 04 | Realce de sintaxe local por tokens simples em nós React para Python, JavaScript, TypeScript, JSON, shell e SQL; acima de 100 KiB ou sem linguagem reconhecida o bloco fica em texto simples | não interpretar HTML nem carregar dependências ou conteúdo remoto |
+| 226 | 00B | Opções grava os três limites juntos, registra origem explícita em arquivo local `0600`, preserva a configuração pendente e informa a necessidade de reinício; arquivo externo passado por `--harness-config` continua sendo editado pelo operador | evitar perda de ajustes e distinguir futuras escolhas explícitas |
 | 227 | 13 | Workspace pessoal usa um projeto e uma skill própria por escopo; instruções e skills também ficam na raiz como referência, com cópias locais independentes | permitir uso no Alfred atual sem incluir a raiz comum como diretório de todos os projetos |

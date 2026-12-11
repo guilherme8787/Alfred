@@ -62,6 +62,8 @@ try {
   if (fora.status !== 403) throw new Error("rota fora da allowlist passou");
   const run = await ponte("pedir", "POST", "/run", {});
   if (run.status !== 403) throw new Error("/run passou pela allowlist");
+  const dica = await ponte("pedir", "POST", "/v1/dicas/orcamento_liberado", { acao: "dispensar" });
+  if (dica.status !== 200) throw new Error("não foi possível dispensar a dica de orçamento pelo proxy: " + dica.status);
   if (exe && !/\/sidecar\/alfred-sidecar\/alfred-sidecar$/.test(est.sidecar.comando)) throw new Error("sidecar não é o empacotado: " + est.sidecar.comando);
   ok(`sidecar rodando na porta ${est.sidecar.porta}${exe ? " (binário empacotado, sem Python do sistema)" : ""}; renderer sem token; allowlist barra /v1/eventos e /run`);
 
@@ -100,6 +102,25 @@ try {
   await win.getByTestId("op-teto-conversa").fill("2");
   await win.getByTestId("op-teto-conversa").blur();
   await esperar(async () => (await conv()).teto_usd === 2, 5000);
+  await win.getByTestId("op-teto-conversa").fill("inválido");
+  await win.getByTestId("op-teto-conversa").blur();
+  if ((await conv()).teto_usd !== 2) throw new Error("valor inválido removeu o teto da conversa");
+  await win.getByTestId("op-teto-conversa").fill("0");
+  await win.getByTestId("op-teto-conversa").blur();
+  if ((await conv()).teto_usd !== 2) throw new Error("zero removeu o teto da conversa sem explicação");
+  await win.getByTestId("op-teto-conversa").fill("2");
+  await win.getByTestId("op-teto-conversa").blur();
+  const limitesIniciais = await Promise.all(["chamadas", "tempo", "gasto"].map((k) => win.getByTestId(`op-limite-${k}`).inputValue()));
+  const limitesCabem = await win.getByTestId("op-limites").evaluate((e) => e.scrollWidth <= e.clientWidth);
+  if (!limitesCabem) throw new Error("controles de limite transbordam a gaveta");
+  await win.getByTestId("op-limite-chamadas").fill("9");
+  await win.getByTestId("op-limite-tempo").fill("60");
+  await win.getByTestId("op-limite-gasto").fill("2");
+  await win.getByRole("button", { name: "Gravar limites" }).click();
+  await esperar(async () => (await ponte("pedir", "GET", "/v1/config")).corpo.limites_harness_gravados?.max_calls === 9, 5000);
+  for (const [i, k] of ["chamadas", "tempo", "gasto"].entries()) await win.getByTestId(`op-limite-${k}`).fill(limitesIniciais[i]);
+  await win.getByRole("button", { name: "Gravar limites" }).click();
+  await esperar(async () => (await ponte("pedir", "GET", "/v1/config")).corpo.limites_harness_gravados?.max_calls === (limitesIniciais[0] ? Number(limitesIniciais[0]) : null), 5000);
   await win.getByTestId("op-skills-ligadas").click();
   await esperar(async () => (await conv()).skills_ligadas === false, 5000);
   await win.getByTestId("op-supervisora").click();
@@ -450,6 +471,40 @@ try {
   await verificar("opcoes");
   await win.getByTestId("opcoes-fechar").click();
   ok(`${telas.length + 2} telas abriram sem erro pelas Opções (${telas.join(", ")}, projeto, conversa com 4 abas e Opções)`);
+
+  // Limite explícito: bloqueio sem envio e continuação pelo mesmo fio.
+  const idsLimite = new Set((await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data.map((c) => c.id));
+  await win.getByTestId("nova-conversa").click();
+  const cidLimite = await esperar(async () => (await ponte("pedir", "GET", "/v1/conversas?projeto=*")).corpo.data.map((c) => c.id).find((id) => !idsLimite.has(id)), 10000);
+  await ponte("pedir", "PUT", `/v1/conversas/${cidLimite}`, { destino: "claude", supervisora: { ligada: false, juiz: "auto" } });
+  await esperar(async () => (await win.getByTestId("composer-destino").inputValue()) === "claude", 10000);
+  fila([{ kind: "ok", text: "Primeira resposta do teste de limite." }]);
+  await win.getByTestId("composer-texto").fill("Por que a lua brilha?");
+  await win.getByTestId("composer-enviar").click();
+  await esperar(async () => (await ponte("pedir", "GET", `/v1/conversas/${cidLimite}`)).corpo.turnos.some((t) => t.estado === "concluido"), 20000);
+  await ponte("pedir", "PUT", `/v1/conversas/${cidLimite}`, { teto_usd: 0.0001 });
+  await win.getByTestId("composer-texto").fill("E por que muda de fase?");
+  await win.getByTestId("composer-enviar").click();
+  await win.getByTestId("saida-continuar_limite-2").waitFor({ timeout: 15000 });
+  const bloqueado = await win.getByTestId("aviso-2").innerText();
+  if (!bloqueado.includes("limite") || bloqueado.includes("modelo não")) throw new Error("limite foi classificado incorretamente");
+  const trabalhoBloqueado = await win.getByTestId("turno-2").innerText();
+  if (!trabalhoBloqueado.toLowerCase().includes("não enviado") || trabalhoBloqueado.includes("Trabalhou por 0 ms")) throw new Error("turno bloqueado fingiu trabalho");
+  for (const [n, destino] of [[3, "auto"], [4, "codex"], [5, "local"]]) {
+    await win.getByTestId("composer-destino").selectOption(destino);
+    await esperar(async () => (await ponte("pedir", "GET", `/v1/conversas/${cidLimite}`)).corpo.destino === destino, 10000);
+    await win.getByTestId("composer-texto").fill(`Teste de limite ${destino}?`);
+    await win.getByTestId("composer-enviar").click();
+    await win.getByTestId(`aviso-${n}`).waitFor({ timeout: 15000 });
+    const aviso = await win.getByTestId(`aviso-${n}`).innerText();
+    if (aviso !== bloqueado) throw new Error(`mensagem de limite divergiu em ${destino}: ${aviso}`);
+  }
+  await win.getByTestId("composer-destino").selectOption("claude");
+  await esperar(async () => (await ponte("pedir", "GET", `/v1/conversas/${cidLimite}`)).corpo.destino === "claude", 10000);
+  fila([{ kind: "ok", text: "Continuação no mesmo fio." }]);
+  await win.getByTestId("saida-continuar_limite-2").click();
+  await esperar(async () => (await win.getByTestId("conversa").innerText()).includes("Continuação no mesmo fio."), 20000);
+  ok("limite de conversa explicado e removido inline; continuação respondeu no mesmo fio");
 
   // 9. fechar minimiza mantendo o sidecar
   const fechou = await ponte("esconder");

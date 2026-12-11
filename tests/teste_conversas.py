@@ -81,6 +81,53 @@ class BaseConversas(BaseHarness):
 
 
 class TC1ProjetoEIndice(BaseConversas):
+    def test_teto_invalido_nao_remove_limite_existente(self):
+        self.sobe()
+        _, c, _ = self.pedir("POST", "/v1/conversas", {"teto_usd": 2})
+        for valor in (False, float("nan"), float("inf")):
+            self.assertEqual(self.pedir("PUT", f"/v1/conversas/{c['id']}", {"teto_usd": valor})[0], 400)
+            self.assertEqual(self.pedir("GET", f"/v1/conversas/{c['id']}")[1]["teto_usd"], 2)
+
+    def test_dica_para_instalacao_existente_sem_harness_personalizado(self):
+        self.sobe()
+        pasta = Path(self.tmp.name) / "config"
+        pasta.mkdir(exist_ok=True)
+        (pasta / "app.json").write_text(json.dumps({"onboarding_concluido": True}))
+        self.ponte.cfg.harness_config = ""
+        st, c, _ = self.pedir("POST", "/v1/conversas", {})
+        self.assertEqual(st, 201)
+        dicas = self.pedir("GET", f"/v1/conversas/{c['id']}/dicas")[1]["data"]
+        self.assertIn("orcamento_liberado", [d["id"] for d in dicas])
+
+    def test_dica_de_limites_omitidos_aparece_uma_vez(self):
+        self.sobe()
+        pasta = Path(self.tmp.name) / "config"
+        pasta.mkdir(exist_ok=True)
+        (pasta / "harness.json").write_text(json.dumps({"schema_version": 2, "validator_mode": "none"}))
+        self.ponte.cfg.harness_config = ""
+        st, c, _ = self.pedir("POST", "/v1/conversas", {})
+        self.assertEqual(st, 201)
+        rota = f"/v1/conversas/{c['id']}/dicas"
+        self.assertIn("orcamento_liberado", [d["id"] for d in self.pedir("GET", rota)[1]["data"]])
+        self.assertEqual(self.pedir("POST", "/v1/dicas/orcamento_liberado", {"acao": "dispensar"})[0], 200)
+        self.assertNotIn("orcamento_liberado", [d["id"] for d in self.pedir("GET", rota)[1]["data"]])
+
+    def test_custo_desconhecido_da_conversa_nao_vira_zero(self):
+        self.sobe()
+        st, c, _ = self.pedir("POST", "/v1/conversas", {})
+        self.assertEqual(st, 201)
+        self.claude.queue({"kind": "ok", "text": "Resposta.", "cost": 0.002})
+        t = self.turno(c["id"], "Uma pergunta", "custo-desconhecido")
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE turnos SET custo_conhecido=0, custo_usd=NULL WHERE id=?", (t["id"],))
+        st, detalhe, _ = self.pedir("GET", f"/v1/conversas/{c['id']}")
+        self.assertEqual(st, 200)
+        self.assertIsNone(detalhe["gasto_usd"])
+        self.assertEqual(detalhe["gasto_usd_conhecido"], 0)
+        self.assertEqual(detalhe["turnos_sem_custo"], 1)
+        custo = self.turno(c["id"], "/custo", "consultar-custo")
+        self.assertIn("custo desconhecido", custo["resposta"])
+
     def test_criar_projeto_e_indexar_com_consentimento(self):
         self.sobe()
         repo, p = self.projeto_com_repo(consentir=False)

@@ -452,23 +452,116 @@ class CA3eLimiteDaConversa(BaseTA):
     """O limite de chamadas da conversa (perfil exato do operador: 5) não vira "falha interna": a conversa diz que o
     limite acabou, com Opções e "Tentar de novo" deste passo; nada além do limite é enviado."""
 
+    def test_pausa_so_a_tarefa_de_esteira_iniciada_pelo_plano(self):
+        self.preparar("local")
+        import alfred_harness
+        agente = self.ponte.executor.agente
+        conv = agente.e.conversa(self.cid)
+        plano = {"passos": [{"tipo": "esteira", "estado": "concluido", "resultado": {"tarefa_ativa": "T1"}}]}
+        chamadas = []
+        def esteira(_h, acao, doc, _consulta):
+            chamadas.append((acao, doc))
+            return (200, {"status": {"active": "T1"}} if acao == "status" else {}, {})
+        with mock.patch.object(agente, "principal", return_value={"caminho": str(self.home)}), mock.patch.object(alfred_harness, "esteira", side_effect=esteira):
+            r = agente._pausar_esteira_por_limite(conv, plano, {"caminho": "/tmp/handoff.md"})
+        self.assertEqual(r["estado"], "checkpoint_salvo")
+        self.assertEqual([x[0] for x in chamadas], ["status", "pausar"])
+        self.assertEqual(chamadas[-1][1]["id"], "T1")
+        plano["passos"][0]["resultado"]["tarefa_ativa"] = "OUTRA"
+        chamadas.clear()
+        with mock.patch.object(agente, "principal", return_value={"caminho": str(self.home)}), mock.patch.object(alfred_harness, "esteira", side_effect=esteira):
+            r = agente._pausar_esteira_por_limite(conv, plano, {"caminho": "/tmp/handoff.md"})
+        self.assertEqual(r["estado"], "sem_tarefa_ativa")
+        self.assertEqual([x[0] for x in chamadas], ["status"])
+
+    def test_pausa_por_limite_usa_controlador_real_de_esteira(self):
+        self.preparar("local")
+        from teste_app import _repo_fixture
+        import alfred_harness
+        repo, _ = _repo_fixture(self.tmp.name)
+        self.assertEqual(self.pedir("PUT", "/v1/config", {"app": {"esteiras": [str(repo)]}})[0], 200)
+        h = self.ponte.harness_http()
+        st, _, _ = alfred_harness.esteira(h, "iniciar", {"repo": str(repo)}, {})
+        self.assertEqual(st, 200)
+        agente = self.ponte.executor.agente
+        conv = agente.e.conversa(self.cid)
+        plano = {"passos": [{"tipo": "esteira", "estado": "concluido", "resultado": {"tarefa_ativa": "APP-01"}}]}
+        with mock.patch.object(agente, "principal", return_value={"caminho": str(repo)}):
+            resposta = agente._pausar_esteira_por_limite(conv, plano, {"caminho": "/tmp/handoff-exemplo.md"})
+        self.assertEqual(resposta["estado"], "checkpoint_salvo")
+        meta = json.loads((repo / ".alfred/active-run.json").read_text())
+        checkpoint = Path(meta["state"]).parent / "checkpoints/APP-01.md"
+        self.assertIn("/tmp/handoff-exemplo.md", checkpoint.read_text())
+
+    def test_agente_em_esteira_real_pausa_e_registra_handoff_ao_chegar_ao_limite(self):
+        self.preparar("local", harness=HARNESS_OPERADOR)
+        from teste_app import _repo_fixture
+        repo, _ = _repo_fixture(self.dados)
+        self.assertEqual(self.pedir("PUT", "/v1/config", {"app": {"esteiras": [str(repo)]}})[0], 200)
+        self.assertEqual(self.pedir("PUT", f"/v1/conversas/{self.cid}", {"pasta": str(repo)})[0], 200)
+        self.ollama.enqueue({"text": plano_json(
+            passo("esteira", "Iniciar a tarefa do backlog", acao="iniciar"),
+            passo("analisar", "Analisar primeiro", pergunta="Primeiro?"),
+            passo("analisar", "Analisar segundo", pergunta="Segundo?"),
+            passo("analisar", "Analisar terceiro", pergunta="Terceiro?"),
+            passo("analisar", "Analisar depois", pergunta="Depois?"), objetivo="Executar o backlog")},
+            {"text": "Primeiro."}, {"text": "Segundo."}, {"text": "Terceiro."})
+        turno = self.enviar(PEDIDO, "esteira-limite-real")
+        self.assertEqual(turno["estado"], "falhou", turno)
+        self.assertEqual(turno["trabalho"]["esteira_limite"]["estado"], "checkpoint_salvo")
+        caminho = turno["trabalho"]["handoff_limite"]["caminho"]
+        self.assertTrue(Path(caminho).is_file())
+        meta = json.loads((repo / ".alfred/active-run.json").read_text())
+        checkpoint = Path(meta["state"]).parent / "checkpoints/APP-01.md"
+        self.assertIn(caminho, checkpoint.read_text())
+        self.ollama.enqueue({"text": "Depois."})
+        acao = next(s["retomar"] for s in turno["aviso"]["saidas"] if s["id"] == "liberar_limite")
+        rota = f"/v1/conversas/{self.cid}/planos/{acao['plano_id']}/retomar"
+        self.assertEqual(self.pedir("POST", rota, {"command_id": "esteira-continuar", **acao})[0], 200)
+        fim = self.estado_final(self.cid, turno["id"], "concluido", "falhou")
+        self.assertEqual(fim["estado"], "concluido", fim)
+        passos = self.plano(fim)["passos"]
+        self.assertEqual(sum(p["tipo"] == "esteira" and p["estado"] == "concluido" for p in passos), 1)
+
     def test_cenario3e_limite_de_chamadas_explica_e_oferece_opcoes(self):
         self.preparar("local", harness=HARNESS_OPERADOR)
         self.ollama.enqueue({"text": plano_json(
             passo("analisar", "Resumir o objetivo", pergunta="Qual o objetivo?"),
             passo("analisar", "Resumir de novo", pergunta="E agora?"),
             passo("escrever", "Criar o SKILL.md", instrucao="skill ocr",
-                  arquivos=[".config/opencode/skills/ocr/SKILL.md"]))},
+                  arquivos=[".config/opencode/skills/ocr/SKILL.md"]),
+            objetivo="Criar a skill OCR api_key=sk-segredotestesecretoteste")},
             {"text": "objetivo"}, {"text": "de novo"}, *[{"text": "sem json"} for _ in range(5)])
         t = self.enviar(PEDIDO, "ca3e-1")
         self.assertEqual(t["estado"], "falhou", t)
         self.sem_falha_interna(t)
-        self.assertEqual(len(self.ollama.chat_calls()), 5)                  # o limite segura: nada além de 5
+        self.assertEqual(len(self.ollama.chat_calls()), 4)                  # reserva a última chamada para encerramento
         a = t["aviso"]
         self.assertEqual(a["tipo"], "limite_gasto", a)
         self.assertIn("limite de chamadas", a["texto"])
-        self.assertEqual([s["id"] for s in a["saidas"]], ["opcoes", "tentar", "encerrar"], a)
+        self.assertEqual([s["id"] for s in a["saidas"]], ["liberar_limite", "opcoes", "tentar", "encerrar"], a)
         self.assertEqual(self.plano(t)["estado"], "interrompido")
+        handoff = t["trabalho"]["handoff_limite"]
+        texto = Path(handoff["caminho"]).read_text()
+        self.assertIn("## Próximo passo", texto)
+        self.assertIn("## Passos e evidências", texto)
+        self.assertIn("## O que falta, em ordem", texto)
+        self.assertIn("## Comandos e testes registrados", texto)
+        self.assertIn("## Arquivos alterados", texto)
+        self.assertNotIn("sk-segredotestesecretoteste", texto)
+        self.assertEqual(oct(Path(handoff["caminho"]).stat().st_mode & 0o777), "0o600")
+        self.assertEqual(self.pedir("GET", "/v1/artefatos/" + handoff["artefato_id"])[1]["conteudo"], texto)
+        with self.ollama.lock:
+            self.ollama.queue.clear()
+        self.ollama.enqueue({"text": escrita((".config/opencode/skills/ocr/SKILL.md", SKILL))})
+        acao = a["saidas"][0]["retomar"]
+        rota = f"/v1/conversas/{self.cid}/planos/{acao['plano_id']}/retomar"
+        self.assertEqual(self.pedir("POST", rota, {"command_id": "limite-agente-1", **acao})[0], 200)
+        fim = self.estado_final(self.cid, t["id"], "concluido", "falhou")
+        self.assertEqual(fim["estado"], "concluido", fim)
+        self.assertEqual(len(self.ollama.chat_calls()), 5)
+        self.assertEqual(self.pedir("DELETE", f"/v1/conversas/{self.cid}")[0], 200)
+        self.assertFalse(Path(handoff["caminho"]).exists())
 
 
 class CA4SemPermissao(BaseTA):

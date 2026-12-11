@@ -118,6 +118,53 @@ class T6Job(BaseHarness):
 
 
 class T7Config(BaseHarness):
+    def test_config_recusa_limites_nao_finitos(self):
+        from alfred_config import ErroConfig, validar_app
+        for valor in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ErroConfig):
+                validar_app({"orcamento_diario_usd": valor})
+
+    def test_limites_nao_fingem_aplicar_com_config_externa(self):
+        self.sobe()
+        st, doc, _ = self.pedir("PUT", "/v1/config", {"limites_harness": {
+            "max_calls": 3, "total_budget_s": None, "max_cost_usd": None}})
+        self.assertEqual(st, 400)
+        self.assertIn("--harness-config", doc["error"]["message"])
+
+    def test_limites_pendentes_invalidos_nao_expoem_texto_arbitrario(self):
+        self.sobe()
+        self.ponte.cfg.harness_config = ""
+        pasta = Path(self.tmp.name) / "config"
+        pasta.mkdir(exist_ok=True)
+        (pasta / "harness.json").write_text(json.dumps({"schema_version": 2, "max_calls": "api_key=sk-segredotestesecretoteste"}))
+        st, doc, _ = self.pedir("GET", "/v1/config")
+        self.assertEqual(st, 200)
+        self.assertNotIn("sk-segredotestesecretoteste", json.dumps(doc))
+
+    def test_limites_preservam_configuracao_pendente_e_validam_tudo(self):
+        self.sobe()
+        self.ponte.cfg.harness_config = ""
+        self.assertEqual(self.pedir("GET", "/v1/conversas?avulsas=1")[0], 200)
+        pasta = Path(self.tmp.name) / "config"
+        st, _, _ = self.pedir("PUT", "/v1/config", {"harness": {"schema_version": 2, "validator_mode": "python"}})
+        self.assertEqual(st, 200)
+        limites = {"max_calls": 9, "total_budget_s": 300, "max_cost_usd": 1.5}
+        st, doc, _ = self.pedir("PUT", "/v1/config", {"limites_harness": limites})
+        self.assertEqual((st, doc["reiniciar"]), (200, True))
+        salvo = json.loads((pasta / "harness.json").read_text())
+        self.assertEqual(salvo["validator_mode"], "python")
+        self.assertTrue(all(salvo[k] == v for k, v in limites.items()))
+        st, config, _ = self.pedir("GET", "/v1/config")
+        self.assertEqual((st, config["limites_harness_gravados"]), (200, limites))
+        origem_arq = pasta / "origem-limites-harness.json"
+        origem = json.loads(origem_arq.read_text())
+        self.assertEqual(origem["max_calls"], {"origem": "explicito", "valor": 9})
+        self.assertEqual(oct(origem_arq.stat().st_mode & 0o777), "0o600")
+        st, _, _ = self.pedir("PUT", "/v1/config", {"limites_harness": {**limites, "max_calls": -1}})
+        self.assertEqual(st, 400)
+        self.assertEqual(json.loads((pasta / "harness.json").read_text()), salvo)
+        self.assertEqual(json.loads(origem_arq.read_text()), origem)
+
     def test_config_legada_invalida_pode_ser_corrigida_sem_liberar_modelo(self):
         self.sobe()
         config = Path(self.tmp.name) / "config" / "harness.json"
@@ -135,7 +182,6 @@ class T7Config(BaseHarness):
         self.assertEqual(self.pedir("PUT", "/v1/config", {"harness": doc["harness"]})[0], 200)
         self.assertEqual(self.pedir("GET", "/v1/config")[1]["harness"]["validator_mode"], "json")
 
-
     def test_recuperacao_nao_expoe_nem_sobrescreve_segredo(self):
         self.sobe()
         config = Path(self.tmp.name) / "config" / "harness.json"
@@ -149,7 +195,53 @@ class T7Config(BaseHarness):
         self.assertEqual(st, 503)
         self.assertNotIn("sk-segredotestesecretoteste", json.dumps(doc))
         self.assertEqual(json.loads(config.read_text()), original)
+    def test_orcamento_diario_mostra_tentativa_sem_debitar_limite(self):
+        import tempfile
+        from alfred_config import OrcamentoDiario
+        with tempfile.TemporaryDirectory() as d:
+            diario = OrcamentoDiario(d)
+            diario.registrar(1, None, chamadas_debitadas=0)
+            estado = diario.estado({"orcamento_diario_chamadas": 1, "orcamento_diario_usd": None})
+            self.assertEqual((estado["chamadas"], estado["chamadas_debitadas"]), (1, 0))
+            self.assertIsNone(estado["custo_usd"])
+            self.assertFalse(estado["bloqueado"])
+            diario.registrar(1, 0.01, chamadas_debitadas=1)
+            self.assertTrue(diario.estado({"orcamento_diario_chamadas": 1, "orcamento_diario_usd": None})["bloqueado"])
 
+    def test_custo_observado_e_custo_debitado_sao_separados(self):
+        import tempfile
+        from alfred_config import OrcamentoDiario
+        with tempfile.TemporaryDirectory() as d:
+            diario = OrcamentoDiario(d)
+            diario.registrar(2, 0.03, chamadas_debitadas=1, custo_debitado=0.01)
+            estado = diario.estado({"orcamento_diario_chamadas": None, "orcamento_diario_usd": 0.02})
+            self.assertEqual(estado["custo_usd"], 0.03)
+            self.assertEqual(estado["percentual"], 50)
+            self.assertFalse(estado["bloqueado"])
+
+    def test_custo_parcial_permanece_conhecido_com_outra_chamada_desconhecida(self):
+        import tempfile
+        from alfred_config import OrcamentoDiario
+        with tempfile.TemporaryDirectory() as d:
+            diario = OrcamentoDiario(d)
+            diario.registrar(2, None, chamadas_debitadas=1, custo_debitado=0.01, custo_conhecido=0.01)
+            estado = diario.estado({"orcamento_diario_chamadas": None, "orcamento_diario_usd": 0.02})
+            self.assertIsNone(estado["custo_usd"])
+            self.assertEqual((estado["custo_usd_conhecido"], estado["percentual"]), (0.01, 50))
+
+    def test_resultado_misto_debita_somente_custo_da_geracao(self):
+        from types import SimpleNamespace
+        from harness.contracts.result import AttemptRecord
+        from harness.contracts.errors import ResultSource
+        self.sobe()
+        h = self.ponte.harness_http()
+        tentativas = (AttemptRecord(ResultSource.FRONTIER_CLI, None, "error", error_code="timeout"),
+                      AttemptRecord(ResultSource.LOCAL_SUBAGENT, "m", "artifact", cost_usd=0.01))
+        h.contabilizar("misto", SimpleNamespace(attempts=2, cost_usd=None, attempt_log=tentativas))
+        estado = h.diario.estado({"orcamento_diario_chamadas": 2, "orcamento_diario_usd": 0.02})
+        self.assertEqual((estado["chamadas"], estado["chamadas_debitadas"], estado["custo_usd_conhecido"]), (2, 1, 0.01))
+        self.assertIsNone(estado["custo_usd"])
+        self.assertEqual(estado["percentual"], 50)
 
     def test_modos_de_validador_aceitos_pela_configuracao(self):
         self.sobe()
@@ -161,7 +253,6 @@ class T7Config(BaseHarness):
             self.assertEqual(st, 200, (modo, doc))
         st, _, _ = self.pedir("PUT", "/v1/config", {"harness": {"schema_version": 2, "validator_mode": "schema"}})
         self.assertEqual(st, 400)
-
 
     def test_put_invalido_nao_grava_e_modo_reinicia(self):
         self.sobe()

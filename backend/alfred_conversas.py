@@ -18,6 +18,32 @@ import alfred_projetos as ap
 import alfred_tarefa as tarefa
 from alfred_projetos import Erro
 
+
+def causa_conversa(resultado):
+    """A indisponibilidade do fallback não substitui a falha da tentativa real."""
+    import alfred_harness as ah
+    causa = ah.principal(resultado)
+    if causa is ah.ErrorCode.SETUP_REQUIRED and resultado.frontier_attempts:
+        for tentativa in reversed(resultado.attempt_log):
+            if tentativa.source.value == "frontier_cli" and tentativa.outcome == "error" and tentativa.error_code:
+                try:
+                    return ah.ErrorCode(tentativa.error_code)
+                except ValueError:
+                    continue
+        # Resultados gravados por versões antigas podem não ter linha do tempo.
+        return next((e.code for e in reversed(resultado.errors) if e.code is ah.ErrorCode.TIMEOUT), causa)
+    return causa
+
+
+def aviso_saude_local(fonte, resposta, pedido=""):
+    """Aviso informativo para respostas locais que tratam de medicação ou dose."""
+    if fonte != "local_subagent" or not re.search(
+            r"\b(?:medicamento\w*|rem[eé]dio\w*|f[aá]rmaco\w*|posologia\w*|dosagem\w*|dose\w*|"
+            r"comprimido\w*|c[aá]psula\w*|paracetamol|ibuprofeno|dipirona|amoxicilina|insulina)\b",
+            (pedido or "") + "\n" + (resposta or ""), re.IGNORECASE):
+        return None
+    return "Modelo local pode errar substância e dose; isto não substitui profissional de saúde."
+
 # Supervisora ligada na conversa (Opções ou /supervisora on): todo pedido é delegado com estes critérios.
 CRITERIOS_PADRAO = ["A entrega atende diretamente ao pedido do usuário, por completo",
                     "Não inventa fatos, arquivos ou resultados que não estão no contexto"]
@@ -128,7 +154,10 @@ class Executor:
                 self._consulta(turno, anexos)
         except Erro as e:
             if not self.fechando():
-                self.e.concluir_turno(tid, estado="falhou", erro=e.msg, dur_ms=int((time.time() - inicio) * 1000))
+                if e.tipo == "budget_exceeded":
+                    self.e.atualizar_trabalho(tid, tentou_executar=False)
+                self.e.concluir_turno(tid, estado="falhou", erro=e.msg,
+                                      dur_ms=None if e.tipo == "budget_exceeded" else int((time.time() - inicio) * 1000))
         except Exception as e:  # noqa: BLE001 — a thread não pode morrer calada
             if self.fechando():
                 return  # o Alfred está fechando: o turno continua "executando" e é retomado na próxima subida
@@ -284,8 +313,10 @@ class Executor:
                 hoje = f"US$ {d['custo_usd_conhecido']:.4f} conhecido + {d['chamadas_sem_custo']} chamada(s) sem custo informado"
             teto = f"teto diário US$ {d['limite_usd']}" if d["limite_usd"] else "sem teto diário"
             conv_teto = f"teto da conversa US$ {c['teto_usd']:.2f}" if c.get("teto_usd") else "sem teto na conversa"
+            gasto_conv = (f"US$ {c['gasto_usd_conhecido']:.4f} conhecido + custo desconhecido"
+                          if c.get("turnos_sem_custo") else f"US$ {c.get('gasto_usd') or 0:.4f}")
             return (f"Hoje: {hoje} em {d['chamadas']} chamada(s) ({teto}). Esta conversa: "
-                    f"US$ {c.get('gasto_usd') or 0:.4f} ({conv_teto}).")
+                    f"{gasto_conv} ({conv_teto}).")
         if nome == "/desfazer":
             if self.agente is None:
                 raise Erro(409, "agente indisponível")
@@ -348,6 +379,7 @@ class Executor:
         try:
             res, extras = h.executar(doc, ator, ah.CancelToken())
         except ah.ErroPedido as e:
+            self.e.atualizar_trabalho(t["id"], tentou_executar=False)
             self.e.concluir_turno(t["id"], estado="falhou", erro=e.msg)
             return None
         self.registrar_resultado(t, res, extras, doc)
@@ -369,6 +401,7 @@ class Executor:
                       for i, a in enumerate(res.attempt_log or (), 1)][-20:],
             "sandbox": (extras or {}).get("prova"), "preset": (extras or {}).get("preset"),
             "destino": (doc or {}).get("destino", "auto"), "duracao_ms": res.duration_ms,
+            "tentou_executar": res.attempts > 0,
         }
         custo_conhecido = not (res.cost_usd is None and res.attempts > 0)
         if res.status is ah.HarnessStatus.AWAITING_USER_CHOICE:
@@ -388,6 +421,9 @@ class Executor:
             self.publicar("decisao_nova", {"choice_id": ucr.choice_id, "request_id": res.request_id,
                                            "conversa_id": t["conversa_id"], "turno_id": t["id"]})
         elif res.valid or st in ("success", "produced_unchecked"):
+            saude = aviso_saude_local(res.source.value, res.output, t.get("pedido", ""))
+            if saude:
+                trabalho["aviso_saude"] = saude
             art = self.e.gravar_artefato(conversa_id=t["conversa_id"], turno_id=t["id"], request_id=res.request_id,
                                          tipo="resultado", nome=f"turno-{t['n']}.md", conteudo=res.output or "",
                                          meta={"validacao": res.validation_level.value, "modelo": res.model})
@@ -400,11 +436,19 @@ class Executor:
         else:
             erro = "; ".join(trabalho["erros"]) or st
             escolhido = modelo_do_destino(self.ponte, doc)
-            if escolhido:  # 2.3.0: erro claro quando o CLI/runtime não aceita o modelo escolhido; a conversa segue
-                erro = (f"{escolhido[0]} falhou com o modelo escolhido '{escolhido[1]}': {erro}. Se o nome não existe, "
-                        "escolha outro modelo (ou o padrão) em Opções ou no seletor do composer e envie de novo.")
+            if escolhido:
+                erro += f"; contexto: modelo escolhido '{escolhido[1]}' ({escolhido[0]}, em Opções)"
+            # A escolha de modelo não prova que ele causou a falha. Guardar a causa
+            # estruturada também evita que erros anteriores do fallback a ocultem.
+            causa = causa_conversa(res)
+            causa_texto = causa.value
+            if causa is ah.ErrorCode.UNAVAILABLE and res.source.value == "local_subagent":
+                ultima = next((e.message_sanitized.lower() for e in reversed(res.errors) if e.code is causa), "")
+                if "ollama" in ultima and any(s in ultima for s in ("não respondeu", "indisponível", "connection", "não responde")):
+                    causa_texto = "runtime_unavailable"
+            trabalho["causa_erro"] = causa_texto
             self.e.concluir_turno(t["id"], estado="falhou", erro=erro, custo=res.cost_usd,
-                                  custo_conhecido=custo_conhecido, dur_ms=res.duration_ms,
+                                  custo_conhecido=custo_conhecido, dur_ms=res.duration_ms if res.attempts else None,
                                   resultado={"request_id": res.request_id, "status": st},
                                   trabalho={**t.get("trabalho", {}), **trabalho})
         # histórico completo (D: visível localmente), uma linha por request_id
@@ -871,7 +915,7 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                                 t, novo = e.criar_turno(cid, {**doc, "tipo": "supervisao"})
                                 if novo:
                                     e.concluir_turno(t["id"], estado="falhou", erro=err.msg,
-                                                     trabalho={"supervisao_previa": True})
+                                                     trabalho={"supervisao_previa": True, "tentou_executar": False})
                                 return (202 if novo else 200), {**e.turno(t["id"]), "novo": novo}
                             if novo:
                                 ex.despachar(e.turno(sup["turno_id"]))
@@ -892,6 +936,12 @@ def _rotear_(h, e, ex, metodo, rota, consulta):  # noqa: C901 — tabela de rota
                     raise Erro(404, "turno não pertence à conversa", "not_found")
                 if len(p) == 4 and metodo == "GET":
                     return t
+                if len(p) == 5 and p[4] == "continuar-limite" and metodo == "POST":
+                    doc = _corpo(h)
+                    filho, novo, anexos = e.continuar_limite(cid, tid, doc.get("command_id"))
+                    if novo:
+                        ex.despachar(filho, anexos)
+                    return (202 if novo else 200), {**e.turno(filho["id"]), "novo": novo}
                 if len(p) == 5 and p[4] == "decisao" and metodo == "POST":
                     return ex.decidir(cid, tid, _corpo(h))
                 if len(p) == 5 and p[4] == "contexto" and metodo == "GET":
@@ -1059,6 +1109,7 @@ def consulta_de(path):
 DICAS = {
     "aviso_regime": "O padrão agora é o modo Livre: o Alfred executa direto na pasta, sem pedir aprovação. Suas "
                     "conversas antigas continuam no modo Protegido. Troque quando quiser em Opções → Modo ou com /modo.",
+    "orcamento_liberado": "Os limites de conversa que não estavam definidos passaram a ser ilimitados. Se quiser, defina chamadas, tempo e gasto em Opções → Custo.",
     "skills": "Esta pasta tem instruções ou skills (AGENTS.md, SKILL.md). Elas nascem desligadas: ligue as que quiser "
               "em Opções → Skills e agentes.",
     "sandbox": "Comandos estão rodando direto na sua pasta. Se preferir isolar (sem rede, sem tocar o sistema), "
@@ -1082,6 +1133,20 @@ def dicas(ponte, e, conv):
     out = []
     cid = conv["id"]
 
+    # Um arquivo antigo que omitia os campos herdava limites do contrato anterior.
+    # Valores gravados são preservados: sua origem (padrão ou escolha) é ambígua.
+    if e.pref("migracao:orcamento_ausente") is None:
+        try:
+            h = ponte.harness_http()
+            doc = h.local.harness_doc() if not getattr(h.cfg, "harness_config", "") else None
+            omitidos = isinstance(doc, dict) and any(k not in doc for k in ("max_calls", "total_budget_s"))
+            padrao_existente = doc is None and os.path.isfile(h.local.arq_app) and not getattr(h.cfg, "harness_config", "")
+            if omitidos or padrao_existente:
+                e.definir_pref("dica:orcamento_liberado", "pendente")
+            e.definir_pref("migracao:orcamento_ausente", True)
+        except Exception:  # noqa: BLE001 — não impedir a conversa se a configuração estiver indisponível
+            pass
+
     turnos_ = conv.get("turnos") or []
     ultimo_ = next((t for t in reversed(turnos_) if t["tipo"] != "comando"), None)
     vitoria = bool(ultimo_ and ultimo_["tipo"] == "agente" and ultimo_["estado"] == "concluido")
@@ -1100,6 +1165,8 @@ def dicas(ponte, e, conv):
 
     if _estado_dica(e, "aviso_regime") == "pendente":
         out.append({"id": "aviso_regime", "texto": DICAS["aviso_regime"], "aviso": True})
+    if _estado_dica(e, "orcamento_liberado") == "pendente":
+        out.append({"id": "orcamento_liberado", "texto": DICAS["orcamento_liberado"], "aviso": True})
     turnos = conv.get("turnos") or []
     if turnos and not conv.get("sandbox") and any(any(x.get("onde") == "pasta" for x in
                                                       (t.get("trabalho") or {}).get("terminal", [])) for t in turnos):

@@ -11,6 +11,7 @@
 # mesmo redator do harness antes de entrar em memória, snapshot ou índice.
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -897,8 +898,12 @@ class Estudio:
                 "SELECT papel, conteudo, criada, chamada_id FROM mensagens WHERE conversa_id=? ORDER BY id", (cid,))]
             d["ajustes"] = [dict(a) for a in self.db.execute(
                 "SELECT * FROM ajustes WHERE conversa_id=? ORDER BY id DESC LIMIT 100", (cid,))][::-1]
-            d["gasto_usd"] = self.db.execute("SELECT COALESCE(SUM(custo_usd),0) FROM turnos WHERE conversa_id=?",
-                                             (cid,)).fetchone()[0]
+            gasto = self.db.execute("SELECT COALESCE(SUM(custo_usd),0),"
+                                    " SUM(CASE WHEN custo_conhecido=0 THEN 1 ELSE 0 END)"
+                                    " FROM turnos WHERE conversa_id=?", (cid,)).fetchone()
+            d["gasto_usd"] = None if gasto[1] else gasto[0]
+            d["gasto_usd_conhecido"] = gasto[0]
+            d["turnos_sem_custo"] = int(gasto[1] or 0)
         return d
 
     def conversas(self, projeto_id=None, avulsas=False, limite=200):
@@ -1037,9 +1042,11 @@ class Estudio:
 
     @staticmethod
     def _teto(v):
+        if isinstance(v, bool):
+            raise Erro(400, "teto_usd deve ser número >= 0 (0 ou vazio = sem teto)")
         if v in (None, "", 0):
             return None
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or v > 100000:
+        if not isinstance(v, (int, float)) or (isinstance(v, float) and not math.isfinite(v)) or v < 0 or v > 100000:
             raise Erro(400, "teto_usd deve ser número >= 0 (0 ou vazio = sem teto)")
         return float(v)
 
@@ -1260,6 +1267,15 @@ class Estudio:
             if c is None:
                 return False
             escopo = self.escopo_de(c)
+            planos_handoff = [r[0] for r in self.db.execute("SELECT id FROM planos WHERE conversa_id=?", (cid,))]
+            pasta_handoff = os.path.join(os.path.dirname(os.path.abspath(self.m.caminho)), "handoffs")
+            if os.path.realpath(pasta_handoff) == os.path.abspath(pasta_handoff):
+                for pid in planos_handoff:
+                    if re.fullmatch(r"[A-Za-z0-9_-]+", pid):
+                        try:
+                            os.unlink(os.path.join(pasta_handoff, f"handoff-{pid}.md"))
+                        except FileNotFoundError:
+                            pass
             self.db.execute("BEGIN")
             try:
                 for t in ("turnos", "contexto_snapshots", "artefatos", "conversa_diretorios", "aprovacoes",
@@ -1281,6 +1297,7 @@ class Estudio:
                 self.db.execute("DELETE FROM conversas WHERE id=?", (cid,))
                 self.db.execute("DELETE FROM mensagens WHERE conversa_id=?", (cid,))
                 self.db.execute("DELETE FROM chamadas WHERE conversa_id=?", (cid,))
+                self.db.execute("DELETE FROM preferencias WHERE chave=?", ("limites_liberados:" + cid,))
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")
@@ -1366,6 +1383,53 @@ class Estudio:
             if l is None:
                 raise Erro(404, f"turno {tid} não existe", "not_found")
             return self._turno_dict(l)
+
+    def continuar_limite(self, cid, tid, comando):
+        """Libera e cria continuação não enviada na mesma transação, inclusive após reinício."""
+        if not isinstance(comando, str) or not RE_COMANDO.match(comando):
+            raise Erro(400, "command_id obrigatório e válido")
+        with self.lock:
+            c = self._conversa(cid)
+            original = self.db.execute("SELECT * FROM turnos WHERE id=? AND conversa_id=?", (tid, cid)).fetchone()
+            if original is None:
+                raise Erro(404, "turno não pertence à conversa", "not_found")
+            trab = _l(original["trabalho"], {})
+            if trab.get("continuacao_limite"):
+                filho = self.db.execute("SELECT * FROM turnos WHERE id=?", (trab["continuacao_limite"],)).fetchone()
+                if filho is None:
+                    raise Erro(409, "continuação não encontrada", "conflict")
+                return self._turno_dict(filho), False, []
+            erro = (original["erro"] or "").lower()
+            bloqueado = (trab.get("causa_erro") == "budget_exhausted" or
+                         "budget_exhausted" in erro or "teto desta conversa" in erro)
+            if original["estado"] != "falhou" or original["tipo"] != "consulta" or original["preset"] or trab.get("tentou_executar") is not False or not bloqueado:
+                raise Erro(409, "este turno não pode ser continuado por esta ação", "conflict")
+            if self.db.execute("SELECT 1 FROM turnos WHERE conversa_id=? AND command_id=?", (cid, comando)).fetchone():
+                raise Erro(409, "command_id já usado; gere outro", "conflict")
+            if self.db.execute("SELECT 1 FROM turnos WHERE conversa_id=? AND estado='executando'", (cid,)).fetchone():
+                raise Erro(409, "já há um turno executando nesta conversa", "conflict")
+            agora, novo_id = time.time(), "t" + uuid.uuid4().hex[:15]
+            numero = self.db.execute("SELECT COALESCE(MAX(n),0)+1 FROM turnos WHERE conversa_id=?", (cid,)).fetchone()[0]
+            anexos = trab.get("anexos") or []
+            filho_trab = {"origem_limite": True, **({"anexos": anexos} if anexos else {})}
+            trab["continuacao_limite"] = novo_id
+            self.db.execute("BEGIN")
+            try:
+                self.db.execute("INSERT INTO turnos (id, conversa_id, n, command_id, criado, atualizado, tipo, pedido, preset, destino, permissao, request_id, estado, trabalho, pai, modelo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                (novo_id, cid, numero, comando, agora, agora, "consulta", original["pedido"], None,
+                                 original["destino"], original["permissao"], "turno-" + novo_id, "executando",
+                                 _j(filho_trab), tid, original["modelo"]))
+                self.db.execute("INSERT OR REPLACE INTO preferencias VALUES (?,?,?)", ("limites_liberados:" + cid, _j(True), agora))
+                if c["teto_usd"] is not None:
+                    self._ajuste(cid, "teto_usd", c["teto_usd"], None, "opcoes", tid)
+                self.db.execute("UPDATE conversas SET teto_usd=NULL, estado='rodando', atualizada=? WHERE id=?", (agora, cid))
+                self.db.execute("UPDATE turnos SET trabalho=?, atualizado=? WHERE id=?", (_j(trab), agora, tid))
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+            filho = self.db.execute("SELECT * FROM turnos WHERE id=?", (novo_id,)).fetchone()
+            return self._turno_dict(filho), True, anexos
 
     def turnos_lista(self, estado=None, projeto_id=None, limite=200):
         """Turnos com a conversa e o projeto (Jobs com filtro por projeto e volta à conversa)."""

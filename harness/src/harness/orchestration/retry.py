@@ -74,12 +74,15 @@ def wait_backoff(delay_s: float, clock: Clock, cancel: CancelToken) -> bool:
 class ExecutionBudget:
     """Implementa Budget; thread-safe; compartilhado na conversa."""
 
-    def __init__(self, *, total_budget_s: float, max_calls: int, max_cost_usd: Optional[float] = None,
+    def __init__(self, *, total_budget_s: Optional[float], max_calls: Optional[int], max_cost_usd: Optional[float] = None,
                  seconds_used: float = 0.0, calls_used: int = 0, cost_usd_known: float = 0.0,
-                 unknown_cost_calls: int = 0) -> None:
+                 unknown_cost_calls: int = 0, cost_usd_debited: Optional[float] = None,
+                 seconds_debited: Optional[float] = None) -> None:
         self.total_budget_s, self.max_calls, self.max_cost_usd = total_budget_s, max_calls, max_cost_usd
         self._seconds, self._calls = seconds_used, calls_used
+        self._seconds_debited = seconds_used if seconds_debited is None else seconds_debited
         self._cost, self._unknown = cost_usd_known, unknown_cost_calls
+        self._debited = cost_usd_known if cost_usd_debited is None else cost_usd_debited
         self._lock = threading.Lock()
 
     @classmethod
@@ -90,20 +93,21 @@ class ExecutionBudget:
     def from_snapshot(cls, snap: BudgetSnapshot) -> "ExecutionBudget":
         return cls(total_budget_s=snap.total_budget_s, max_calls=snap.max_calls, max_cost_usd=snap.max_cost_usd,
                    seconds_used=snap.seconds_used, calls_used=snap.calls_used, cost_usd_known=snap.cost_usd_known,
-                   unknown_cost_calls=snap.unknown_cost_calls)
+                   unknown_cost_calls=snap.unknown_cost_calls, cost_usd_debited=snap.cost_usd_debited,
+                   seconds_debited=snap.seconds_debited)
 
     def remaining_s(self) -> float:
         with self._lock:
-            return max(0.0, self.total_budget_s - self._seconds)
+            return float("inf") if self.total_budget_s is None else max(0.0, self.total_budget_s - self._seconds_debited)
 
     def exhausted_reason(self, expected_cost_usd: Optional[float] = None) -> Optional[str]:
-        if self._calls >= self.max_calls:
+        if self.max_calls is not None and self._calls >= self.max_calls:
             return f"max_calls={self.max_calls} atingido"
-        if self.total_budget_s - self._seconds <= 0:
+        if self.total_budget_s is not None and self.total_budget_s - self._seconds_debited <= 0:
             return "tempo total esgotado"
         if self.max_cost_usd is not None:
-            projected = self._cost + (expected_cost_usd or 0.0)
-            if projected > self.max_cost_usd or self._cost >= self.max_cost_usd:
+            projected = self._debited + (expected_cost_usd or 0.0)
+            if projected > self.max_cost_usd or self._debited >= self.max_cost_usd:
                 return "limite de custo atingido"
         return None
 
@@ -115,21 +119,30 @@ class ExecutionBudget:
             self._calls += 1
             return True
 
-    def charge_time(self, seconds: float) -> None:
+    def charge_time(self, seconds: float, *, debit: bool = True) -> None:
         with self._lock:
             self._seconds += max(0.0, seconds)
+            if debit:
+                self._seconds_debited += max(0.0, seconds)
 
-    def record_cost(self, usd: Optional[float]) -> None:
+    def refund_call(self) -> None:
+        """Libera a reserva de chamada quando a tentativa não gerou uma resposta."""
+        with self._lock:
+            self._calls = max(0, self._calls - 1)
+
+    def record_cost(self, usd: Optional[float], *, debit: bool = True) -> None:
         with self._lock:
             if usd is None:
                 self._unknown += 1
             else:
                 self._cost += max(0.0, usd)
+                if debit:
+                    self._debited += max(0.0, usd)
 
     def snapshot(self) -> BudgetSnapshot:
         with self._lock:
             return BudgetSnapshot(self._calls, self.max_calls, self._seconds, self.total_budget_s, self._cost,
-                                  self._unknown, self.max_cost_usd)
+                                  self._unknown, self.max_cost_usd, self._debited, self._seconds_debited)
 
     def cost_summary(self) -> Optional[float]:
         """Custo total conhecido, ou None se alguma chamada teve custo desconhecido."""

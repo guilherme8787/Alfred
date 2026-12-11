@@ -210,7 +210,9 @@ class _PersistentBudget(ExecutionBudget):
             doc = json.loads(self.path.read_text(encoding="utf-8"))
             snap = BudgetSnapshot(**{k: v for k, v in doc.items() if k in BudgetSnapshot.__dataclass_fields__})
             self._calls, self._seconds = snap.calls_used, snap.seconds_used
+            self._seconds_debited = snap.seconds_used if snap.seconds_debited is None else snap.seconds_debited
             self._cost, self._unknown = snap.cost_usd_known, snap.unknown_cost_calls
+            self._debited = snap.cost_usd_known if snap.cost_usd_debited is None else snap.cost_usd_debited
 
     def _save(self) -> None:
         _atomic_write(self.path, {**dataclasses.asdict(ExecutionBudget.snapshot(self)),
@@ -231,11 +233,14 @@ class _PersistentBudget(ExecutionBudget):
     def try_start_call(self, kind: str, *, expected_cost_usd: Optional[float] = None) -> bool:
         return self._mutate(lambda: ExecutionBudget.try_start_call(self, kind, expected_cost_usd=expected_cost_usd))
 
-    def charge_time(self, seconds: float) -> None:
-        self._mutate(lambda: ExecutionBudget.charge_time(self, seconds))
+    def charge_time(self, seconds: float, *, debit: bool = True) -> None:
+        self._mutate(lambda: ExecutionBudget.charge_time(self, seconds, debit=debit))
 
-    def record_cost(self, usd: Optional[float]) -> None:
-        self._mutate(lambda: ExecutionBudget.record_cost(self, usd))
+    def refund_call(self) -> None:
+        self._mutate(lambda: ExecutionBudget.refund_call(self))
+
+    def record_cost(self, usd: Optional[float], *, debit: bool = True) -> None:
+        self._mutate(lambda: ExecutionBudget.record_cost(self, usd, debit=debit))
 
     def remaining_s(self) -> float:
         with self._file_lock():

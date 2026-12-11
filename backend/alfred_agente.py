@@ -19,6 +19,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -193,6 +194,7 @@ class Agente:
         self.pasta_worktrees = os.path.join(base, "worktrees")
         self.pasta_pontos = os.path.join(base, "pontos")
         self.pasta_amostras = os.path.join(base, "amostras")
+        self.pasta_handoff = os.path.join(base, "handoffs")
         with self.e.lock:  # reservas vencidas de uma execução anterior não seguram nada
             self.e.db.execute("DELETE FROM reservas WHERE expira < ?", (time.time(),))
         self.reconciliar()
@@ -734,6 +736,8 @@ class Agente:
         for p in plano["passos"]:
             if p["estado"] in RESOLVIDOS:
                 continue
+            if p["tipo"] in ("analisar", "escrever", "esteira") and self._margem_encerramento(conv["id"], t.get("preset")):
+                return self._interromper(pid, p, "limite próximo: pausa segura antes do próximo passo", falha="orcamento")
             perm = PERMISSAO_DO_PASSO.get(p["tipo"])
             nivel = self.permissao(conv, perm) if perm else "auto"
             if nivel == "negar":
@@ -937,6 +941,98 @@ class Agente:
         return {"removidos": removidos, "ficou": ficou} if (removidos or ficou) else None
 
     # ------------------------------------------------- 2.3.3: interrupção e retomada
+    def _pausar_esteira_por_limite(self, conv, plano, handoff):
+        """Registra checkpoint na esteira apenas se este plano a iniciou."""
+        iniciadas = {(p.get("resultado") or {}).get("tarefa_ativa") for p in plano["passos"]
+                     if p["tipo"] == "esteira" and p["estado"] == "concluido"}
+        iniciadas.discard(None)
+        if not iniciadas:
+            return None
+        import alfred_harness as ah
+        h = self.ponte.harness_http()
+        repo = self.principal(conv)["caminho"]
+        status, doc, _ = ah.esteira(h, "status", {"repo": repo}, {})
+        ativo = ((doc.get("status") or {}).get("active") if isinstance(doc, dict) else None)
+        if status != 200 or ativo not in iniciadas:
+            return {"estado": "sem_tarefa_ativa"}
+        status, _, _ = ah.esteira(h, "pausar", {"repo": repo, "id": ativo,
+                                                "motivo": limpar("Limite próximo; retomar a partir do handoff " + handoff["caminho"])[0]}, {})
+        return {"estado": "checkpoint_salvo" if status == 200 else "falhou", "tarefa": ativo}
+
+    def gerar_handoff_limite(self, pid):
+        """Projeção local redigida do plano; não pede outra geração ao modelo."""
+        plano = self.plano(pid)
+        t = self.e.turno(plano["turno_id"])
+        conv = self.e.conversa(t["conversa_id"])
+        linhas = ["# Handoff por limite", "", "## Objetivo", plano["objetivo"], "",
+                  "## Estado atual", f"Plano {pid}: {plano['estado']}; destino {t['destino']}.", "",
+                  "## Passos e evidências"]
+        pendentes = []
+        arquivos = []
+        comandos = []
+        try:
+            raiz = self.pasta(conv)
+        except Erro:
+            raiz = ""
+        for p in plano["passos"]:
+            log = self._passo_log(p, raiz)
+            linhas.append(f"- {p['n']}. {p['descricao']} — {p['estado']}")
+            for chave in ("comando", "exit", "evidencia", "explicacao", "arquivos"):
+                if chave in log:
+                    linhas.append(f"  - {chave}: {log[chave]}")
+            arquivos.extend(log.get("arquivos") or [])
+            if log.get("comando"):
+                comandos.append(f"- {log['comando']} — saída: {log.get('exit', 'não registrada')}")
+            if p["estado"] not in RESOLVIDOS:
+                pendentes.append(p)
+        linhas += ["", "## O que falta, em ordem"]
+        linhas += [f"- {p['n']}. {p['descricao']} ({p['estado']})" for p in pendentes] or ["- Nenhum passo pendente."]
+        linhas += ["", "## Arquivos alterados"]
+        arquivos.extend((t.get("trabalho") or {}).get("arquivos_editados", []))
+        if raiz:
+            linhas.append(f"Pasta de trabalho: {raiz}")
+        linhas += [f"- {a}" for a in dict.fromkeys(arquivos)] or ["- Nenhum registrado."]
+        linhas += ["", "## Comandos e testes registrados"]
+        linhas += comandos or ["- Nenhum registrado."]
+        linhas += ["", "## Decisões registradas"]
+        memorias = self.e.memorias(escopo=conv["escopo"], conversa_id=conv["id"])
+        linhas += [f"- {m['texto']}" for m in memorias if m.get("tipo") == "decisao"] or ["- Nenhuma registrada."]
+        linhas += ["", "## Próximo passo", pendentes[0]["descricao"] if pendentes else "Nenhum passo pendente.",
+                   "", "## Retomada", "Na mesma conversa, ajuste o limite e retome o plano a partir do passo pendente.",
+                   "", "## Limites e destino", f"Destino: {t['destino']}."]
+        try:
+            import alfred_harness as ah
+            h = self.ponte.harness_http()
+            cfg = h.config_conversa(conv["id"])
+            preset = h.preset(t["preset"]) if t.get("preset") else None
+            if preset:
+                cfg, _ = ah.aplicar_preset(cfg, preset, h.modo)
+            saldo = h.deps(self.ex.ator()).budget_ledger.budget_for(conv["id"], cfg).snapshot()
+            linhas.append(f"Chamadas: {saldo.calls_used} / {saldo.max_calls}; "
+                          f"tempo observado: {saldo.seconds_used:.3f} s; tempo debitado: {saldo.seconds_debited} / {saldo.total_budget_s} s; "
+                          f"custo debitado conhecido: {saldo.cost_usd_debited}; chamadas com custo desconhecido: {saldo.unknown_cost_calls}; teto de custo: {saldo.max_cost_usd}; "
+                          f"preset: {t.get('preset') or 'nenhum'}.")
+        except Exception:  # noqa: BLE001 — não inventar saldo quando indisponível
+            linhas.append("Saldo indisponível; confira em Opções.")
+        texto = limpar("\n".join(linhas) + "\n")[0]
+        os.makedirs(self.pasta_handoff, mode=0o700, exist_ok=True)
+        if os.path.realpath(self.pasta_handoff) != os.path.abspath(self.pasta_handoff):
+            raise OSError("diretório de handoff não pode ser um link simbólico")
+        os.chmod(self.pasta_handoff, 0o700)
+        nome = f"handoff-{pid}.md"
+        caminho = os.path.join(self.pasta_handoff, nome)
+        fd, temporario = tempfile.mkstemp(prefix=".handoff-", dir=self.pasta_handoff)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(texto)
+            os.replace(temporario, caminho)
+        finally:
+            if os.path.exists(temporario):
+                os.unlink(temporario)
+        art = self.e.gravar_artefato(conversa_id=conv["id"], turno_id=t["id"], request_id=t["request_id"],
+                                     tipo="handoff_limite", nome=nome, conteudo=texto)
+        return {"artefato_id": art["id"], "caminho": caminho}
+
     def _interromper(self, pid, p, msg, explicacao=None, falha="passo", tentativas=None, concluir=True):
         """Passo falho não abandona o plano: o que foi feito fica, o passo fica "falhou", o plano "interrompido" e
         o turno leva `retomada` (o que a conversa oferece: tentar de novo deste passo, outro destino para ele,
@@ -966,12 +1062,33 @@ class Agente:
         if falha == "orcamento":   # qual limite acabou, com os números reais do saldo da conversa
             try:
                 import alfred_harness as ah
-                o = ah.orcamento(self.ponte.harness_http(), self.ex.ator(), conv["id"])
-                retomada["limite"] = {"chamadas": [o["chamadas"]["usadas"], o["chamadas"]["maximo"]],
-                                      "tempo_s": [round(o["tempo_s"]["usado"]), round(o["tempo_s"]["total"])]}
+                h = self.ponte.harness_http()
+                cfg = h.config_conversa(conv["id"])
+                preset = h.preset(t["preset"]) if t.get("preset") else None
+                if preset:
+                    cfg, _ = ah.aplicar_preset(cfg, preset, h.modo)
+                saldo = h.deps(self.ex.ator()).budget_ledger.budget_for(conv["id"], cfg).snapshot()
+                retomada["limite"] = {"chamadas": [saldo.calls_used, saldo.max_calls],
+                                      "tempo_s": [round(saldo.seconds_debited if saldo.seconds_debited is not None else saldo.seconds_used),
+                                                  round(saldo.total_budget_s) if saldo.total_budget_s is not None else None],
+                                      "custo_usd": [saldo.cost_usd_debited if saldo.cost_usd_debited is not None else saldo.cost_usd_known, saldo.max_cost_usd]}
             except Exception:  # noqa: BLE001 — sem o saldo, o aviso fica genérico
                 pass
         self.e.atualizar_trabalho(t["id"], retomada=retomada)
+        if falha == "orcamento":
+            self._estado_plano(pid, "interrompido")
+            try:
+                handoff = self.gerar_handoff_limite(pid)
+                self.e.atualizar_trabalho(t["id"], handoff_limite=handoff)
+                try:
+                    estado_esteira = self._pausar_esteira_por_limite(conv, self.plano(pid), handoff)
+                    if estado_esteira:
+                        self.e.atualizar_trabalho(t["id"], esteira_limite=estado_esteira)
+                except Exception:  # noqa: BLE001 — handoff permanece disponível mesmo se a esteira falhar
+                    self.e.atualizar_trabalho(t["id"], esteira_limite={"estado": "falhou"})
+            except Exception as exc:  # noqa: BLE001 — preservar pausa mesmo se o handoff falhar
+                self.log(f"handoff de limite não foi gravado: {type(exc).__name__}")
+                self.e.atualizar_trabalho(t["id"], handoff_erro="Não foi possível salvar o handoff; confira os detalhes do plano antes de retomar.")
         if not concluir:
             self._estado_plano(pid, "interrompido")
             return "interrompido"
@@ -984,7 +1101,26 @@ class Agente:
             o = ah.orcamento(self.ponte.harness_http(), self.ex.ator(), cid)
         except Exception:  # noqa: BLE001
             return False
-        return o["chamadas"]["restantes"] <= 0 or o["tempo_s"]["restante"] < 10
+        chamadas, tempo = o["chamadas"]["restantes"], o["tempo_s"]["restante"]
+        return (chamadas is not None and chamadas <= 0) or (tempo is not None and tempo < 10)
+
+    def _margem_encerramento(self, cid, preset_id=None):
+        try:
+            import alfred_harness as ah
+            h = self.ponte.harness_http()
+            cfg = h.config_conversa(cid)
+            preset = h.preset(preset_id) if preset_id else None
+            if preset:
+                cfg, _ = ah.aplicar_preset(cfg, preset, h.modo)
+            snap = h.deps(self.ex.ator()).budget_ledger.budget_for(cid, cfg).snapshot()
+        except Exception:  # noqa: BLE001 — a checagem do harness continua obrigatória
+            return False
+        chamadas = None if snap.max_calls is None else snap.max_calls - snap.calls_used
+        tempo_usado = snap.seconds_debited if snap.seconds_debited is not None else snap.seconds_used
+        tempo = None if snap.total_budget_s is None else snap.total_budget_s - tempo_usado
+        custo = snap.cost_usd_debited if snap.cost_usd_debited is not None else snap.cost_usd_known
+        return ((chamadas is not None and chamadas <= 1) or (tempo is not None and tempo < 10) or
+                (snap.max_cost_usd is not None and custo >= snap.max_cost_usd * 0.9))
 
     def _alternativas(self, conv, atual):
         """Outro destino só para o passo que falhou, com o custo à vista. Só oferece: em "Só local" nada sai do
@@ -1089,6 +1225,13 @@ class Agente:
         if plano["estado"] not in ("interrompido", "falhou"):
             raise Erro(409, f"o plano está {plano['estado']}; não há o que retomar", "conflict")
         t = self.e.turno(plano["turno_id"])
+        if doc.get("liberar_limite") is True:
+            if ((t.get("trabalho") or {}).get("retomada") or {}).get("falha") != "orcamento" or t.get("preset"):
+                raise Erro(409, "não há limite de conversa a liberar neste plano", "conflict")
+            if doc.get("encerrar") or doc.get("pular") or doc.get("destino") or doc.get("autorizar_ia"):
+                raise Erro(400, "liberar limite não pode ser combinado com outra ação")
+            self.e.definir_pref("limites_liberados:" + conv["id"], True)
+            self.e.atualizar_conversa(conv["id"], {"teto_usd": None}, origem="opcoes", turno_id=t["id"])
         destino = doc.get("destino")
         if destino is not None and destino not in DESTINOS:
             raise Erro(400, f"destino inválido: {destino!r}")
@@ -1687,6 +1830,8 @@ class Agente:
         local = self.destino_efetivo(t, p["papel"], p["args"].get("_destino")) == "local"
         preset = "rapido" if local else None
         for k in range(TENTATIVAS_ESCRITA):
+            if self._margem_encerramento(conv["id"], t.get("preset")):
+                raise _erro(429, "budget da conversa próximo do limite; pausa segura", falha="orcamento")
             pedido = base if not problemas else (
                 f"{base}\n\nSua resposta anterior não pôde ser usada: {problemas[-1]}."
                 + (f" Ela começava assim: «{inicio}»." if inicio else "")
@@ -2013,7 +2158,15 @@ class Agente:
             st, corpo, _ = ah.esteira(h, "iniciar", {"repo": repo}, {})
         except ah.ErroPedido as e:
             raise Erro(e.codigo, e.msg, e.tipo)
-        return {"status": st, "saida": (corpo.get("saida") or "")[:4000] if isinstance(corpo, dict) else ""}
+        tarefa_ativa = None
+        if st == 200:
+            try:
+                _, estado, _ = ah.esteira(h, "status", {"repo": repo}, {})
+                tarefa_ativa = (estado.get("status") or {}).get("active")
+            except ah.ErroPedido:
+                pass
+        return {"status": st, "saida": (corpo.get("saida") or "")[:4000] if isinstance(corpo, dict) else "",
+                "tarefa_ativa": tarefa_ativa}
 
     def _passo_externo(self, conv, t, p):
         # Nenhum efeito externo é executado pelo Alfred: aprovado, vira instrução para o usuário executar.

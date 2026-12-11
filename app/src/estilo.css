@@ -247,6 +247,8 @@ details summary { cursor: pointer; color: var(--fraco); margin: 6px 0; }
 .gaveta-corpo { overflow-y: auto; padding: 6px 18px 24px; display: grid; gap: 4px; }
 .opcoes-secao { border-bottom: 1px solid var(--borda); padding: 12px 0; display: grid; gap: 8px; }
 .opcoes-secao h4 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--fraco); }
+.limites-orcamento { display: grid; gap: 4px; min-width: 0; }
+.limites-orcamento label, .limites-orcamento input { min-width: 0; }
 .opcoes-secao .tabela { font-size: 12px; }
 .segmentos { display: inline-flex; border: 1px solid var(--borda-forte); border-radius: 999px; overflow: hidden; width: fit-content; }
 .segmento { padding: 5px 14px; font-size: 13px; cursor: pointer; margin: 0; display: flex; align-items: center; }

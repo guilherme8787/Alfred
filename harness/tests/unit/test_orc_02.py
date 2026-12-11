@@ -72,6 +72,34 @@ class RetryPolicyTest(unittest.TestCase):
 
 
 class BudgetTest(unittest.TestCase):
+    def test_custo_observado_sem_debito_nao_bloqueia(self):
+        b = ExecutionBudget(total_budget_s=None, max_calls=None, max_cost_usd=0.01)
+        b.record_cost(0.02, debit=False)
+        self.assertTrue(b.try_start_call("local"))
+        snap = b.snapshot()
+        self.assertEqual((snap.cost_usd_known, snap.cost_usd_debited), (0.02, 0.0))
+        self.assertEqual(ExecutionBudget.from_snapshot(snap).snapshot(), snap)
+
+    def test_tempo_observado_sem_debito_nao_esgota(self):
+        b = ExecutionBudget(total_budget_s=1, max_calls=None)
+        b.charge_time(3, debit=False)
+        self.assertEqual(b.remaining_s(), 1)
+        self.assertEqual((b.snapshot().seconds_used, b.snapshot().seconds_debited), (3, 0))
+        b.charge_time(1)
+        self.assertFalse(b.try_start_call("local"))
+
+    def test_unlimited_budget_still_records_usage(self):
+        cfg = HarnessConfig(max_calls=None, total_budget_s=None)
+        b = ExecutionBudget.from_config(cfg)
+        for _ in range(8):
+            self.assertTrue(b.try_start_call("local"))
+        b.charge_time(900)
+        snap = b.snapshot()
+        self.assertEqual((snap.calls_used, snap.seconds_used), (8, 900))
+        self.assertIsNone(snap.max_calls)
+        self.assertIsNone(snap.total_budget_s)
+        self.assertTrue(b.try_start_call("local"))
+
     def test_shared_between_parent_and_child(self):
         ledger = InMemoryBudgetLedger()
         cfg = HarnessConfig(max_calls=2, total_budget_s=10, max_cost_usd=1.0)
