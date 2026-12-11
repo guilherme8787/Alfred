@@ -1,6 +1,6 @@
 # Erros e orçamento — relatório em andamento
 
-Este relatório ainda não é o fechamento da release. A consolidação das provas na árvore final, a migração dos limites legados ambíguos, a publicação e o auto-update permanecem pendentes.
+Este relatório ainda não é o fechamento da release. A consolidação das provas na árvore final, a publicação e o auto-update permanecem pendentes.
 
 ## Causa identificada
 
@@ -67,13 +67,13 @@ Chamadas: 4 / 5; tempo observado: 0.006 s; tempo debitado: 0.005696531989087816 
 ## Backlog explícito
 
 - Indicador de progresso e tempo decorrido durante geração local longa: fora desta rodada.
-- Campos de limite omitidos em configurações antigas agora assumem ausência de teto; uma dica dispensável informa a mudança. Limites gravados pelo novo controle em Opções registram origem explícita e valor. A origem de valores antigos já gravados não era registrada: o onboarding copiava a configuração completa e só sobrescrevia o campo quando preenchido; deixar o padrão `5` e escolher explicitamente `5` produziam o mesmo arquivo. Por isso valores ambíguos são preservados e essa parte da migração continua pendente.
+- A origem de valores antigos não era registrada: deixar o padrão `5` e escolher `5` produziam o mesmo arquivo. Por decisão expressa do operador, a migração libera uma vez valores sem origem comprovada e preserva os marcados explicitamente; configurações fornecidas por `--harness-config` não são alteradas. Uma intenção persistida permite retomar após interrupção e uma dica informa o que mudou.
 - A contabilidade diária separa tentativas observadas de chamadas debitadas para falhas identificadas antes da geração. Novos resultados registram custo por tentativa para separar resultados mistos; registros anteriores sem essa informação mantêm tratamento conservador.
 - Concluir as seis provas na árvore final, T10/T11, CI, release e auto-update.
 - Concluir os demais épicos do plano mestre.
 - TASK-03: a auditoria encontrou resultados e extras do harness nomeados por hash de `request_id`, sem índice reverso por conversa; chamadas diretas podem usar `conversation_id` com `request_id` arbitrário, que não fica ligado a um turno no SQLite. Sem esse vínculo, apagar por prefixo de turno não prova eliminação completa e pode deixar resíduos. A exclusão completa requer um índice de associação e tratamento dos dados antigos antes de ser declarada concluída.
 - TASK-05: o harness só decide recusa, política e validação depois de receber o artefato; publicar deltas antes dessa decisão poderia expor conteúdo de um resultado que o contrato não permite entregar. O redator também reconhece padrões que atravessam fragmentos, incluindo chaves privadas multilinha. É necessário um contrato de streaming que preserve essas garantias antes de emitir texto ao renderer.
 
-Uma dica adicional, dispensável, informa quando um arquivo de configuração antigo contém limites sem origem comprovada; os valores são preservados e o local de revisão é indicado. Dois testes cobrem a preservação e o caso com origem explícita. Isso não elimina a ambiguidade histórica nem completa a migração automática exigida pela TASK-00B.
+A escolha de liberar valores ambíguos resolve a migração operacional sem inventar uma origem histórica. Os testes específicos cobrem preservação explícita, execução única, concorrência cooperativa, interrupção antes e depois da gravação, arquivo externo e aviso em caso de falha; a validação integrada e a release ainda precisam ser concluídas. Alterações simultâneas feitas por versões antigas ou editores externos que ignorem a trava não são serializadas; a atualização deve ocorrer com as instâncias antigas encerradas.
 
 A exclusão também remove os registros de `ajustes` associados à conversa dentro da transação, com teste de isolamento entre conversas. As cópias de pontos de retorno e a associação dos arquivos legados do harness continuam pendentes; a exclusão completa ainda não foi declarada.

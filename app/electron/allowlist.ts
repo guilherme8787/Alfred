@@ -105,7 +105,7 @@ export const REGRAS: Regra[] = [
   r("POST", "/v1/conversas/inicial"),
   r("GET", `/v1/conversas/${CONVERSA}/(ajustes|dicas|pontos)`),
   r("POST", `/v1/conversas/${CONVERSA}/desfazer`),
-  r("POST", "/v1/dicas/(aviso_regime|orcamento_liberado|skills|sandbox|supervisora|rag|projeto)"),
+  r("POST", "/v1/dicas/(aviso_regime|orcamento_liberado|orcamento_origem_desconhecida|orcamento_migracao_falhou|skills|sandbox|supervisora|rag|projeto)"),
   r("GET", "/v1/preferencias"),
   r("GET", "/v1/modelos"),
   r("PUT", "/v1/preferencias"),

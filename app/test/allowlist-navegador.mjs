@@ -6,6 +6,8 @@ const resultado = await build({ entryPoints: ['electron/allowlist.ts'], bundle: 
 const modulo = { exports: {} };
 new Function('module', 'exports', resultado.outputFiles[0].text)(modulo, modulo.exports);
 const { permitido } = modulo.exports;
+assert.equal(permitido('POST', '/v1/dicas/orcamento_migracao_falhou'), '/v1/dicas/orcamento_migracao_falhou');
+assert.equal(permitido('POST', '/v1/dicas/orcamento_origem_desconhecida'), '/v1/dicas/orcamento_origem_desconhecida');
 const projeto = '/v1/projetos/p-123456789abc/navegador';
 const conversa = '/v1/conversas/c123/navegador/dominio';
 assert.equal(permitido('PUT', projeto), projeto);
@@ -20,4 +22,4 @@ for (const [metodo, rota] of [
   ['PUT', '/v1/projetos/p-123456789abc/navegador/extra'],
   ['POST', '/v1/conversas/c123/navegador/handoff'],
 ]) assert.equal(permitido(metodo, rota), null, `${metodo} ${rota}`);
-console.log('allowlist de domínios: 14 verificações aprovadas');
+console.log('allowlist de domínios: 16 verificações aprovadas');

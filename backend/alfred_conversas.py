@@ -5,6 +5,7 @@
 # do harness é derivado do turno: fechar e reabrir no meio não duplica (o turno "executando" é
 # retomado com o MESMO request_id e o MESMO snapshot; se o harness já tinha terminado, o replay
 # idempotente devolve o resultado sem chamar o modelo de novo).
+import json
 import os
 import re
 import sqlite3
@@ -1333,8 +1334,9 @@ def consulta_de(path):
 DICAS = {
     "aviso_regime": "O padrão agora é o modo Livre: o Alfred executa direto na pasta, sem pedir aprovação. Suas "
                     "conversas antigas continuam no modo Protegido. Troque quando quiser em Opções → Modo ou com /modo.",
-    "orcamento_liberado": "Os limites de conversa que não estavam definidos passaram a ser ilimitados. Se quiser, defina chamadas, tempo e gasto em Opções → Custo.",
-    "orcamento_origem_desconhecida": "Sua configuração anterior contém limites cuja origem não foi registrada. Eles foram preservados; confira chamadas, tempo e gasto em Opções → Custo e altere se quiser.",
+    "orcamento_liberado": "Limites antigos sem origem explícita foram liberados. Se quiser, defina chamadas, tempo e gasto em Opções → Custo.",
+    "orcamento_origem_desconhecida": "A origem de parte dos limites anteriores não foi registrada. Confira chamadas, tempo e gasto em Opções → Custo.",
+    "orcamento_migracao_falhou": "Não foi possível concluir a migração dos limites antigos. Confira chamadas, tempo e gasto em Opções → Custo e reinicie o Alfred.",
     "skills": "Esta pasta tem instruções ou skills (AGENTS.md, SKILL.md). Elas nascem desligadas: ligue as que quiser "
               "em Opções → Skills e agentes.",
     "sandbox": "Comandos estão rodando direto na sua pasta. Se preferir isolar (sem rede, sem tocar o sistema), "
@@ -1372,31 +1374,41 @@ def dicas(ponte, e, conv):
         except Exception:  # noqa: BLE001 — não impedir a conversa se a configuração estiver indisponível
             pass
 
-    # Arquivos antigos não distinguem padrão herdado de escolha explícita.
-    # Avisar preservando os valores; nunca inferir que a pessoa os escolheu ou não.
-    if e.pref("migracao:orcamento_origem_desconhecida") is None:
+    # A decisão do operador libera valores legados sem origem explícita.
+    # A migração do arquivo ocorre antes de carregar o harness; a dica é única.
+    if e.pref("migracao:orcamento_ambiguo_liberado_v1") is None:
         try:
             h = ponte.harness_http()
             if not getattr(h.cfg, "harness_config", ""):
-                doc = h.local.harness_doc()
-                origem = {}
-                try:
-                    with open(os.path.join(h.local.pasta, "origem-limites-harness.json"), encoding="utf-8") as f:
-                        origem = json.load(f)
-                except (OSError, ValueError):
-                    pass
-                if not isinstance(origem, dict):
-                    origem = {}
-                if isinstance(doc, dict) and any(
-                    k in doc and doc[k] is not None and (
-                        not isinstance(origem.get(k), dict) or origem[k].get("origem") != "explicito"
-                        or origem[k].get("valor") != doc[k])
-                    for k in ("max_calls", "total_budget_s", "max_cost_usd")
-                ):
-                    e.definir_pref("dica:orcamento_origem_desconhecida", "pendente")
-            e.definir_pref("migracao:orcamento_origem_desconhecida", True)
-        except Exception:  # noqa: BLE001 — nenhuma dica impede a conversa
+                with open(os.path.join(h.local.pasta, "migracao-limites-legados.json"), encoding="utf-8") as f:
+                    marcador = json.load(f)
+                if isinstance(marcador, dict) and marcador.get("versao") == 1 and marcador.get("estado") == "concluida":
+                    with e.lock:
+                        e.db.execute("BEGIN IMMEDIATE")
+                        try:
+                            existe = e.db.execute("SELECT 1 FROM preferencias WHERE chave=?",
+                                                  ("migracao:orcamento_ambiguo_liberado_v1",)).fetchone()
+                            if existe is None:
+                                valores = [("dica:orcamento_origem_desconhecida", "dispensada"),
+                                           ("migracao:orcamento_ambiguo_liberado_v1", True)]
+                                if marcador.get("alterados"):
+                                    valores.append(("dica:orcamento_liberado", "pendente"))
+                                for chave, valor in valores:
+                                    e.db.execute("INSERT OR REPLACE INTO preferencias VALUES (?,?,?)",
+                                                 (chave, json.dumps(valor), time.time()))
+                            e.db.execute("COMMIT")
+                        except Exception:
+                            e.db.execute("ROLLBACK")
+                            raise
+        except Exception:  # noqa: BLE001 — não impedir a conversa nem marcar uma migração incompleta
             pass
+
+    try:
+        if (getattr(ponte.harness_http(), "migracao_limites_erro", False) and
+                _estado_dica(e, "orcamento_migracao_falhou") not in ("dispensada", "aceita", "recusada")):
+            out.append({"id": "orcamento_migracao_falhou", "texto": DICAS["orcamento_migracao_falhou"], "aviso": True})
+    except Exception:  # noqa: BLE001 — aviso não impede conversa
+        pass
 
     turnos_ = conv.get("turnos") or []
     ultimo_ = next((t for t in reversed(turnos_) if t["tipo"] != "comando"), None)

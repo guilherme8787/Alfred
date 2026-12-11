@@ -45,7 +45,7 @@ MODELOS_OPERADOR = ("nomic-embed-text:latest", "ministral-3:latest", "deepseek-v
 class BasePS(BaseS):
     """Sobe o Alfred como o app: padrão de fábrica (sem harness.json) ou perfil migrado do operador."""
 
-    def sobe_app(self, harness_doc=None, modelos=MODELOS_OPERADOR, tamanhos=None, livre_mib=10000):
+    def sobe_app(self, harness_doc=None, modelos=MODELOS_OPERADOR, tamanhos=None, livre_mib=10000, limites_explicitos=False):
         import alfred
         from tests.fixtures.fake_cli import FakeCli
         from tests.fixtures.fake_ollama import FakeOllama
@@ -63,6 +63,10 @@ class BasePS(BaseS):
             (d / "config").mkdir()
             doc = json.loads(json.dumps(harness_doc).replace("OLLAMA", self.ollama.url))
             (d / "config" / "harness.json").write_text(json.dumps(doc))
+            if limites_explicitos:
+                origem = {k: {"origem": "explicito", "valor": doc[k]} for k in
+                          ("max_calls", "total_budget_s", "max_cost_usd") if k in doc}
+                (d / "config" / "origem-limites-harness.json").write_text(json.dumps(origem))
         cfg = alfred.flags(["--claude", str(self.claude.path), "--codex", str(self.codex.path), "--db", self.db,
                             "--harness-estado", str(d / "estado"), "--config-dir", str(d / "config"),
                             "--ollama", self.ollama.url])
@@ -413,7 +417,7 @@ class PS5ErroEmLinguagemDeGente(BasePS):
             self.assertEqual(causa_conversa(resultado), causa)
 
     def test_saldo_esgotado_e_reportado_antes_da_descoberta_local(self):
-        self.sobe_app(HARNESS_OPERADOR)
+        self.sobe_app(HARNESS_OPERADOR, limites_explicitos=True)
         _, c, _ = self.pedir("POST", "/v1/conversas", {"destino": "local"})
         h = self.ponte.harness_http()
         b = h.deps("local").budget_ledger.budget_for(c["id"], h.config)
@@ -439,7 +443,7 @@ class PS5ErroEmLinguagemDeGente(BasePS):
         self.assertEqual(self.externas(), 0)
 
     def test_limite_esgotado_e_a_mesma_causa_nos_quatro_destinos(self):
-        self.sobe_app(HARNESS_OPERADOR)
+        self.sobe_app(HARNESS_OPERADOR, limites_explicitos=True)
         h = self.ponte.harness_http()
         mensagens = []
         for destino in ("auto", "claude", "codex", "local"):

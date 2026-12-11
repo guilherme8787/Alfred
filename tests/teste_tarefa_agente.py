@@ -70,7 +70,7 @@ class BaseTA(BasePS):
     """O Alfred como o app (perfil do operador), conversa no modo Livre na pasta pessoal falsa."""
 
     def preparar(self, destino="local", harness=HARNESS_TA):
-        self.sobe_app(harness)
+        self.sobe_app(harness, limites_explicitos=True)
         self.home = self.dados / "home"
         (self.home / ".config" / "opencode" / "skills" / "transcrever-audios").mkdir(parents=True)
         (self.home / ".config" / "opencode" / "skills" / "transcrever-audios" / "SKILL.md").write_text(EXEMPLO)

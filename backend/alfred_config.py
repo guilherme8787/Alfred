@@ -315,6 +315,82 @@ class ConfigLocal:
     def harness_doc(self):
         return _ler(self.arq_harness, None)
 
+    def migrar_limites_legados(self, validar_harness):
+        """Libera uma vez limites antigos sem origem explícita comprovada.
+
+        A intenção é gravada antes da alteração para permitir retomada após
+        interrupção. Um valor explícito ou alterado desde a intenção é preservado.
+        """
+        caminho = os.path.join(self.pasta, "migracao-limites-legados.json")
+        origem_arq = os.path.join(self.pasta, "origem-limites-harness.json")
+        campos = ("max_calls", "total_budget_s", "max_cost_usd")
+        with self.trava_modo:
+            if any(os.path.islink(arq) for arq in (caminho, self.arq_harness, origem_arq)):
+                raise ErroConfig("migração de limites não aceita link simbólico")
+            marcador = _ler(caminho, None)
+            if marcador is None and os.path.lexists(caminho):
+                raise ErroConfig("marcador de migração de limites inválido")
+            if marcador is not None:
+                if (not isinstance(marcador, dict) or marcador.get("versao") != 1
+                        or marcador.get("estado") not in ("pendente", "concluida")
+                        or not isinstance(marcador.get("valores"), dict)
+                        or set(marcador["valores"]) - set(campos)):
+                    raise ErroConfig("marcador de migração de limites inválido")
+                esperadas = {"versao", "estado", "valores"} | ({"alterados"} if marcador["estado"] == "concluida" else set())
+                if set(marcador) != esperadas:
+                    raise ErroConfig("marcador de migração de limites inválido")
+                valores_marcados = marcador["valores"]
+                if any(isinstance(v, bool) or not isinstance(v, (int, float)) or
+                       (isinstance(v, float) and not math.isfinite(v)) or v < 0 or
+                       (k == "max_calls" and (not isinstance(v, int) or v < 1)) or
+                       (k == "total_budget_s" and v <= 0) for k, v in valores_marcados.items()):
+                    raise ErroConfig("marcador de migração de limites inválido")
+                if marcador["estado"] == "concluida":
+                    alterados = marcador.get("alterados")
+                    if (not isinstance(alterados, list) or any(not isinstance(k, str) for k in alterados)
+                            or len(set(alterados)) != len(alterados) or set(alterados) - set(valores_marcados)):
+                        raise ErroConfig("marcador de migração de limites inválido")
+                    return marcador
+            doc = self.harness_doc()
+            if doc is None and os.path.lexists(self.arq_harness):
+                raise ErroConfig("configuração legada de limites inválida")
+            if doc is None and marcador is None:
+                marcador = {"versao": 1, "estado": "concluida", "valores": {}, "alterados": []}
+                gravar_atomico(caminho, marcador)
+                return marcador
+            if not isinstance(doc, dict):
+                raise ErroConfig("configuração legada de limites indisponível")
+            # Não transformar uma configuração inválida em válida por acidente.
+            validar_harness(doc)
+            try:
+                origem = _ler(origem_arq, {})
+            except ErroConfig:
+                origem = {}
+            if not isinstance(origem, dict):
+                origem = {}
+            def explicito(campo, valor):
+                item = origem.get(campo)
+                return isinstance(item, dict) and item.get("origem") == "explicito" and item.get("valor") == valor
+            if marcador is None:
+                valores = {k: doc[k] for k in campos if k in doc and doc[k] is not None and not explicito(k, doc[k])}
+                marcador = {"versao": 1, "estado": "pendente", "valores": valores}
+                gravar_atomico(caminho, marcador)
+            novo = dict(doc)
+            alterados = []
+            for campo, anterior in marcador["valores"].items():
+                atual = doc.get(campo)
+                if atual is None:
+                    alterados.append(campo)  # uma execução anterior pode ter gravado antes da interrupção
+                elif atual == anterior and not explicito(campo, atual):
+                    novo[campo] = None
+                    alterados.append(campo)
+            if novo != doc:
+                validar_harness(novo)
+                gravar_atomico(self.arq_harness, novo)
+            marcador = {**marcador, "estado": "concluida", "alterados": sorted(alterados)}
+            gravar_atomico(caminho, marcador)
+            return marcador
+
     def salvar(self, doc, validar_harness):
         """Tudo ou nada; serializa mudanças de modo com buscas web."""
         with self.trava_modo:

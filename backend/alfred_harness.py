@@ -401,6 +401,13 @@ class HarnessHTTP:
         pasta_cfg = getattr(cfg, "config_dir", "") or os.path.join(
             os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "alfred")
         self.local = ConfigLocal(pasta_cfg, self.estado)
+        self.migracao_limites_erro = False
+        if not getattr(cfg, "harness_config", ""):
+            try:
+                self.local.migrar_limites_legados(HarnessConfig.from_dict)
+            except (ErroConfig, HarnessError, OSError, ValueError, TypeError):
+                self.migracao_limites_erro = True
+                self.log("migração dos limites antigos não pôde ser concluída; confira a configuração")
         self.app = self.local.app()
         self.presets = self.local.presets()
         self.config = carregar_config(cfg, self.local.harness_doc(), self.modo, self.app)
@@ -861,7 +868,7 @@ class HarnessHTTP:
         """G08: grava tudo ou nada. Modo e harness exigem reiniciar o sidecar."""
         limites_escolhidos = None
         try:
-            with self._config_lock:
+            with self._config_lock, self.local.trava_modo:
                 if isinstance(doc, dict) and "limites_harness" in doc:
                     limites = doc["limites_harness"]
                     campos = {"max_calls", "total_budget_s", "max_cost_usd"}
