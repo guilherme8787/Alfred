@@ -3,6 +3,19 @@ from teste_conversas import BaseConversas
 
 
 class MemoriaAutomatica(BaseConversas):
+    def test_modelo_nao_pode_associar_conflito_de_outro_projeto(self):
+        self.sobe()
+        _, p1, _ = self.pedir('POST', '/v1/projetos', {'nome': 'Um'})
+        _, p2, _ = self.pedir('POST', '/v1/projetos', {'nome': 'Dois'})
+        _, c1, _ = self.pedir('POST', '/v1/conversas', {'projeto_id': p1['id']})
+        _, m2, _ = self.pedir('POST', '/v1/memoria', {'projeto_id': p2['id'], 'texto': 'privado de outro projeto'})
+        self.ollama.memory_queue.append({'itens': [{'tipo': 'fato', 'texto': 'proposta indevida', 'conflito_com': m2['id']}]})
+        self.claude.queue({'kind': 'ok', 'text': 'Resposta.'})
+        self.turno(c1['id'], 'Pergunta sobre este projeto?', 'auto-isolamento')
+        self.ponte.fundo.aguardar(5)
+        self.assertEqual(self.pedir('GET', '/v1/memoria?projeto=' + p1['id'])[1]['data'], [])
+        self.assertNotIn('privado de outro projeto', str(self.ollama.memory_requests))
+
     def test_sem_modelo_local_degrada_sem_envio_extra(self):
         self.sobe()
         self.ollama.models = ['remoto:cloud']

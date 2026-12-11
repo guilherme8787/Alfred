@@ -1617,14 +1617,14 @@ class Estudio:
                                    (escopo, item["tipo"], texto)).fetchone():
                     continue
                 outro = item.get("conflito_com")
-                if isinstance(outro, bool) or not isinstance(outro, int):
-                    outro = None
+                if outro is not None and (isinstance(outro, bool) or not isinstance(outro, int)):
+                    continue
                 if outro is not None:
                     referencia = self.db.execute("SELECT id FROM memoria WHERE id=? AND escopo=? AND estado='ativo'"
                                                  " AND (conversa_id IS NULL OR conversa_id=?)",
                                                  (outro, escopo, c["id"])).fetchone()
                     if referencia is None:
-                        outro = None
+                        continue  # não reinterpreta uma referência inválida como fato sem conflito
                 fonte = {"turno_id": tid, "turno": t["n"], "conversa_id": c["id"], "extracao_local": True}
                 if red:
                     fonte["redacoes"] = red
