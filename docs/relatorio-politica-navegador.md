@@ -15,3 +15,5 @@ A documentação oficial do CDP informa que [`Fetch.enable`](https://chromedevto
 O canal de eventos CDP preparado separa respostas por identificador e sessão, mantém fila limitada e fecha diante de transbordamento ou inconsistência. Em um smoke local com Chrome já instalado sob `bwrap --unshare-net`, `Fetch.enable` interceptou um sub-recurso de uma página `data:` e `Fetch.failRequest` o bloqueou. A suíte offline passou 17 testes. Isso é uma prova localizada: ainda faltam interceptação recursiva de alvos/worker, redirects e imposição de DNS e rede na conexão real; o canal não está exposto ao agente nem autoriza navegação.
 
 A integração futura deve encerrar o processo do navegador quando o canal de eventos falhar; fechar só o WebSocket não comprova que o Chromium permanecerá sem tráfego após perder o controlador. A barreira externa de rede deve continuar ativa durante toda a vida do processo.
+
+O canal também responde a ping isolado sem encerrar indevidamente uma conexão ociosa; o teste reproduz o controle, espera além do prazo de quadro e confirma que um comando posterior ainda recebe resposta. A suíte offline desta árvore passou 18 testes.

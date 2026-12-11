@@ -225,7 +225,7 @@ class _WebSocketLoopback:
     def enviar(self, texto):
         self._enviar_quadro(1, texto.encode('utf-8'))
 
-    def receber(self):
+    def receber(self, controle=False):
         partes, iniciado = bytearray(), False
         while True:
             a, b = self._ler(2)
@@ -249,6 +249,8 @@ class _WebSocketLoopback:
                     self._enviar_quadro(10, dados)
                 elif opcode != 10:
                     raise ErroNavegador('controle WebSocket desconhecido')
+                if controle and not iniciado:
+                    return None
                 continue
             if opcode == 1 and not iniciado:
                 iniciado = True
@@ -318,7 +320,10 @@ class CanalCDP:
                 if not pronto:
                     continue
                 self.ws.deadline = time.monotonic() + self.timeout
-                msg = json.loads(self.ws.receber())
+                quadro = self.ws.receber(controle=True)
+                if quadro is None:
+                    continue
+                msg = json.loads(quadro)
                 if not isinstance(msg, dict):
                     raise ErroNavegador('mensagem CDP inválida')
                 ident = msg.get('id')

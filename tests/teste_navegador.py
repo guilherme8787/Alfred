@@ -110,6 +110,47 @@ class NavegadorOffline(unittest.TestCase):
         self.assertIsNone(fake.erro)
         self.assertEqual(fake.pedido['sessionId'], 'sessao-1')
 
+    def test_ping_isolado_nao_expira_canal_ocioso(self):
+        servidor = socket.socket()
+        servidor.bind(('127.0.0.1', 0))
+        servidor.listen(1)
+        porta = servidor.getsockname()[1]
+        erros = []
+        def atender():
+            try:
+                c, _ = servidor.accept()
+                with c:
+                    cab = b''
+                    while not cab.endswith(b'\r\n\r\n'):
+                        cab += ler_exato(c, 1)
+                    chave = next(x.split(':', 1)[1].strip() for x in cab.decode().split('\r\n')
+                                 if x.lower().startswith('sec-websocket-key:'))
+                    aceite = base64.b64encode(hashlib.sha1((chave + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+                    c.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                               f'Sec-WebSocket-Accept: {aceite}\r\n\r\n').encode())
+                    c.sendall(quadro(9, b'x'))
+                    op, dados = ler_cliente(c)
+                    if (op, dados) != (10, b'x'):
+                        raise AssertionError('pong incorreto')
+                    _, dados = ler_cliente(c)
+                    pedido = json.loads(dados)
+                    c.sendall(quadro(1, json.dumps({'id': pedido['id'], 'result': {'ok': True}}).encode()))
+                    c.recv(1)
+            except Exception as exc:
+                erros.append(exc)
+            finally:
+                servidor.close()
+        th = threading.Thread(target=atender, daemon=True)
+        th.start()
+        c = nav.CanalCDP(f'ws://127.0.0.1:{porta}/devtools/page/teste', timeout=.5)
+        try:
+            time.sleep(.7)
+            self.assertEqual(c.chamar('Page.enable'), {'ok': True})
+        finally:
+            c.fechar()
+        th.join(2)
+        self.assertEqual(erros, [])
+
     def test_canal_recusa_resposta_de_outra_sessao(self):
         fake = ServidorFake(aguardar_fecho=True, sessao_incorreta=True)
         c = nav.CanalCDP(f'ws://127.0.0.1:{fake.porta}/devtools/page/teste')
@@ -129,7 +170,7 @@ class NavegadorOffline(unittest.TestCase):
                 self.sock, self.outro = socket.socketpair()
                 self.timeout, self.deadline = timeout, 0
                 self.enviados = queue.Queue()
-            def receber(self):
+            def receber(self, controle=False):
                 tamanho = int.from_bytes(ler_exato(self.sock, 2), 'big')
                 return ler_exato(self.sock, tamanho).decode()
             def enviar(self, texto):
@@ -162,7 +203,7 @@ class NavegadorOffline(unittest.TestCase):
                 self.sock, self.outro = socket.socketpair()
                 self.timeout = timeout
                 self.deadline = 0
-            def receber(self):
+            def receber(self, controle=False):
                 tamanho = int.from_bytes(ler_exato(self.sock, 2), 'big')
                 return ler_exato(self.sock, tamanho).decode()
             def enviar(self, texto):
