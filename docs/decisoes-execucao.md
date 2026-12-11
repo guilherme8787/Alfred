@@ -361,3 +361,4 @@ Baseline antes de mover: ponte 142 OK (1 falha intermitente em 3 rodadas, ver la
 | 248 | 18 | Eventos válidos de handoff geram uma notificação por transição e indicador de bandeja, sem URL ou conteúdo | chamar atenção da pessoa sem duplicar avisos ou expor dados da página |
 | 249 | 18 | A saída explícita pede confirmação quando há handoff aguardando, além dos trabalhos em andamento | alertar que sair fecha os navegadores e interrompe o serviço |
 | 250 | 18 | O consentimento aberto é consultado periodicamente e após cada gravação, cancelando leituras anteriores | refletir alterações externas sem permitir que resposta antiga sobrescreva o estado atual |
+| 251 | 18 | Login e CAPTCHA com causa estruturada não abrem detalhes automaticamente; falhas independentes continuam destacadas | tratar handoff como ação pessoal sem esconder erros reais |
