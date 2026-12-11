@@ -379,7 +379,16 @@ class Agente:
             total += tam
         return out
 
+    def _autorizar_execucao_local_sem_web(self, conv):
+        # Leitura e marcação compartilham a trava com o broker. Após o retorno,
+        # a marca local também impede que uma nova busca web comece.
+        with self.e.trava_taint_navegador:
+            if self.e.taint_navegador(conv['id'])['web']:
+                raise Erro(403, 'execução bloqueada após conteúdo web externo', 'policy_blocked')
+            self.e.marcar_taint_navegador(conv['id'], 'local')
+
     def rodar_sandbox(self, conv, argv, prazo_s=None):
+        self._autorizar_execucao_local_sem_web(conv)
         h = self.ponte.harness_http()
         sandbox, problema = h._sandbox()
         if problema is not None:
@@ -2001,6 +2010,7 @@ class Agente:
 
     def rodar_host(self, conv, argv, prazo_s=PRAZO_COMANDO_S):
         """Comando no computador da pessoa, na pasta da conversa (Livre/Equilibrado sem sandbox)."""
+        self._autorizar_execucao_local_sem_web(conv)
         raiz = self.pasta(conv)
         # Nada do Alfred vaza para o comando: token, chaves de API do cofre (ALFRED_*_KEY), segredo do bridge
         # (HARNESS_*) e configuração interna. O ambiente da própria pessoa continua (é o computador dela).

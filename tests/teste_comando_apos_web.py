@@ -1,0 +1,19 @@
+from unittest.mock import patch
+from teste_conversas import BaseConversas
+import alfred_projetos as ap
+
+
+class ComandoAposWeb(BaseConversas):
+    def test_web_bloqueia_execucao_host_e_sandbox_antes_de_iniciar(self):
+        self.sobe()
+        _, c, _ = self.pedir('POST', '/v1/conversas', {})
+        e, agente = self.ponte.estudio, self.ponte.executor.agente
+        identidade = e.identidade_navegador(c['id'])
+        e.marcar_taint_navegador(c['id'], 'web', identidade)
+        with patch('alfred_agente.subprocess.run') as processo, patch.object(self.ponte, 'harness_http') as harness:
+            for executar in (agente.rodar_host, agente.rodar_sandbox):
+                with self.assertRaises(ap.Erro) as erro:
+                    executar(c, ['echo', 'teste'])
+                self.assertEqual(erro.exception.codigo, 403)
+            processo.assert_not_called()
+            harness.assert_not_called()
