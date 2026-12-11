@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 import threading
 import unittest
 from unittest.mock import patch
@@ -96,6 +98,47 @@ class GestaoPerfis(BaseConversas):
         self.assertEqual(apagados, [True])
         self.assertTrue(criados[0].fechou)
         self.assertFalse(os.path.exists(criados[0].processo.perfil))
+
+    def test_instancia_externa_nao_exclui_perfil_em_uso(self):
+        cid = self.conversa()
+        controle = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        codigo = """import sys, alfred, alfred_projetos, alfred_navegador
+m = alfred.Memoria(sys.argv[1])
+e = alfred_projetos.Estudio(m)
+g = alfred_navegador.GerenciadorPerfisNavegador(e, alfred_navegador.PerfisNavegador(sys.argv[2]))
+try:
+    e.apagar_conversa(sys.argv[3])
+except alfred_projetos.Erro as erro:
+    print(erro.codigo)
+else:
+    raise SystemExit('exclusão incorreta')
+finally:
+    m.fechar()
+"""
+        resultado = subprocess.run([sys.executable, '-c', codigo, self.db, str(self.dados), cid],
+                                   capture_output=True, text=True, timeout=6,
+                                   env={**os.environ, 'PYTHONPATH': os.path.abspath('backend')})
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        self.assertEqual(resultado.stdout.strip(), '409')
+        self.assertFalse(controle.fechou)
+        self.assertTrue(os.path.isdir(controle.processo.perfil))
+        trava = os.path.join(self.dados, 'navegador', '.travas',
+                             self.perfis._nome(cid, self.e.identidade_navegador(cid)) + '.lock')
+        self.assertTrue(os.path.isfile(trava))
+        self.assertTrue(self.e.apagar_conversa(cid))
+        self.assertTrue(controle.fechou)
+        self.assertFalse(os.path.exists(trava))
+
+    def test_fechar_preserva_perfil_e_libera_reserva(self):
+        cid = self.conversa()
+        controle = self.g._criar_sessao_experimental(cid, 'chrome', None)
+        identidade = self.e.identidade_navegador(cid)
+        self.assertTrue(self.g._fechar_sessao_experimental(cid))
+        self.assertTrue(controle.fechou)
+        self.assertTrue(os.path.isdir(controle.processo.perfil))
+        fd = self.perfis.travar(cid, identidade)
+        os.close(fd)
+        self.assertTrue(self.e.apagar_conversa(cid))
 
     def test_exclusao_de_projeto_remove_perfis_das_conversas(self):
         _, projeto, _ = self.pedir('POST', '/v1/projetos', {'nome': 'Projeto'})

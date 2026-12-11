@@ -402,6 +402,7 @@ class Estudio:
         self.perfil_global = None
         self.ao_concluir_turno = None
         self.ao_apagar_conversa = None
+        self.ao_finalizar_apagar_conversa = None
         self._exclusao_lock = threading.RLock()
         self.trava_taint_navegador = trava_do_banco(memoria.caminho)
         self.ao_ajuste = None  # ligado ao barramento pelo montador (evento "ajuste" só com ids)
@@ -1143,7 +1144,7 @@ class Estudio:
 
     def identidade_navegador(self, cid):
         """Identifica esta existência da conversa, mesmo se o id for reutilizado."""
-        with self.lock:
+        with self.trava_taint_navegador, self.lock:
             self._conversa(cid)
             chave = 'identidade_navegador:' + cid
             linha = self.db.execute('SELECT valor FROM preferencias WHERE chave=?', (chave,)).fetchone()
@@ -1395,17 +1396,23 @@ class Estudio:
 
     def apagar_conversa(self, cid):
         """Encerra recursos externos antes de apagar os dados da conversa."""
-        with self._exclusao_lock:
+        with self._exclusao_lock, self.trava_taint_navegador:
             with self.lock:
                 existe = self.db.execute("SELECT 1 FROM conversas WHERE id=?", (cid,)).fetchone()
             if existe is None:
                 return False
-            if self.ao_apagar_conversa is not None:
-                try:
-                    self.ao_apagar_conversa(cid)
-                except Exception:
-                    raise Erro(409, "não foi possível encerrar o navegador e apagar o perfil", "conflict") from None
-            return self._apagar_conversa(cid)
+            apagada = False
+            try:
+                if self.ao_apagar_conversa is not None:
+                    try:
+                        self.ao_apagar_conversa(cid)
+                    except Exception:
+                        raise Erro(409, "não foi possível encerrar o navegador e apagar o perfil", "conflict") from None
+                apagada = self._apagar_conversa(cid)
+                return apagada
+            finally:
+                if self.ao_finalizar_apagar_conversa is not None:
+                    self.ao_finalizar_apagar_conversa(cid, apagada)
 
     def _apagar_conversa(self, cid):
         """Apaga turnos, snapshots, memória, artefatos e busca em transação."""

@@ -61,3 +61,5 @@ Uma trava cooperativa adicional, em arquivo privado vazio ao lado do banco, foi 
 A exclusão de perfil ainda não coordena sessões mantidas por outra instância do serviço; é necessário garantir exclusividade ou encerrar a sessão proprietária antes de ativar o gerenciador no aplicativo.
 
 Passos de escrita, esteira e ação externa também são interrompidos antes de suas ferramentas quando já há conteúdo web na conversa. A proteção continua conservadora, sem mecanismo de aprovação, e não substitui uma auditoria de todas as rotas e subprocessos auxiliares.
+
+A gestão experimental agora reserva cada perfil entre instâncias e recusa exclusão se outra instância estiver usando o perfil. Um teste com Chrome real confirmou recusa durante a sessão e exclusão após seu fechamento. A reserva cooperativa ainda não comprova que todos os subprocessos terminaram se o processo proprietário morrer abruptamente; além disso, falha da transação SQLite após remover o perfil pode deixar a conversa sem seu perfil. Esses casos precisam de recuperação antes de ativar o gerenciador no produto.

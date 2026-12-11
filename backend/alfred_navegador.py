@@ -5,6 +5,7 @@ completa de segurança e não é autorizado por sua existência.
 """
 import base64
 import ctypes
+import fcntl
 import contextlib
 import hashlib
 import json
@@ -1510,6 +1511,70 @@ class PerfisNavegador:
         finally:
             os.close(base_fd)
 
+    def travar(self, cid, identidade):
+        """Reserva cooperativa do perfil; outra instância recebe conflito."""
+        import stat
+        nome = self._nome(cid, identidade) + '.lock'
+        base = self._abrir_base(True)
+        pasta = fd = None
+        try:
+            try:
+                os.mkdir('.travas', 0o700, dir_fd=base)
+            except FileExistsError:
+                pass
+            pasta = os.open('.travas', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+            st = os.fstat(pasta)
+            esperado = os.path.join(self.config_dir, 'navegador', '.travas')
+            if (st.st_uid != os.getuid() or st.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+                    or os.path.realpath('/proc/self/fd/' + str(pasta)) != esperado):
+                raise ErroNavegador('diretório de travas inseguro')
+            fd = os.open(nome, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=pasta)
+            st = os.fstat(fd)
+            atual = os.stat(nome, dir_fd=pasta, follow_symlinks=False)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1
+                    or st.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+                    or (st.st_dev, st.st_ino) != (atual.st_dev, atual.st_ino)):
+                raise ErroNavegador('trava de perfil insegura')
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ErroNavegador('perfil em uso por outra instância') from None
+            resultado, fd = fd, None
+            return resultado
+        except ErroNavegador:
+            raise
+        except OSError:
+            raise ErroNavegador('não foi possível reservar perfil seguro') from None
+        finally:
+            if fd is not None:
+                os.close(fd)
+            if pasta is not None:
+                os.close(pasta)
+            os.close(base)
+
+    def remover_trava(self, cid, identidade, fd):
+        """Retira a trava vazia ainda bloqueada após excluir a conversa."""
+        nome = self._nome(cid, identidade) + '.lock'
+        base = self._abrir_base(False)
+        if base is None:
+            return
+        pasta = None
+        try:
+            pasta = os.open('.travas', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+            atual = os.stat(nome, dir_fd=pasta, follow_symlinks=False)
+            retido = os.fstat(fd)
+            if (atual.st_dev, atual.st_ino) != (retido.st_dev, retido.st_ino):
+                raise ErroNavegador('trava mudou durante exclusão')
+            os.unlink(nome, dir_fd=pasta)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise ErroNavegador('não foi possível remover trava de perfil') from None
+        finally:
+            if pasta is not None:
+                os.close(pasta)
+            os.close(base)
+
     def excluir(self, cid, identidade):
         """Remove somente o perfil identificado; não segue links simbólicos."""
         import stat
@@ -1538,45 +1603,73 @@ class PerfisNavegador:
 
 
 class GerenciadorPerfisNavegador:
-    """Gestão interna experimental; não expõe navegador ao agente nem à interface."""
+    """Gestão interna experimental; sem rotas para agente ou interface."""
     def __init__(self, estudio, perfis):
-        if not isinstance(perfis, PerfisNavegador) or estudio.ao_apagar_conversa is not None:
+        if (not isinstance(perfis, PerfisNavegador) or estudio.ao_apagar_conversa is not None
+                or estudio.ao_finalizar_apagar_conversa is not None):
             raise ErroNavegador('gestão de perfis indisponível')
         self.estudio, self.perfis = estudio, perfis
         self._lock = threading.RLock()
-        self._sessoes, self._excluindo = {}, set()
+        self._sessoes, self._travas, self._excluindo = {}, {}, set()
         estudio.ao_apagar_conversa = self._preparar_exclusao
+        estudio.ao_finalizar_apagar_conversa = self._finalizar_exclusao
+
+    def _soltar(self, chave):
+        fd = self._travas.pop(chave, None)
+        if fd is not None:
+            os.close(fd)  # fecha e libera o flock
 
     def _criar_sessao_experimental(self, cid, executavel, politica):
-        # A criação e o registro são atômicos em relação à exclusão.
-        with self._lock:
+        with self.estudio.trava_taint_navegador, self._lock:
             identidade = self.estudio.identidade_navegador(cid)
             chave = (cid, identidade)
-            if chave in self._excluindo or chave in self._sessoes:
+            if chave in self._excluindo or chave in self._sessoes or chave in self._travas:
                 raise ErroNavegador('sessão indisponível ou em exclusão')
-            caminho = self.perfis.criar(cid, identidade)
-            processo = ProcessoNavegadorIsolado(executavel, caminho)
-            controle = NavegadorLeituraExperimental(
-                processo, politica,
-                lambda: self.estudio.marcar_taint_navegador(cid, 'web', identidade),
-                lambda: self.estudio.taint_navegador(cid, identidade), self.estudio.trava_taint_navegador)
-            # Registrar antes de iniciar permite recuperar falhas de encerramento.
-            self._sessoes[chave] = controle
+            self._travas[chave] = self.perfis.travar(cid, identidade)
             try:
-                controle.iniciar()
-            except Exception:
-                self._excluindo.add(chave)
+                if self.estudio.identidade_navegador_existente(cid) != identidade:
+                    raise ErroNavegador('conversa alterada durante a reserva')
+                caminho = self.perfis.criar(cid, identidade)
+                processo = ProcessoNavegadorIsolado(executavel, caminho)
+                controle = NavegadorLeituraExperimental(
+                    processo, politica,
+                    lambda: self.estudio.marcar_taint_navegador(cid, 'web', identidade),
+                    lambda: self.estudio.taint_navegador(cid, identidade), self.estudio.trava_taint_navegador)
+                self._sessoes[chave] = controle
                 try:
-                    controle.fechar()
-                    if processo.processo is not None:
-                        raise ErroNavegador('processo ainda ativo')
-                    self.perfis.excluir(cid, identidade)
-                    del self._sessoes[chave]
-                    self._excluindo.discard(chave)
+                    controle.iniciar()
                 except Exception:
-                    pass  # conservar sessão e perfil para tentativa posterior
+                    self._excluindo.add(chave)
+                    try:
+                        controle.fechar()
+                        if processo.processo is not None:
+                            raise ErroNavegador('processo ainda ativo')
+                        self.perfis.excluir(cid, identidade)
+                        del self._sessoes[chave]
+                        self._excluindo.discard(chave)
+                    except Exception:
+                        pass  # sessão e trava permanecem para tentativa posterior
+                    raise
+                return controle
+            except Exception:
+                if chave not in self._sessoes:
+                    self._soltar(chave)
                 raise
-            return controle
+
+    def _fechar_sessao_experimental(self, cid):
+        """Encerra a sessão sem apagar seu perfil e libera a reserva."""
+        with self.estudio.trava_taint_navegador, self._lock:
+            identidade = self.estudio.identidade_navegador_existente(cid)
+            chave = (cid, identidade)
+            controle = self._sessoes.get(chave)
+            if controle is None:
+                return False
+            controle.fechar()
+            if controle.processo.processo is not None:
+                raise ErroNavegador('processo ainda ativo')
+            del self._sessoes[chave]
+            self._soltar(chave)
+            return True
 
     def _preparar_exclusao(self, cid):
         with self._lock:
@@ -1584,6 +1677,11 @@ class GerenciadorPerfisNavegador:
             if identidade is None:
                 return
             chave = (cid, identidade)
+            if chave not in self._travas:
+                self._travas[chave] = self.perfis.travar(cid, identidade)
+                if self.estudio.identidade_navegador_existente(cid) != identidade:
+                    self._soltar(chave)
+                    raise ErroNavegador('conversa alterada durante a reserva')
             self._excluindo.add(chave)
             controle = self._sessoes.get(chave)
             if controle is not None:
@@ -1592,3 +1690,19 @@ class GerenciadorPerfisNavegador:
                     raise ErroNavegador('processo ainda ativo')
                 del self._sessoes[chave]
             self.perfis.excluir(cid, identidade)
+
+    def _finalizar_exclusao(self, cid, apagada):
+        # Mantém a reserva se o processo não foi comprovadamente encerrado.
+        with self._lock:
+            for chave in tuple(self._travas):
+                if chave[0] == cid and chave not in self._sessoes:
+                    try:
+                        if apagada:
+                            self.perfis.remover_trava(*chave, self._travas[chave])
+                    except ErroNavegador:
+                        pass  # se falhar, resta somente a trava vazia
+                    finally:
+                        try:
+                            self._soltar(chave)
+                        except OSError:
+                            pass
