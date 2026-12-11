@@ -835,6 +835,9 @@ class Agente:
     def _rodar_passo_com_teto(self, conv, t, p, reg, dono, pid):
         """(encerrar_agora, valor): roda um passo; falha vira interrupção retomável, nunca abandona o plano."""
         try:
+            if p["tipo"] in ("escrever", "esteira", "externo"):
+                # Escrita e esteiras também podem acionar ferramentas ou código.
+                self._autorizar_execucao_local_sem_web(conv)
             if p["tipo"] == "escrever":
                 direto = reg != "protegido"
                 alvo_res = ("pasta", self.pasta(conv)) if direto else ("worktree", conv["id"])
