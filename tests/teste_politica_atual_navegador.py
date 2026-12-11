@@ -90,6 +90,19 @@ class PoliticaAtual(BaseConversas):
                 controle.navegar('https://exemplo.test/novamente')
             self.assertEqual(obter.call_count, 1)
 
+    def test_controlador_exige_trava_e_validador_de_privacidade(self):
+        politica = nav.PoliticaNavegador(permitir_web_externa=True, dominios=['exemplo.test'])
+        processo = ProcessoFake()
+        with self.assertRaises(nav.ErroNavegador):
+            nav.NavegadorLeituraExperimental(processo, politica, lambda: True,
+                                             lambda: {'local': False, 'web': False}, None,
+                                             validar_estado=lambda: True)
+        with self.assertRaises(nav.ErroNavegador):
+            nav.NavegadorLeituraExperimental(processo, politica, lambda: True,
+                                             lambda: {'local': False, 'web': False}, threading.RLock(),
+                                             validar_estado=None)
+        self.assertFalse(processo.fechado.is_set())
+
     def test_privado_offline_local_e_sem_consentimento_nao_iniciam(self):
         self.sobe(); self.pedir('POST', '/v1/conversas', {})
         e = self.ponte.estudio

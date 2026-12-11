@@ -6,7 +6,6 @@ completa de segurança e não é autorizado por sua existência.
 import base64
 import ctypes
 import fcntl
-import contextlib
 import hashlib
 import json
 import os
@@ -1322,14 +1321,16 @@ class NavegadorLeituraExperimental:
     """
     MAX_REQUISICOES = 64
 
-    def __init__(self, processo, politica, registrar_taint, consultar_taint, trava_taint=None, *, validar_estado):
+    def __init__(self, processo, politica, registrar_taint, consultar_taint, trava_taint, *, validar_estado):
         if not isinstance(processo, ProcessoNavegadorIsolado) or not isinstance(politica, PoliticaNavegador):
             raise ErroNavegador('processo isolado e política são obrigatórios')
         if not callable(registrar_taint) or not callable(consultar_taint) or not callable(validar_estado):
             raise ErroNavegador('registro, consulta de taint e validação de estado são obrigatórios')
         self.processo, self.politica = processo, politica
         self.registrar_taint, self.consultar_taint, self.validar_estado = registrar_taint, consultar_taint, validar_estado
-        self.trava_taint = trava_taint if trava_taint is not None else contextlib.nullcontext()
+        if not hasattr(trava_taint, '__enter__') or not hasattr(trava_taint, '__exit__'):
+            raise ErroNavegador('trava de privacidade é obrigatória')
+        self.trava_taint = trava_taint
         self.canal, self.sessao, self._thread = None, None, None
         self._parar = threading.Event()
         self._lock = threading.RLock()
